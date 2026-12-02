@@ -54,6 +54,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
 - **Ruff** is pinned to an exact version in the dev dependencies, because its formatting changes between versions.
   Use the pinned one, through Poetry, not a globally installed ruff.
 - **Pyright** is also pinned. CI doesn't run it yet: see "Python coding standards" for its status.
+- **CodeQL** runs in `.github/workflows/codeql.yml` on pushes and pull requests to `main` and weekly, scanning the Python
+  code and the workflow files. Its results appear as code scanning alerts in the repository's Security tab.
 - **Lock file:** the Poetry lock range is `python = ">=3.11.5,<4.0"` (in `[tool.poetry.dependencies]`), narrower
   than the published `requires-python = ">=3.11"`. That lets the dev-only `soupsieve` resolve to a version with
   its security fixes. A contributor environment therefore needs Python 3.11.5 or newer.

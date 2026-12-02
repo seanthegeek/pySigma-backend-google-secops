@@ -1,0 +1,43 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  schedule:
+    # Weekly, so new CodeQL queries also run on code that hasn't changed.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+# Read-only by default; the analyze job adds only what uploading results needs.
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # Upload the results to code scanning.
+      security-events: write
+      # Read the workflow run's own details, which the action needs in private repositories.
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Python is the package; actions covers the files in .github/workflows.
+        # Both are interpreted, so CodeQL reads the source without building it.
+        language: [ "python", "actions" ]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - name: Analyze
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:${{ matrix.language }}"
