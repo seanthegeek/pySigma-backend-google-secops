@@ -489,6 +489,7 @@ These rules come from bugs that reviews found in this package.
   would backtrack heavily in other engines; those pass through to the query unchanged. This package never runs a
   regex taken from a rule. Its own regexes have fixed patterns, such as the detection-name check in
   `transformations.py`.
+  A `|re` value is written without `nocase` (case-sensitive, as in the Sigma specification); only `|re|i` adds it.
 - **Escaping:** the code that writes text from a rule's values into the query, all in
   `sigma/backends/secops/secops.py` unless noted (the same list is in a comment above the helpers there):
   - a string value without wildcards: `_string_literal`, a double-quoted string escaping `\` and `"`, written by

@@ -160,7 +160,34 @@ def test_secops_regex_query(secops_backend: SecOpsBackend):
                 condition: sel
         """
         )
-    ) == ['target.process.command_line = /foo.*bar/ nocase AND target.process.pid = "pid:1234" nocase']
+    ) == ['target.process.command_line = /foo.*bar/ AND target.process.pid = "pid:1234" nocase']
+
+
+@pytest.mark.parametrize(
+    ("modifiers", "condition", "expected"),
+    [
+        ("|re", "sel", "target.process.file.full_path = /Abc/"),
+        ("|re", "not sel", "target.process.file.full_path != /Abc/"),
+        ("|re|i", "sel", "target.process.file.full_path = /(?i)Abc/ nocase"),
+        ("|re|i", "not sel", "target.process.file.full_path != /(?i)Abc/ nocase"),
+    ],
+)
+def test_secops_regex_is_case_sensitive_unless_i_flag(secops_backend: SecOpsBackend, modifiers, condition, expected):
+    """#76: the Sigma specification matches |re case-sensitively; only |re|i is case-insensitive."""
+    rule = SigmaRule.from_yaml(
+        f"""
+        title: Test
+        status: test
+        logsource:
+            category: process_creation
+            product: windows
+        detection:
+            sel:
+                Image{modifiers}: Abc
+            condition: {condition}
+    """
+    )
+    assert secops_backend.convert_rule(rule) == [expected]
 
 
 def test_secops_cidr_query(secops_backend: SecOpsBackend):

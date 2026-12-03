@@ -35,6 +35,7 @@ from sigma.types import (
     SigmaNumber,
     SigmaQueryExpression,
     SigmaRegularExpression,
+    SigmaRegularExpressionFlag,
     SigmaString,
     SpecialChars,
 )
@@ -279,8 +280,10 @@ class SecOpsBackend(TextQueryBackend):
     eq_expression: ClassVar[str] = "{field} {backend.eq_token} {value}"  # Expression for field = value
     ne_expression: ClassVar[str] = "{field} {backend.ne_token} {value}"  # Expression for field != value
     # {regex} is a whole /.../ literal from _regex_literal, delimiters included.
-    re_not_expression: ClassVar[str] = "{field} != {regex} nocase"
-    re_expression: ClassVar[str] = "{field} = {regex} nocase"
+    # No "nocase": a |re value is case-sensitive unless it has the i flag (|re|i). See
+    # convert_condition_field_eq_val_re.
+    re_not_expression: ClassVar[str] = "{field} != {regex}"
+    re_expression: ClassVar[str] = "{field} = {regex}"
     re_escape_char: ClassVar[str] = "\\"
     re_escape: ClassVar[tuple[str]] = ('"', "/")
 
@@ -598,13 +601,18 @@ class SecOpsBackend(TextQueryBackend):
         The same as pySigma 2.2.0's version, except that the escaped pattern goes through
         _regex_literal, which adds the / delimiters and rejects the patterns it can't write: see
         its docstring.
+
+        The Sigma specification matches |re case-sensitively, so "nocase" is added only for |re|i.
         """
         cond_value = cast(SigmaRegularExpression, cond.value)
-        return self.re_expression.format(
+        query = self.re_expression.format(
             field=self.escape_and_quote_field(cond.field),
             regex=_regex_literal(self.convert_value_re(cond_value, state), getattr(cond, "source", None)),
             **self.get_flag_template(cond_value),
         )
+        if SigmaRegularExpressionFlag.IGNORECASE in cond_value.flags:
+            query += " nocase"
+        return query
 
     def convert_condition_field_eq_val_cidr(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
@@ -708,6 +716,7 @@ class SecOpsBackend(TextQueryBackend):
         self._check_field_name(first_arg.field, source=getattr(first_arg, "source", None))
         joiner = self.token_separator + self.and_token + self.token_separator
         converted = [
+            # These patterns come from case-insensitive Sigma strings, so they keep "nocase".
             self.re_not_expression.format(
                 field=self.escape_and_quote_field(first_arg.field),
                 regex=_regex_literal(
@@ -715,6 +724,7 @@ class SecOpsBackend(TextQueryBackend):
                     getattr(arg, "source", None),
                 ),
             )
+            + " nocase"
             for arg in cond.args
         ]
 

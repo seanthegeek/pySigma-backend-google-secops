@@ -73,6 +73,12 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Fixed
 
+- `|re` values are now case-sensitive, as the Sigma specification says, unless the rule uses `|re|i`
+  ([#76](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/76)). 1.0.0 wrote `nocase` after every
+  regular expression, in both output formats, so `field|re: 'abc'` gave `field = /abc/ nocase`. Now it gives
+  `field = /abc/`, and `field|re|i: 'abc'` gives `field = /abc/ nocase`. This changes the query for every existing
+  `|re` rule: a rule that relied on the old behaviour can match fewer events. Add `|i` to keep matching without
+  regard to case.
 - `|re` values no longer have every backslash doubled, so `\d+` is written as `/\d+/` instead of `/\\d+/`
   ([#27](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/27)). Each backslash pair is kept as
   written, and a backslash is added only before a `/` or `"` that isn't already escaped. A pattern with `\Q...\E`
