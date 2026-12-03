@@ -183,7 +183,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
   each output format.
 - **Negation is written by structure** (see "Negation" under Architecture), and the backend writes `!=` rather than
   `NOT` wherever it can (see the class docstring). `tests/test_negation.py` pins the output for each value shape
-  under each kind of negated condition. Known limits:
+  under each kind of negated condition, and checks each query against the rule on sample events
+  (`tests/query_oracle.py`). Known limits:
   - Negated value lists keep their own text, with the list bugs that come with it (for example
     [#18](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/18) and
     [#29](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/29)), and a positive expansion is still
@@ -192,8 +193,15 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
   - On a field that can hold several values, Google's YARA-L
     [repeated fields](https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields) page says an expression
     is true when any element satisfies it, so `!=` matches an event where only some elements differ. The schema
-    doesn't record which fields repeat, so the backend can't write the stricter form.
-  - Not yet confirmed on a SecOps tenant: that `NOT net.ip_in_range_cidr(...)` is accepted in UDM search and YARA-L,
+    doesn't record which fields repeat, so the backend can't write the stricter form
+    ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)).
+  - Two related bugs are filed separately: `|re` values always get `nocase`
+    ([#76](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/76)), and `Protocol: tcp` is written
+    in lower case although the enum value is `TCP`
+    ([#77](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/77)).
+  - Not yet confirmed on a SecOps tenant (listed in
+    [#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55) under "Negation (#78, for #30)"):
+    that `NOT net.ip_in_range_cidr(...)` is accepted in UDM search and YARA-L,
     and how tightly `NOT` binds in UDM search, which Google's search syntax page doesn't say (the YARA-L expressions
     page says `not` binds tighter than `and` and `or`). The backend puts the negated call in parentheses either way.
 - **Lists of numbers become unanchored regular expressions:** `DestinationPort: [80, 443]` becomes `/80|443/`, which

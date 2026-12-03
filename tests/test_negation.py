@@ -7,17 +7,40 @@ the whole YARA-L rule are compared as complete strings.
 
 Negated value lists keep the text they had before this change: the endswith-list (#18) and cased-list (#29) bugs
 are out of scope here, so those shapes aren't listed.
+
+The queries are also checked against the rule's meaning on sample events (tests/query_oracle.py), which guards the
+grouping and the AND/OR swap, and every Sigma value type is checked to be negated or rejected.
 """
 
 import re
+from collections.abc import Iterable
 
 import pytest
 
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
+from sigma.conditions import ConditionFieldEqualsValueExpression
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import QueryExpressionPlaceholderTransformation
+from sigma.rule import SigmaRule
+from sigma.types import (
+    SigmaBool,
+    SigmaCasedString,
+    SigmaCIDRExpression,
+    SigmaCompareExpression,
+    SigmaExists,
+    SigmaExpansion,
+    SigmaFieldReference,
+    SigmaNull,
+    SigmaNumber,
+    SigmaQueryExpression,
+    SigmaRegularExpression,
+    SigmaString,
+    SigmaTimestampPart,
+    SigmaType,
+)
+from tests.query_oracle import UnsupportedQuery, compile_query, disagreements, sample_events
 
 # The UDM fields the network_connection mappings give for the Sigma fields below. The expected text uses the short
 # names, which _expected replaces.
@@ -429,3 +452,141 @@ def test_negated_plain_text_condition_is_rejected(sel, pipeline, query, message,
         _convert(_rule(sel, "not sel"), output_format, pipeline)
     with pytest.raises(NotImplementedError, match=re.escape(message)):
         _convert(_rule(sel, "other and not sel"), output_format, pipeline)
+
+
+def _leaf_types(cond: object) -> Iterable[type]:
+    """The value types of every field condition in a parsed condition tree."""
+    if isinstance(cond, ConditionFieldEqualsValueExpression):
+        yield type(cond.value)
+        if isinstance(cond.value, SigmaExpansion):
+            yield from (type(value) for value in cond.value.values)
+    for arg in getattr(cond, "args", []):
+        yield from _leaf_types(arg)
+
+
+def _parsed_tree(collection: SigmaCollection) -> object:
+    """The condition tree of the collection's one rule."""
+    rule = collection.rules[0]
+    assert isinstance(rule, SigmaRule)
+    return rule.detection.parsed_condition[0].parsed
+
+
+def _tree(rule: str) -> object:
+    """The parsed condition of a rule, after the backend has converted it (and so mapped its field names)."""
+    collection = SigmaCollection.from_yaml(rule)
+    SecOpsBackend(secops_udm_pipeline()).convert(collection)
+    return _parsed_tree(collection)
+
+
+# Not checked against sample events: a negated endswith list (#18) and a negated cased list (#29), whose negated
+# text is wrong in ways those issues cover. Neither is in SHAPES, and neither is marked as an expected failure.
+EVENTS = sample_events()
+
+
+@pytest.mark.parametrize("condition", CONDITIONS)
+@pytest.mark.parametrize("shape", SHAPES)
+def test_query_matches_rule_on_sample_events(shape: str, condition: str):
+    rule = _rule(SHAPES[shape], condition)
+    collection = SigmaCollection.from_yaml(rule)
+    query = SecOpsBackend(secops_udm_pipeline()).convert(collection)[0]
+    # The conversion has mapped the field names, so the tree uses the same names as the query.
+    tree = _parsed_tree(collection)
+    assert list(disagreements(tree, query, EVENTS)) == []
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        'a.b = "x" XOR c.d = "y"',
+        'a.b = "x" AND',
+        '(a.b = "x"',
+        'a.b = "x") AND c.d = "y"',
+        "a.b = 5 nocase",
+        'a.b < "x"',
+        'a.b IN ("x")',
+        "NOT",
+    ],
+)
+def test_the_evaluator_rejects_query_syntax_it_doesnt_understand(query: str):
+    with pytest.raises(UnsupportedQuery):
+        compile_query(query)({"a.b": 5, "c.d": "y"})
+
+
+def _not_covered(types: Iterable[type], covered: Iterable[type]) -> list[type]:
+    """The types that are none of the covered types, sorted by name."""
+    covered_set = set(covered)
+    return sorted((t for t in types if t not in covered_set), key=lambda t: t.__name__)
+
+
+def _all_subclasses(root: type) -> list[type]:
+    """Every class derived from root, directly or not."""
+    found: list[type] = []
+    for sub in root.__subclasses__():
+        found.append(sub)
+        found.extend(_all_subclasses(sub))
+    return found
+
+
+# How each Sigma value type is handled when negated: a shape in SHAPES that is written with the opposite meaning,
+# or an expected error.
+NEGATED_BY_SHAPE: dict[type, str] = {
+    SigmaString: "plain string",
+    SigmaCasedString: "cased contains",
+    SigmaNumber: "number",
+    SigmaRegularExpression: "re",
+    SigmaCompareExpression: "lt",
+    SigmaNull: "null",
+    SigmaExists: "exists true",
+    SigmaCIDRExpression: "cidr",
+    SigmaExpansion: "windash",
+}
+# A timestamp part is a SigmaNumber, so it is written as a number (the known bug #64).
+TIMESTAMP_PART = SigmaTimestampPart
+# These two have no negated or positive form in the backend: both raise NotImplementedError.
+REJECTED: dict[type, str] = {
+    SigmaBool: "Initiated: true",
+    SigmaFieldReference: "Image|fieldref: User",
+}
+# A query expression is written positively and rejected when negated: test_negated_plain_text_condition_is_rejected.
+REJECTED_WHEN_NEGATED = SigmaQueryExpression
+
+
+def test_the_walker_reports_a_type_nobody_handles():
+    class Base: ...
+
+    class Handled(Base): ...
+
+    class Nested(Handled): ...
+
+    class New(Base): ...
+
+    assert _all_subclasses(Base) == [Handled, Nested, New]
+    assert _not_covered(_all_subclasses(Base), [Handled]) == [Nested, New]
+    assert _not_covered(_all_subclasses(Base), [Handled, Nested, New]) == []
+
+
+def test_every_value_type_is_negated_or_rejected():
+    handled = [*NEGATED_BY_SHAPE, TIMESTAMP_PART, *REJECTED, REJECTED_WHEN_NEGATED]
+    assert _not_covered(_all_subclasses(SigmaType), handled) == []
+
+
+@pytest.mark.parametrize("value_type", NEGATED_BY_SHAPE, ids=lambda t: t.__name__)
+def test_the_shape_for_a_value_type_uses_that_type(value_type: type):
+    shape = NEGATED_BY_SHAPE[value_type]
+    assert value_type in set(_leaf_types(_tree(_rule(SHAPES[shape], "not sel"))))
+
+
+def test_a_negated_timestamp_part_is_written_as_a_number():
+    rule = _rule("DestinationPort|hour: 3", "not sel")
+    assert TIMESTAMP_PART in set(_leaf_types(_tree(rule)))
+    assert _convert(rule, "default") == [_expected("PORT != 3", "default")]
+
+
+@FORMATS
+@pytest.mark.parametrize("value_type", REJECTED, ids=lambda t: t.__name__)
+def test_a_value_type_without_a_negated_form_is_rejected(value_type: type, output_format: str):
+    sel = REJECTED[value_type]
+    with pytest.raises(NotImplementedError):
+        _convert(_rule(sel, "sel"), output_format)
+    with pytest.raises(NotImplementedError):
+        _convert(_rule(sel, "not sel"), output_format)
