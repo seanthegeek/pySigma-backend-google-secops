@@ -89,7 +89,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
      words give one UDM type, so excluding one would exclude the others;
   4. maps Sigma field names to UDM fields;
   5. checks field names against the UDM schema;
-  6. converts enum values;
+  6. converts enum values, and writes `network.ip_protocol` values as the UDM enum's upper-case names (`tcp` becomes
+     `TCP`; a plain value, or plain list member, that isn't a name is an error; `|cased` values must match exactly);
   7. in values of fields mapped to the UDM `hash` field (`Hashes`, `md5`, `sha1`, `sha256`, `sha512`, `imphash`),
      keeps only the part after the last `|`. This turns `MD5|abc` into `abc`; values written as `ALGO=value`
      are left as they are.

@@ -15,6 +15,7 @@ from .mappings import enum_mappings, get_field_mappings
 from .postprocessing import PrependMetadataPostprocessingTransformation
 from .transformations import (
     ConvertEnumValueTransformation,
+    ConvertIpProtocolValueTransformation,
     ConvertSysmonRegistryEventTypeTransformation,
     EnsureValidUDMFieldsTransformation,
     EventTypeFieldMappingTransformation,
@@ -81,6 +82,16 @@ def _convert_enum_values_proc_item() -> ProcessingItem:
     )
 
 
+def _convert_ip_protocol_proc_item() -> ProcessingItem:
+    return ProcessingItem(
+        identifier="secops_convert_ip_protocol",
+        transformation=ConvertIpProtocolValueTransformation(udm_schema),
+        field_name_conditions=[
+            IncludeFieldCondition(["network.ip_protocol"]),
+        ],
+    )
+
+
 def _udm_validation_proc_item() -> ProcessingItem:
     return ProcessingItem(
         identifier="secops_udm_validation",
@@ -118,6 +129,7 @@ def secops_udm_pipeline(prepend_metadata: bool = True) -> ProcessingPipeline:
             _common_field_mappings_proc_item(),
             _udm_validation_proc_item(),
             _convert_enum_values_proc_item(),
+            _convert_ip_protocol_proc_item(),
             _remove_hash_algo_from_hashes_proc_item(),
         ],
         postprocessing_items=[_prepend_metadata_postprocessing_item()],

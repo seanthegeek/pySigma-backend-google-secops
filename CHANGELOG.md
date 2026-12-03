@@ -73,6 +73,12 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Fixed
 
+- `network.ip_protocol` values are written as the names of the UDM enum, in upper case: `Protocol: tcp` gives
+  `network.ip_protocol = "TCP"` instead of `"tcp"`
+  ([#77](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/77)). The name is found without regard
+  to case. A plain value that isn't one of the names (`TCP`, `UDP`, `ICMP` and so on) is now an error, because the
+  query would match nothing. Each plain member of a list is checked too. Values with wildcards and unresolved placeholders (`|expand`) are
+  left as they are. A `|cased` value must be a name exactly: `Protocol|cased: TCP` is kept, `|cased: tcp` is an error.
 - `|re` values no longer have every backslash doubled, so `\d+` is written as `/\d+/` instead of `/\\d+/`
   ([#27](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/27)). Each backslash pair is kept as
   written, and a backslash is added only before a `/` or `"` that isn't already escaped. A pattern with `\Q...\E`

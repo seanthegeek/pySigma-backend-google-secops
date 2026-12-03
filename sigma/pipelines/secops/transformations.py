@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from sigma.conditions import ConditionFieldEqualsValueExpression, ConditionNOT
 from sigma.correlations import SigmaCorrelationRule
 from sigma.exceptions import SigmaTransformationError
+from sigma.modifiers import SigmaCasedString
 from sigma.processing.transformations import (
     FieldMappingTransformation,
     PreprocessingTransformation,
@@ -84,6 +85,43 @@ class ConvertEnumValueTransformation(ValueTransformation):
 
     def apply_value(self, field: str, val: SigmaType) -> SigmaType:
         return SigmaString(enum_mappings.get(field, {}).get(val.to_plain(), None)) or val
+
+
+@dataclass
+class ConvertIpProtocolValueTransformation(ValueTransformation):
+    """
+    Write the values of `network.ip_protocol` as the names of the UDM `IpProtocol` enum.
+
+    Sigma rules write protocols in lower case (`tcp`), but the enum's names are upper case (`TCP`, `UDP`, `ICMP`),
+    as in the UDM field list (https://docs.cloud.google.com/chronicle/docs/reference/udm-field-list) and the bundled
+    schema (`udm_schema["Enums"]["network.ip_protocol"]`). Sigma compares text without regard to case, so the name is
+    found without regard to case too. A plain value that matches no name is an error, because the query would match
+    nothing. A case-sensitive value (`|cased`) must be a name exactly: `TCP` is kept as it is and `tcp` is an error,
+    because it could never match. Values with wildcards, unresolved placeholders (`|expand`), regular expressions and
+    other value types are left as they are, because they cannot be matched against the names.
+    """
+
+    udm_schema: dict
+
+    def apply_value(self, field: str, val: SigmaType) -> SigmaType | None:
+        if not isinstance(val, SigmaString) or val.contains_special() or val.contains_placeholder():
+            return None
+        names = self.udm_schema["Enums"]["network.ip_protocol"]
+        if isinstance(val, SigmaCasedString):
+            if val.to_plain() in names:
+                return None
+            raise SigmaTransformationError(
+                f"The {field} value {val.to_plain()!r} is not a UDM IP protocol. Write one of {', '.join(names)}, "
+                "exactly, because the value is case-sensitive"
+            )
+        by_lower = {name.lower(): name for name in names}
+        name = by_lower.get(val.to_plain().lower())
+        if name is None:
+            raise SigmaTransformationError(
+                f"The {field} value {val.to_plain()!r} is not a UDM IP protocol. Write one of {', '.join(names)}, "
+                "in any case"
+            )
+        return SigmaString(name)
 
 
 @dataclass
