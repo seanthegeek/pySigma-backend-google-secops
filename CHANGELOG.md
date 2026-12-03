@@ -73,6 +73,30 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Fixed
 
+- `not` was dropped, or applied to the wrong part of a condition, in many rule shapes, so the query matched events
+  the rule excludes. 1.0.0 did the same
+  ([#30](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/30),
+  [AttackIQ#7](https://github.com/AttackIQ/pySigma-backend-secops/issues/7)). For example:
+  - `not filter`, where `filter` tests two fields, was written without any negation:
+    `principal.process.file.full_path = "a.exe" nocase AND target.port = 80`;
+  - `not (a and b)` was written as `a != ... AND b != ...`, and `not (a or b)` as `a != ... OR b != ...`, without
+    swapping AND and OR, so `not 1 of filter_*` excluded only events that every filter matched;
+  - `not (not a)` was written as `not a`;
+  - the negation was lost on numbers, `|cidr`, `|exists`, `null`, `|lt`, `|lte`, `|gt` and `|gte` values, lists of
+    `|re` or `|cidr` values, and `|contains|all`, so `not sel` with `DestinationPort: 80` gave `target.port = 80`;
+  - a negated `|windash` or `|base64offset` value was written as one `!=` per variant joined with OR, which matches
+    any event that lacks at least one of the variants.
+
+  The backend now negates by the structure of the condition. `not (a and b)` is written as `(not a) or (not b)` and
+  `not (a or b)` as `(not a) and (not b)` (De Morgan's laws), a double negation cancels, and a negated `|windash` or
+  `|base64offset` value becomes an AND of its negated values. Each negated condition is then written with the
+  opposite operator (`=` and `!=`, `<` and `>=`, `>` and `<=`; for `|exists` and `null`, `= ""` and `!= ""`), and a
+  negated `|cidr` value as `(NOT net.ip_in_range_cidr(field, "..."))`. A negated query expression (the text a
+  placeholder pipeline puts in for `|expand`) raises `NotImplementedError`, because the backend has no way to write
+  its opposite. Negated value lists keep the text they had (one `!=` regular expression per value, joined with
+  AND). Not yet confirmed on a SecOps tenant: that UDM search and YARA-L accept `NOT` in front of
+  `net.ip_in_range_cidr(...)`, and what `!=` means on a field that holds several values
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)).
 - `|re` values no longer have every backslash doubled, so `\d+` is written as `/\d+/` instead of `/\\d+/`
   ([#27](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/27)). Each backslash pair is kept as
   written, and a backslash is added only before a `/` or `"` that isn't already escaped. A pattern with `\Q...\E`

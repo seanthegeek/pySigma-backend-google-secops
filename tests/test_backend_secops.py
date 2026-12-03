@@ -466,7 +466,14 @@ level: low
                 """
             )
         )[0]
-        == '(target.process.file.full_path = /\\\\regedit\\.exe$/ nocase OR target.process.file.names = "REGEDIT.EXE" nocase) AND target.process.command_line = / -E / nocase AND ((target.process.command_line != /hklm/ nocase AND target.process.command_line != /hkey_local_machine/ nocase) OR (target.process.command_line != /\\\\system/ nocase AND target.process.command_line != /\\\\sam/ nocase AND target.process.command_line != /\\\\security/ nocase))'
+        # not 1 of filter_* excludes events that match either filter: each negated filter, joined with AND.
+        == "(target.process.file.full_path = /\\\\regedit\\.exe$/ nocase"
+        ' OR target.process.file.names = "REGEDIT.EXE" nocase)'
+        " AND target.process.command_line = / -E / nocase"
+        " AND (target.process.command_line != /hklm/ nocase"
+        " AND target.process.command_line != /hkey_local_machine/ nocase)"
+        " AND (target.process.command_line != /\\\\system/ nocase AND target.process.command_line != /\\\\sam/ nocase"
+        " AND target.process.command_line != /\\\\security/ nocase)"
     )
 
 

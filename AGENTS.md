@@ -71,6 +71,15 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
 
 - `sigma/backends/secops/secops.py`: `SecOpsBackend`, a pySigma `TextQueryBackend`.
   - It builds the query text: quoting, escaping, regular expressions and negation.
+  - Negation: `convert_condition_not` (and `convert_condition_and`, for a `not` argument) hands the negated part of
+    the condition to `_negation_of`, which never writes `NOT` in front of a group. It swaps AND and OR under a `not`
+    (De Morgan's laws), cancels a double negation, and turns a negated expansion (`|windash`, `|base64offset`) into
+    an AND of negated values, until each negation applies to one field condition or one value list.
+    `convert_condition_field_eq_val(cond, state, negated)` is the only place a field condition is negated: the value
+    writers in `_field_condition` return a `_Comparison`, written with the opposite operator when negated, or a
+    `_FunctionCall` (`|cidr`), written as `(NOT ...)`. A value whose writer returns plain text (a query expression)
+    raises `NotImplementedError` when negated. A negated value list goes through
+    `convert_condition_as_in_not_expression`.
   - `output_format_processing_pipeline` adds the YARA-L pipeline when the `yara_l` format is requested.
   - It does not add the SecOps pipeline by itself (`requires_pipeline = True`). Callers pass
     `secops_udm_pipeline()`, or `-p secops_udm` in sigma-cli.
@@ -172,9 +181,21 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
   backend returns a bare query for the second call
   ([#5](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/5)). `convert()` rebuilds the pipeline for
   each output format.
-- **Negation is known to be wrong** for several rule shapes. The backend deliberately writes `!=` instead of `NOT`
-  (see the class docstring), but it loses the negation entirely in some cases
-  ([AttackIQ#7](https://github.com/AttackIQ/pySigma-backend-secops/issues/7)). A rewrite is planned.
+- **Negation is written by structure** (see "Negation" under Architecture), and the backend writes `!=` rather than
+  `NOT` wherever it can (see the class docstring). `tests/test_negation.py` pins the output for each value shape
+  under each kind of negated condition. Known limits:
+  - Negated value lists keep their own text, with the list bugs that come with it (for example
+    [#18](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/18) and
+    [#29](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/29)), and a positive expansion is still
+    written as an OR without parentheses
+    ([#16](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/16)).
+  - On a field that can hold several values, Google's YARA-L
+    [repeated fields](https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields) page says an expression
+    is true when any element satisfies it, so `!=` matches an event where only some elements differ. The schema
+    doesn't record which fields repeat, so the backend can't write the stricter form.
+  - Not yet confirmed on a SecOps tenant: that `NOT net.ip_in_range_cidr(...)` is accepted in UDM search and YARA-L,
+    and how tightly `NOT` binds in UDM search, which Google's search syntax page doesn't say (the YARA-L expressions
+    page says `not` binds tighter than `and` and `or`). The backend puts the negated call in parentheses either way.
 - **Lists of numbers become unanchored regular expressions:** `DestinationPort: [80, 443]` becomes `/80|443/`, which
   also matches 8080 ([AttackIQ#10](https://github.com/AttackIQ/pySigma-backend-secops/issues/10)).
 - **YARA-L's section keyword is `condition:`** (singular), per Google's YARA-L 2.0 syntax documentation.
@@ -526,8 +547,8 @@ These rules come from bugs that reviews found in this package.
     `SigmaFeatureNotSupportedByBackendError` unless the whole name matches `FIELD_NAME_PATTERN`: dot-separated parts
     of ASCII letters, digits and underscores, each starting with a letter or underscore, optionally after one `$name.`
     event variable (the yara_l pipeline adds `$event1.`). It runs whatever pipeline is used, from four places:
-    - the `escape_and_quote_field` override, which pySigma 2.2.0 calls for every condition type except CIDR (field
-      references included);
+    - the `escape_and_quote_field` override, which the value writers (the backend's and pySigma 2.2.0's) call for
+      every condition type except CIDR (field references included);
     - the start of `convert_condition_field_eq_val`, because pySigma's `convert_condition_field_eq_val_cidr` writes
       the field name without calling `escape_and_quote_field`;
     - `convert_condition_as_in_expression` and `convert_condition_as_in_not_expression`, which check the name before
