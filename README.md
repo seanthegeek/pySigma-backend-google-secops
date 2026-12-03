@@ -461,8 +461,8 @@ requires no EventID, or one that Google doesn't document, gets no filter, and so
 #### Other log sources
 
 No Google parser table covers these. They keep the types of version 1.0.0, except where the
-[changelog](CHANGELOG.md) says otherwise (for example `service: wmi` without an EventID that the table above
-types, and `category: file_event`, have no type). The
+[changelog](CHANGELOG.md) says otherwise (for example `service: wmi` without one of the five EventIDs that Google
+documents for Microsoft-Windows-WMI-Activity, and `category: file_event`, have no type). The
 Windows categories above come first for `product: windows`, so these rows are for other products, for rules with no
 product, and for the four product-independent categories (`dns`, `firewall`, `proxy`, `webserver`), which also apply
 on Windows.

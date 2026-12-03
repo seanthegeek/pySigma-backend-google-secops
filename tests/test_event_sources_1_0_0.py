@@ -15,8 +15,8 @@ string hashing). The tables are read from `tests/files/event_types_1_0_0.json`, 
 
 The field mappings are compared as the rule sees them: the type's mappings over the common ones.
 
-Where Google's WINEVTLOG page gives a type that 1.0.0 didn't have (#57), the expected types come from
-`GOOGLE_WINEVTLOG_TYPES`, written out here from the page rather than read from `winevtlog_event_types.json`.
+Where Google's WINEVTLOG page gives a type that 1.0.0 didn't have or named wrongly (#57, #31), the expected types
+come from `GOOGLE_WINEVTLOG_TYPES`, written out here from the page rather than read from `winevtlog_event_types.json`.
 """
 
 import dataclasses
@@ -257,7 +257,8 @@ def _matched_by_another_kind(combination: Combination) -> bool:
 
 
 def intended_change(combination: Combination) -> tuple[str, str]:
-    """What may differ from `main` for this combination (`EXACT`, `TYPES_ONLY` or `TYPES_AND_MAPPINGS`), and why."""
+    """What may differ from `main` for this combination (`EXACT`, `TYPES_ONLY`, `TYPES_AND_MAPPINGS` or
+    `GOOGLE_TYPES`), and why."""
     product, category, service = combination.product, combination.category, combination.service
     event_ids = set(combination.event_ids)
     if _matched_by_another_kind(combination):
@@ -313,7 +314,7 @@ def intended_change(combination: Combination) -> tuple[str, str]:
             return TYPES_ONLY, "#48: Sysmon event IDs get Google's WINDOWS_SYSMON types"
         return EXACT, ""
     if event_ids & SECURITY_IDS_WITH_CORRECTED_NAMES:
-        return TYPES_ONLY, "#31: corrected Security names, from Google's WINEVTLOG rows"
+        return GOOGLE_TYPES, "#31: corrected Security names, from Google's WINEVTLOG rows"
     return EXACT, ""
 
 
@@ -420,7 +421,8 @@ def test_resolution_matches_main_except_intended_changes(combination):
 
 
 def test_allow_list_counts():
-    # How many combinations must match main exactly, may change their types only, or may change their mappings too.
+    # How many combinations must match main exactly, may change their types only, may change their mappings too, or
+    # must get exactly Google's WINEVTLOG types with main's mappings.
     # A change to the allow-list or the combinations changes these on purpose.
     counts = {EXACT: 0, TYPES_ONLY: 0, TYPES_AND_MAPPINGS: 0, GOOGLE_TYPES: 0}
     for combination in COMBINATIONS:
@@ -428,7 +430,7 @@ def test_allow_list_counts():
     assert counts == EXPECTED_COUNTS
 
 
-EXPECTED_COUNTS = {EXACT: 281, TYPES_ONLY: 1399, TYPES_AND_MAPPINGS: 251, GOOGLE_TYPES: 62}
+EXPECTED_COUNTS = {EXACT: 281, TYPES_ONLY: 1323, TYPES_AND_MAPPINGS: 251, GOOGLE_TYPES: 138}
 
 
 @pytest.mark.parametrize("name", sorted(MOVED_TO_CATEGORIES))

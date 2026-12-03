@@ -509,6 +509,38 @@ CASES = {
             ' AND $event1.metadata.product_event_type = 4624 AND $event1.principal.hostname = "h" nocase',
         ),
     ),
+    # Two providers that both document the event ID, with different types: the rule still gets no filter, so code that
+    # picked one of the two (the first, say) fails here. Google documents 16 as SYSTEM_AUDIT_LOG_UNCATEGORIZED under
+    # Microsoft-Windows-HAL and REGISTRY_MODIFICATION under Microsoft-Windows-Kernel-General.
+    "57-system-two-providers-same-id": (
+        _rule(
+            _windows_service("system"),
+            "    selection:\n        Provider_Name:\n            - Microsoft-Windows-HAL"
+            f"\n            - Microsoft-Windows-Kernel-General\n        EventID: 16\n{HOST}",
+        ),
+        _expected(
+            [],
+            "metadata.product_name = /Microsoft-Windows-HAL|Microsoft-Windows-Kernel-General/ nocase"
+            ' AND metadata.product_event_type = 16 AND principal.hostname = "h" nocase',
+            "$event1.metadata.product_name = /Microsoft-Windows-HAL|Microsoft-Windows-Kernel-General/ nocase"
+            ' AND $event1.metadata.product_event_type = 16 AND $event1.principal.hostname = "h" nocase',
+        ),
+    ),
+    # The UDM field written directly in place of `Provider_Name` doesn't pin a provider, even with a documented ID.
+    "57-security-product-name-written-directly": (
+        _rule(
+            _windows_service("security"),
+            "    selection:\n        metadata.product_name: Microsoft-Windows-Security-Auditing"
+            f"\n        EventID: 4624\n{HOST}",
+        ),
+        _expected(
+            [],
+            'metadata.product_name = "Microsoft-Windows-Security-Auditing" nocase'
+            ' AND metadata.product_event_type = 4624 AND principal.hostname = "h" nocase',
+            '$event1.metadata.product_name = "Microsoft-Windows-Security-Auditing" nocase'
+            ' AND $event1.metadata.product_event_type = 4624 AND $event1.principal.hostname = "h" nocase',
+        ),
+    ),
     "57-security-provider-contains": (
         _rule(
             _windows_service("security"),

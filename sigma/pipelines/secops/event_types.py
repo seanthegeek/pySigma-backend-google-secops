@@ -236,10 +236,10 @@ GENERIC_CATEGORIES: dict[str, frozenset[str]] = {
 # those instead.
 #
 # `powershell` isn't here: 1.0.0 gave it PROCESS_LAUNCH, but Google's WINEVTLOG parser gives that only to event IDs
-# 4103 and 4104 under "Provider: Microsoft-Windows-PowerShell", and other types to the provider's other event IDs. A
-# `powershell` rule on Windows gets the types of the event IDs it pins, as every channel in `CHANNEL_PROVIDERS` does;
-# one that pins none, or one Google doesn't document, gets no filter, and so does a `powershell` rule on any other
-# product (#57). Its field mappings are 1.0.0's (`SERVICE_FIELD_GROUPS`).
+# 4103, 4104 and 24577 under "Provider: Microsoft-Windows-PowerShell", and other types to the provider's other event
+# IDs. A `powershell` rule on Windows gets the types of the event IDs it pins, as every channel in `CHANNEL_PROVIDERS`
+# does; one that pins none, or one Google doesn't document, gets no filter, and so does a `powershell` rule on any
+# other product (#57). Its field mappings are 1.0.0's (`SERVICE_FIELD_GROUPS`).
 SERVICES: dict[str, frozenset[str]] = {
     "dns": _types("NETWORK_DNS"),
     # The taxonomy's "Product Folder" table lists `service: apache` (Apache error.log). It and `nginx` used to get
