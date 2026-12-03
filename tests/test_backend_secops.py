@@ -956,3 +956,113 @@ def test_backend_accepts_event_variable_prefixed_name(output_format, expected):
     field = "$event1.principal.hostname" if output_format == "default" else "principal.hostname"
     backend = SecOpsBackend(ProcessingPipeline())
     assert backend.convert(SigmaCollection([_rule_from_dict(field)]), output_format) == [expected]
+
+
+def _enum_rule(detection: str, condition: str = "sel") -> SigmaRule:
+    return SigmaRule.from_yaml(
+        "title: Test\nstatus: test\nlogsource:\n  category: process_creation\n  product: windows\n"
+        f"detection:\n  sel:\n{detection}\n  condition: {condition}\n"
+    )
+
+
+REGISTRY_PAIR = 'metadata.event_type = "REGISTRY_CREATION" OR metadata.event_type = "REGISTRY_DELETION"'
+REGISTRY_PAIR_NOT = 'metadata.event_type != "REGISTRY_CREATION" AND metadata.event_type != "REGISTRY_DELETION"'
+
+
+@pytest.mark.parametrize(
+    ("detection", "condition", "expected"),
+    [
+        # The issue's example: a |re alternation of two enum names.
+        ("    metadata.event_type|re: 'REGISTRY_(CREATION|DELETION)'", "sel", f"({REGISTRY_PAIR})"),
+        # Negation turns "=" into "!=" and OR into AND.
+        ("    metadata.event_type|re: 'REGISTRY_(CREATION|DELETION)'", "not sel", f"({REGISTRY_PAIR_NOT})"),
+        # A |re value is case-insensitive here, as the "nocase" after other patterns is.
+        ("    metadata.event_type|re: 'registry_(creation|deletion)'", "sel", f"({REGISTRY_PAIR})"),
+        ("    metadata.event_type|re|i: '^registry_creation$'", "sel", 'metadata.event_type = "REGISTRY_CREATION"'),
+        # A |re value matches anywhere in the name; ^ and $ anchor it.
+        ("    metadata.event_type|re: '^REGISTRY_C'", "sel", 'metadata.event_type = "REGISTRY_CREATION"'),
+        # Wildcards: the whole name must match.
+        (
+            "    metadata.event_type|startswith: 'REGISTRY_'",
+            "sel",
+            '(metadata.event_type = "REGISTRY_UNCATEGORIZED" OR metadata.event_type = "REGISTRY_CREATION" '
+            'OR metadata.event_type = "REGISTRY_MODIFICATION" OR metadata.event_type = "REGISTRY_DELETION")',
+        ),
+        ("    metadata.event_type: 'REGISTRY_CREATI?N'", "sel", 'metadata.event_type = "REGISTRY_CREATION"'),
+        ("    metadata.event_type|contains: 'ISTRY_CREATI'", "sel", 'metadata.event_type = "REGISTRY_CREATION"'),
+        # A list of plain names has no regular expression either.
+        (
+            "    metadata.event_type:\n      - REGISTRY_CREATION\n      - REGISTRY_DELETION",
+            "sel",
+            f"({REGISTRY_PAIR})",
+        ),
+        (
+            "    metadata.event_type:\n      - REGISTRY_CREATION\n      - REGISTRY_DELETION",
+            "not sel",
+            f"({REGISTRY_PAIR_NOT})",
+        ),
+        # A list can mix plain names and wildcards; repeated names are written once.
+        (
+            "    metadata.event_type|startswith:\n      - REGISTRY_CREATI\n      - REGISTRY_DELETI",
+            "sel",
+            f"({REGISTRY_PAIR})",
+        ),
+        (
+            "    metadata.event_type:\n      - REGISTRY_CREATION\n      - REGISTRY_CREATI*\n      - REGISTRY_DELETION",
+            "sel",
+            f"({REGISTRY_PAIR})",
+        ),
+        # A list of |re values.
+        (
+            "    metadata.event_type|re:\n      - '^REGISTRY_C'\n      - 'REGISTRY_DELETION'",
+            "sel",
+            '(metadata.event_type = "REGISTRY_CREATION" OR metadata.event_type = "REGISTRY_DELETION")',
+        ),
+        # A field name that differs from its enum's name, and a field below a noun.
+        ("    security_result.severity|re: '^CRIT'", "sel", 'security_result.severity = "CRITICAL"'),
+        ("    network.ip_protocol|re: '^ICMP$'", "sel", 'network.ip_protocol = "ICMP"'),
+        # Fields that aren't enums keep their regular expressions.
+        ("    target.process.command_line|re: 'a|b'", "sel", "target.process.command_line = /a|b/ nocase"),
+        ("    target.process.command_line|contains: 'ab'", "sel", "target.process.command_line = /ab/ nocase"),
+        (
+            "    target.process.command_line:\n      - a\n      - b",
+            "sel",
+            "target.process.command_line = /a|b/ nocase",
+        ),
+        # A plain name on an enum field is unchanged.
+        ("    metadata.event_type: REGISTRY_CREATION", "sel", 'metadata.event_type = "REGISTRY_CREATION"'),
+    ],
+)
+def test_secops_enum_field_patterns_are_written_as_comparisons(
+    secops_backend: SecOpsBackend, detection, condition, expected
+):
+    """YARA-L has no regular expression on an enum field (issue #79), so a pattern on one becomes
+    comparisons with the enum names it matches, joined with OR (AND when negated)."""
+    rule = _enum_rule(detection, condition)
+    result = secops_backend.convert_rule(rule)
+    assert result == [expected]
+
+
+def test_secops_enum_field_pattern_matching_no_name_is_rejected(secops_backend: SecOpsBackend):
+    rule = _enum_rule("    metadata.event_type|re: 'NO_SUCH_EVENT_TYPE'")
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="matches no name of the enum"):
+        secops_backend.convert_rule(rule)
+
+
+def test_secops_enum_field_cased_wildcard_value_is_case_sensitive(secops_backend: SecOpsBackend):
+    lower = _enum_rule("    metadata.event_type|cased|startswith: 'registry_creat'")
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="matches no name"):
+        secops_backend.convert_rule(lower)
+    upper = _enum_rule("    metadata.event_type|cased|startswith: 'REGISTRY_CREAT'")
+    assert secops_backend.convert_rule(upper) == ['metadata.event_type = "REGISTRY_CREATION"']
+
+
+def test_secops_enum_field_pattern_in_yara_l_keeps_event_variable(secops_backend: SecOpsBackend):
+    backend = SecOpsBackend(processing_pipeline=secops_udm_pipeline(prepend_metadata=False))
+    rule = _enum_rule("    network.ip_protocol|re: '^(TCP|UDP)$'")
+    output = backend.convert(SigmaCollection([rule]), "yara_l")[0]
+    assert output == (
+        '\nrule sigma_test {\n  meta:\n    rule_name = "Test"\n\n  events:\n'
+        '    (($event1.network.ip_protocol = "TCP" OR $event1.network.ip_protocol = "UDP"))\n\n'
+        "  condition:\n    $event1\n}\n    "
+    )

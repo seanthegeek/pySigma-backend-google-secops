@@ -104,11 +104,13 @@ def test_the_converted_value_is_written_next_to_the_log_source_filter(category, 
 @pytest.mark.parametrize("output_format", ["default", "yara_l"])
 def test_a_list_of_values_gives_each_udm_name_once(output_format):
     # CreateKey and CreateValue are one UDM name, so it is written once.
-    # The backend writes a list of values for one field as one regular expression, here and everywhere else.
+    # Another field's list of values is one regular expression, but YARA-L allows none on an enum field
+    # (issue #79), so the UDM names are separate comparisons.
     expected = _expected(
         FILTER["registry_event"],
-        f"metadata.event_type = /REGISTRY_CREATION|REGISTRY_DELETION/ nocase AND {KEY}",
-        f"$event1.metadata.event_type = /REGISTRY_CREATION|REGISTRY_DELETION/ nocase AND $event1.{KEY}",
+        f'(metadata.event_type = "REGISTRY_CREATION" OR metadata.event_type = "REGISTRY_DELETION") AND {KEY}',
+        f'($event1.metadata.event_type = "REGISTRY_CREATION" OR $event1.metadata.event_type = "REGISTRY_DELETION") '
+        f"AND $event1.{KEY}",
     )
     rule = RULE.format(category="registry_event", value="[CreateKey, CreateValue, DeleteKey]")
     assert _convert(rule, output_format) == expected[output_format]

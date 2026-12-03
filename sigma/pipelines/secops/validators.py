@@ -53,6 +53,37 @@ def is_valid_udm_field(field_path: str, udm_schema: dict) -> bool:
     return True
 
 
+def udm_enum_values(field_path: str, udm_schema: dict) -> list[str] | None:
+    """
+    Return the names of the enum that a UDM field holds, or None if the field isn't an enum field.
+
+    A leading event variable such as "$event1." is ignored. A field that isn't in the schema
+    gives None, as does one that holds a message, a string or any other type.
+
+    Args:
+        field_path (str): The field path, such as "metadata.event_type".
+        udm_schema (dict): The UDM schema that holds the field types and the "Enums" lists.
+    """
+    if field_path.startswith("$"):
+        field_path = field_path.partition(".")[2]
+    if not is_valid_udm_field(field_path, udm_schema):
+        return None
+    parts = field_path.split(".")
+    if len(parts) < 2:
+        return None
+    current_level = udm_schema["TopLevelFields"]["noun" if parts[0] in udm_schema["Nouns"] else parts[0]]
+    field_type = None
+    for part in parts[1:]:
+        field_type = current_level[part]
+        if isinstance(field_type, dict):
+            current_level = field_type
+        elif isinstance(field_type, str) and not field_type.startswith("@enum:"):
+            current_level = udm_schema["Subtypes"].get(field_type.removeprefix("@"))
+    if isinstance(field_type, str) and field_type.startswith("@enum:"):
+        return udm_schema["Enums"].get(field_type.removeprefix("@enum:"))
+    return None
+
+
 def is_valid_udm_field_value(field_path: str, value, udm_schema) -> bool:
     parts = field_path.split(".")
     if not parts:

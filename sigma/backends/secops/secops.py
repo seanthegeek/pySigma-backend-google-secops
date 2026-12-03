@@ -6,6 +6,8 @@ from importlib import resources
 from ipaddress import IPv6Network
 from typing import Any, ClassVar, cast
 
+import re2
+
 from sigma.conditions import (
     ConditionAND,
     ConditionFieldEqualsValueExpression,
@@ -20,6 +22,7 @@ from sigma.conversion.deferred import DeferredQueryExpression
 from sigma.conversion.state import ConversionState
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaPlaceholderError, SigmaRuleLocation
 from sigma.pipelines.secops.quoting import _check_no_line_break, quoted_string
+from sigma.pipelines.secops.validators import udm_enum_values
 from sigma.pipelines.secops.yara_l import yara_l_pipeline
 from sigma.processing.pipeline import ProcessingPipeline
 from sigma.rule import SigmaRule
@@ -439,6 +442,9 @@ class SecOpsBackend(TextQueryBackend):
         # here, before any value-specific method runs. A condition that pySigma builds during
         # conversion, such as one value of a windash expansion, has no "source" attribute.
         self._check_field_name(cond.field, source=getattr(cond, "source", None))
+        enum_names = self._enum_names(cond.field)
+        if enum_names is not None and self._is_enum_pattern(cond.value):
+            return self._convert_enum_pattern(cond, enum_names, negation)
         with self._negated_expressions(negation):
             if isinstance(cond.value, SigmaCasedString):
                 return self.convert_condition_field_eq_val_str_case_sensitive(cond, state)
@@ -670,6 +676,87 @@ class SecOpsBackend(TextQueryBackend):
                 "Field equals numeric value expressions are not supported by the backend."
             ) from err
 
+    def _enum_names(self, field: str) -> list[str] | None:
+        """The names of the enum a field holds, or None if it isn't an enum field."""
+        return udm_enum_values(field, self.udm_schema)
+
+    @staticmethod
+    def _is_enum_pattern(value: Any) -> bool:
+        """Whether a value is one that matches by pattern: a |re value, or a string with wildcards."""
+        return isinstance(value, SigmaRegularExpression) or (
+            isinstance(value, SigmaString) and value.contains_special()
+        )
+
+    @staticmethod
+    def _enum_matches(value: SigmaString | SigmaRegularExpression, names: list[str]) -> list[str]:
+        """The enum names that a pattern value matches.
+
+        YARA-L and UDM search can't compare an enum field with a regular expression, so the
+        backend matches the pattern against the enum's names itself. Matching is
+        case-insensitive, as the "nocase" the backend writes after other patterns is, unless the
+        value is |cased. A |re value matches anywhere in the name, as it does in a query. A string
+        with wildcards must match the whole name.
+        """
+        if isinstance(value, SigmaRegularExpression):
+            pattern = str(value.regexp)
+            flags = {SigmaRegularExpression.sigma_to_re_flag[flag] for flag in value.flags}
+            prefix = "".join(sorted(flags | {"i"}))
+        else:
+            pattern = _anchored(*_regex_body(value))
+            prefix = "" if isinstance(value, SigmaCasedString) else "i"
+        # pySigma has already checked a |re pattern with RE2, and _regex_body builds a valid one.
+        compiled = re2.compile(f"(?{prefix}){pattern}" if prefix else pattern)
+        return [name for name in names if compiled.search(name)]
+
+    def _enum_expression(self, field: str, names: list[str], negation: bool, source) -> str:
+        """Write the names as separate comparisons: OR for equality, AND for inequality.
+
+        Compared with a quoted string, an enum field takes neither a regular expression nor
+        "nocase". Negation turns each "=" into "!=" and each OR into AND, which is
+        what not (a or b) means.
+        """
+        if not names:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"The pattern matches no name of the enum that field {field!r} holds, so the backend can't "
+                "write it: UDM search and YARA-L don't allow a regular expression on an enum field",
+                source=source,
+            )
+        template = self.ne_expression if negation else self.eq_expression
+        field_text = self.escape_and_quote_field(field)
+        joiner = self.token_separator + (self.and_token if negation else self.or_token) + self.token_separator
+        parts = [
+            template.format(field=field_text, value=quoted_string(name, source), backend=self)
+            for name in dict.fromkeys(names)
+        ]
+        expression = joiner.join(parts)
+        return self.group_expression.format(expr=expression) if len(parts) > 1 else expression
+
+    def _convert_enum_pattern(self, cond: ConditionFieldEqualsValueExpression, names: list[str], negation: bool) -> str:
+        """Conversion of a pattern value (|re or wildcards) on an enum field: see _enum_matches."""
+        source = getattr(cond, "source", None)
+        matches = self._enum_matches(cast(SigmaString | SigmaRegularExpression, cond.value), names)
+        return self._enum_expression(cond.field, matches, negation, source)
+
+    def _convert_enum_list(self, args: list[Any], names: list[str], negation: bool) -> str:
+        """Conversion of a value list on an enum field: the values become separate comparisons.
+
+        A value without wildcards is compared as it is; a value with wildcards stands for the
+        enum names it matches (see _enum_matches).
+        """
+        first = cast(ConditionFieldEqualsValueExpression, args[0])
+        source = getattr(first, "source", None)
+        self._check_field_name(first.field, source=source)
+        values: list[str] = []
+        for arg in args:
+            value = arg.value
+            if not isinstance(value, SigmaString):
+                value = SigmaString.from_str(str(value))
+            if value.contains_special():
+                values.extend(self._enum_matches(value, names))
+            else:
+                values.append(value.convert(wildcard_multi=None, wildcard_single=None))
+        return self._enum_expression(first.field, values, negation, source)
+
     def convert_condition_as_in_expression(
         self, cond: ConditionOR | ConditionAND, state: ConversionState
     ) -> str | DeferredQueryExpression:
@@ -683,6 +770,9 @@ class SecOpsBackend(TextQueryBackend):
         # the rule file; escape_and_quote_field is the fallback and has no location.
         first_arg = cast(ConditionFieldEqualsValueExpression, cond.args[0])
         self._check_field_name(first_arg.field, source=getattr(first_arg, "source", None))
+        enum_names = self._enum_names(first_arg.field)
+        if enum_names is not None and isinstance(cond, ConditionOR):
+            return self._convert_enum_list(cond.args, enum_names, negation=False)
         return self.field_in_list_expression.format(
             field=self.escape_and_quote_field(first_arg.field),
             op=self.or_in_operator if isinstance(cond, ConditionOR) else self.and_in_operator,
@@ -706,6 +796,9 @@ class SecOpsBackend(TextQueryBackend):
         # Check here so the error carries the rule's source location (see the in-list method).
         first_arg = cast(ConditionFieldEqualsValueExpression, cond.args[0])
         self._check_field_name(first_arg.field, source=getattr(first_arg, "source", None))
+        enum_names = self._enum_names(first_arg.field)
+        if enum_names is not None:
+            return self._convert_enum_list(cond.args, enum_names, negation=True)
         joiner = self.token_separator + self.and_token + self.token_separator
         converted = [
             self.re_not_expression.format(

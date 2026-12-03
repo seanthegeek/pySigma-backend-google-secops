@@ -321,3 +321,50 @@ def test_fields_listed_inline_lead_to_the_next_level():
     assert is_valid_udm_field("extensions.auth.type", schema)
     assert not is_valid_udm_field("extensions.auth.type.x", schema)
     assert not is_valid_udm_field("extensions.auth.missing", schema)
+
+
+def _schema():
+    with open("sigma/pipelines/secops/udm_field_schema.json", encoding="utf-8") as schema_file:
+        return json.load(schema_file)
+
+
+def test_udm_enum_values_of_a_small_enum():
+    from sigma.pipelines.secops.validators import udm_enum_values
+
+    assert udm_enum_values("security_result.severity", _schema()) == [
+        "UNKNOWN_SEVERITY",
+        "INFORMATIONAL",
+        "ERROR",
+        "NONE",
+        "LOW",
+        "MEDIUM",
+        "HIGH",
+        "CRITICAL",
+    ]
+
+
+def test_udm_enum_values_of_event_type_ignore_the_event_variable_prefix():
+    from sigma.pipelines.secops.validators import udm_enum_values
+
+    schema = _schema()
+    values = udm_enum_values("metadata.event_type", schema)
+    assert values is not None
+    assert len(values) == 105
+    assert values[:3] == ["EVENTTYPE_UNSPECIFIED", "PROCESS_UNCATEGORIZED", "PROCESS_LAUNCH"]
+    assert [v for v in values if v.startswith("REGISTRY_")] == [
+        "REGISTRY_UNCATEGORIZED",
+        "REGISTRY_CREATION",
+        "REGISTRY_MODIFICATION",
+        "REGISTRY_DELETION",
+    ]
+    assert udm_enum_values("$event1.metadata.event_type", schema) == values
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["principal.hostname", "metadata", "not.a.field", "ip"],
+)
+def test_udm_enum_values_is_none_for_a_field_that_is_not_an_enum(field):
+    from sigma.pipelines.secops.validators import udm_enum_values
+
+    assert udm_enum_values(field, _schema()) is None

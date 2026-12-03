@@ -73,6 +73,14 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Fixed
 
+- A regular expression on an enum field, such as `metadata.event_type = /REGISTRY_CREATION|REGISTRY_DELETION/ nocase`,
+  isn't valid YARA-L, so the backend now writes the enum names that the pattern matches as separate comparisons:
+  `(metadata.event_type = "REGISTRY_CREATION" OR metadata.event_type = "REGISTRY_DELETION")`, or `!=` joined with
+  `AND` when negated ([#79](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/79)). This applies
+  to `|re` values, values with wildcards (`|startswith`, `|endswith`, `|contains`, `*` and `?`) and value lists, on
+  every field whose type is an enum in the UDM schema. The backend matches the pattern against the names
+  in `udm_field_schema.json` without regard to case, unless the value is `|cased`. A pattern that matches no name
+  is rejected, because there is nothing to compare with.
 - `|re` values no longer have every backslash doubled, so `\d+` is written as `/\d+/` instead of `/\\d+/`
   ([#27](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/27)). Each backslash pair is kept as
   written, and a backslash is added only before a `/` or `"` that isn't already escaped. A pattern with `\Q...\E`
