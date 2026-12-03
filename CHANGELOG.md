@@ -235,12 +235,10 @@ by AttackIQ as `pysigma-backend-secops`.
   nothing (judging by Google's parser documentation; not yet tested on a SecOps tenant). Sysmon log sources follow
   Google's WINDOWS_SYSMON parser
   ([table](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon), "Field mapping
-  reference: Event Identifier to Event Type"), and the Windows Security log follows the WINEVTLOG parser
+  reference: Event Identifier to Event Type"), and the built-in Windows channels follow the WINEVTLOG parser
   ([table](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/winevtlog), "Field mapping
-  reference: device event field to UDM field by EventID", provider Microsoft-Windows-Security-Auditing). For now the
-  Security table has only the 13 event IDs 1.0.0 knew; Google's page has rows for more, such as 4672 and 4689
-  ([#57](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/57)). Where the tables give no type, no
-  filter is written and the rest of the query selects the events. Compared with 1.0.0
+  reference: device event field to UDM field by EventID"; see the entry on Windows channels below). Where the tables
+  give no type, no filter is written and the rest of the query selects the events. Compared with 1.0.0
   ([#48](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/48),
   [#31](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/31)):
   - Windows `file_event`: `FILE_UNCATEGORIZED` is now `FILE_CREATION`. `registry_event`: `REGISTRY_UNCATEGORIZED` is
@@ -265,14 +263,14 @@ by AttackIQ as `pysigma-backend-secops`.
     (`SERVICE_UNSPECIFIED`) are new. 1, 3, 5, 6, 7, 9, 10, 11, 15, 22, 23 and 26 are unchanged.
   - A `service: sysmon` rule for event ID 12 gets no filter, because Google's row 12 is unreadable (two of its three
     sentences set `target.resource.name`; 1.0.0: `REGISTRY_UNCATEGORIZED`).
-  - Security event IDs that 1.0.0 gave names outside the UDM list: 4697 is `SERVICE_UNSPECIFIED` (was
+  - Security event IDs that 1.0.0 gave names outside the UDM list (all the Security event IDs are now looked up as
+    described in the Windows channels entry below): 4697 is `SERVICE_UNSPECIFIED` (was
     `SERVICE_INSTALL`); 4663 is `FILE_OPEN`, `PROCESS_OPEN`, `REGISTRY_UNCATEGORIZED` and `USER_RESOURCE_ACCESS`,
     because Google's type depends on the object type (was `FILE_ACCESS`); 4656 is `USER_RESOURCE_ACCESS` (was
     `FILE_ACCESS`); 4660 is `USER_RESOURCE_DELETION` (was `FILE_DELETE`); 4657 is `REGISTRY_MODIFICATION` (was
     `REGISTRY_CHANGE`); 4728, 4732 and 4756 are `GROUP_MODIFICATION` (was `GROUP_MEMBER_ADD`). Every type from the
     pipeline's tables is now checked against the UDM list, like a rule's own `event_types`.
-  - Unchanged from 1.0.0: `file_access` (`FILE_READ`) and `file_rename` (`FILE_MOVE`) on every product, and the
-    `powershell` service (`PROCESS_LAUNCH`).
+  - Unchanged from 1.0.0: `file_access` (`FILE_READ`) and `file_rename` (`FILE_MOVE`) on every product.
   - **Field mappings are chosen separately from the filter, with 1.0.0's lookup**, so a rule that no longer gets a filter
     keeps its field mappings. They come from the log source's category, service or product, or else from the
     `EventID` values of sections whose names start with `sel`, with 1.0.0's tables, and the field groups of several
@@ -290,13 +288,38 @@ by AttackIQ as `pysigma-backend-secops`.
   `determine_event_type_event_id`, `get_category_mapping`, `get_service_mapping`, `get_product_mapping`,
   `get_windows_event_id_mapping` and `get_field_mapping_type`) and `get_field_mappings_by_event_type` in
   `mappings.py` are removed. `sigma/pipelines/secops/event_types.py` replaces them.
+- Windows event IDs get an event type from Google's WINEVTLOG parser page by provider (the Windows component that wrote
+  the event) and event ID, because the page gives a different type to the same number under different providers
+  ([#57](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/57)). The types are in
+  `sigma/pipelines/secops/winevtlog_event_types.json`, which `utils/get_winevtlog_event_types.py` generates from the
+  page (last updated 2026-12-01): 1,256 provider and event ID pairs from 155 providers. A further 26 pairs that the
+  page doesn't describe clearly enough to read are left out, and a rule for one of them gets no filter. 1.0.0 had 13
+  Security event IDs, some with names outside the UDM list.
+  - The channels are `security`, `system`, `application`, `powershell`, `powershell-classic`, `taskscheduler`, `wmi`
+    and `dns-client`, with `product: windows`. The provider is the one the rule requires in `Provider_Name`, when it
+    requires exactly one (letter case doesn't matter, but a name with non-ASCII letters doesn't count). When no
+    section of the rule mentions `Provider_Name` or `metadata.product_name`, it is the channel's default provider:
+    Microsoft-Windows-Security-Auditing (419 event IDs), Microsoft-Windows-PowerShell (14), PowerShell for
+    `powershell-classic` (4), Microsoft-Windows-TaskScheduler (18), Microsoft-Windows-WMI-Activity (5) and
+    Microsoft-Windows-DNS-Client (10). The `wmi` and `dns-client` defaults are inferred from the channel names and
+    are unconfirmed ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). Anything else
+    (two providers, a provider in only one branch of an `or`, under `not` or in a section the condition doesn't use,
+    `Provider_Name|contains`) gets no filter from the event IDs.
+  - `service: system` and `service: application` have no default provider, because many providers write to them and
+    reuse the same numbers. Their rules need a `Provider_Name` to get a filter: with
+    `Provider_Name: Service Control Manager`, event ID 7045 gives `SERVICE_CREATION`; without it, no filter. The same
+    holds for any channel with an event ID the page doesn't document for the chosen provider.
+  - `service: powershell` no longer gets `PROCESS_LAUNCH` on every rule, which 1.0.0 gave it. Google gives that type
+    only to event IDs 4103, 4104 and 24577 under Microsoft-Windows-PowerShell, and `STATUS_UPDATE` or `SERVICE_START`
+    to others. With `product: windows` the rule gets the types of the event IDs it requires, and with none, or one the
+    page doesn't document, or any other product, no filter. Its field mappings are unchanged.
 - Windows event IDs were looked up by number alone, whatever log the rule was for, so Sysmon's numbering was applied
   to every log: an Application, System or RPC Firewall rule for event 1, 3 or 16 got a Sysmon type
   ([#46](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/46)). Now an event ID gives a type only
-  with `product: windows` and `service: sysmon` (Google's WINDOWS_SYSMON table) or `service: security` (the
-  WINEVTLOG rows for the provider Microsoft-Windows-Security-Auditing). Event IDs on other logs, including System and
-  Application, with `product: windows` and no service, or with `service: sysmon` and no product, give no type for now;
-  the log source's service and product are still looked up. Field mappings don't change.
+  with `product: windows` and `service: sysmon` (Google's WINDOWS_SYSMON table) or a Windows channel with WINEVTLOG
+  rows (see the Windows channels entry above). Event IDs on other logs, with `product: windows` and no service, or
+  with `service: sysmon` and no product, give no type; the log source's service and product are still looked up.
+  Field mappings don't change.
 - When only some of a rule's event IDs had a known type, the filter listed only those types, so events with the
   other IDs were excluded ([#47](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/47)). Now any
   event ID that isn't in this backend's table for its log means no filter, even where Google's page has a row for it
@@ -326,9 +349,9 @@ by AttackIQ as `pysigma-backend-secops`.
   separately. `dns`, `firewall`, `proxy` and `webserver` are categories, as in the Sigma taxonomy's "Other" table,
   with their 1.0.0 types and mappings; `firewall`, `proxy` and `webserver` no longer give a type or mappings as
   services, and `dns` still does (for example Zeek's `service: dns`). `service: apache` and `service: nginx`, which
-  got `NETWORK_HTTP` only through the product table, keep it as service entries. `wmi` gets no filter and keeps the
-  process field mappings. Its event IDs (5857 to 5861) aren't typed yet
-  ([#57](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/57)).
+  got `NETWORK_HTTP` only through the product table, keep it as service entries. `wmi` gets no filter from its
+  service and keeps the process field mappings. Its event IDs are typed with the other Windows channels' (see the
+  Windows channels entry above).
 - Fields under `security_result.about` were rejected as unknown, for example `security_result.about.file.sha256`,
   and so were the fields under a noun's `network` and `security_result` (`principal.network.application_protocol`,
   `target.security_result.summary`)

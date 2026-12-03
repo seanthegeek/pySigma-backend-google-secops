@@ -274,7 +274,9 @@ replaces both; `SetRuleEventSourceTransformation` in `sigma/pipelines/secops/tra
 2. **Otherwise, the first of these that applies**, looked up in the tables below:
    1. the Windows category, for `product: windows`;
    2. the category, for any product;
-   3. for `product: windows` with `service: sysmon` or `service: security`, the EventIDs the rule requires;
+   3. for `product: windows` with `service: sysmon` or one of the Windows channels in
+      [Windows channel EventIDs](#windows-channel-eventids), the EventIDs the rule requires (for a channel, those of
+      the provider the rule names or the channel's usual one);
    4. the service;
    5. the product.
 3. **If none applies, no filter is written.** The query is then the same as with `prepend_metadata=False`.
@@ -288,8 +290,11 @@ log:
 - If one required EventID isn't in the table, none of them is used, and the service and then the product are tried.
   The field mappings don't change.
 - If the EventIDs have several event types, the filter lists them joined with `OR`.
-- EventIDs are read only for `service: sysmon` and `service: security` with `product: windows`, because the same
-  number means something else on another channel. `service: sysmon` with no product gets no filter from its EventIDs.
+- EventIDs are read only for `service: sysmon` and the Windows channels in the table below, with `product: windows`,
+  because the same number means something else on another log. `service: sysmon` with no product gets no filter from
+  its EventIDs.
+- On a Windows channel the same number also means different things for different providers, so the EventID is looked up
+  under one provider (see the next section).
 
 The event type tables follow Google's parser documentation:
 
@@ -298,10 +303,10 @@ The event type tables follow Google's parser documentation:
   "Field mapping reference: Event Identifier to Event Type". The Windows categories take the Sysmon EventIDs that the
   [Sigma taxonomy](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-appendix-taxonomy.md)
   gives them.
-- **The Security log** follows the
+- **The Windows channels** follow the
   [WINEVTLOG parser](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/winevtlog), "Field mapping
-  reference: device event field to UDM field by EventID", for the provider Microsoft-Windows-Security-Auditing. Where
-  a row names several types (EventID 4663, by object type), the filter lists all of them.
+  reference: device event field to UDM field by EventID", which gives types by provider and EventID. Where a row names
+  several types (EventID 4663, by object type), the filter lists all of them.
 
 #### Sysmon `EventType` values
 
@@ -407,30 +412,57 @@ For `product: windows` and `service: sysmon`, when the rule requires these Event
 | 26 | `FILE_DELETION` |
 | 255 | `SERVICE_UNSPECIFIED` |
 
-#### Security log EventIDs
+#### Windows channel EventIDs
 
-For `product: windows` and `service: security`, when the rule requires these EventIDs.
+For `product: windows` and one of these `service` values, when the rule requires EventIDs. Google's page gives an event
+type by provider (the Windows component that wrote the event) and EventID, not by EventID alone: for example, EventID 16
+is `REGISTRY_MODIFICATION` under Microsoft-Windows-Kernel-General and `SYSTEM_AUDIT_LOG_UNCATEGORIZED` under
+Microsoft-Windows-HAL. The filter therefore looks the EventIDs up under one provider:
 
-| Security event ID | Event types |
-| --- | --- |
-| 4624 | `USER_LOGIN` |
-| 4625 | `USER_LOGIN` |
-| 4656 | `USER_RESOURCE_ACCESS` |
-| 4657 | `REGISTRY_MODIFICATION` |
-| 4660 | `USER_RESOURCE_DELETION` |
-| 4663 | `FILE_OPEN`, `PROCESS_OPEN`, `REGISTRY_UNCATEGORIZED`, `USER_RESOURCE_ACCESS` |
-| 4688 | `PROCESS_LAUNCH` |
-| 4697 | `SERVICE_UNSPECIFIED` |
-| 4720 | `USER_CREATION` |
-| 4728 | `GROUP_MODIFICATION` |
-| 4732 | `GROUP_MODIFICATION` |
-| 4756 | `GROUP_MODIFICATION` |
-| 5156 | `NETWORK_CONNECTION` |
+1. **The condition requires exactly one `Provider_Name`** (a plain value, in ASCII letters; case doesn't matter): that
+   provider, on any of these channels. For example, `Provider_Name: Microsoft-Windows-Eventlog` with EventID 1102 on
+   `service: security` gets `SYSTEM_AUDIT_LOG_WIPE`.
+2. **No section of the rule mentions `Provider_Name`** (or `metadata.product_name`, the UDM field it becomes): the
+   channel's default provider from the table below.
+3. **Anything else gets no filter from the EventIDs:** two providers, a `Provider_Name` that is only in one branch of an
+   `or`, under `not` or in a section the condition doesn't use, a value with a modifier such as `|contains`, or a name
+   with non-ASCII letters.
+
+`service: system` and `service: application` have no default provider, because many providers write to those
+channels and reuse the same EventIDs. A rule for them needs a `Provider_Name`, or it gets no filter. For example,
+`service: system` with `Provider_Name: Service Control Manager` and EventID 7045 gets `SERVICE_CREATION`. An EventID
+that Google's page doesn't document for the chosen provider gives no filter. When a rule requires several EventIDs,
+all of them must be documented for that provider.
+
+| Service | Default provider | Documented EventIDs for the default provider |
+| --- | --- | --- |
+| `security` | Microsoft-Windows-Security-Auditing | 419 |
+| `powershell` | Microsoft-Windows-PowerShell | 14 |
+| `powershell-classic` | PowerShell | 4 |
+| `taskscheduler` | Microsoft-Windows-TaskScheduler | 18 |
+| `wmi` | Microsoft-Windows-WMI-Activity | 5 |
+| `dns-client` | Microsoft-Windows-DNS-Client | 10 |
+| `system` | required | none: depends on the provider |
+| `application` | required | none: depends on the provider |
+
+The types come from `sigma/pipelines/secops/winevtlog_event_types.json`, which `utils/get_winevtlog_event_types.py`
+generates from Google's page (last updated 2026-12-01). It has 155 providers and 1,256 provider and
+EventID pairs. It leaves out 26 more pairs that the page doesn't describe clearly enough to read safely; a rule for
+one of them gets no filter. The file's `skipped` list gives the reason for each. The default providers come from
+Microsoft's documentation of each channel; the `wmi` and `dns-client` choices are inferred from the channel names, and
+wait for a SecOps tenant to confirm them
+([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)).
+
+`service: powershell` is typed this way too. 1.0.0 gave every such rule `PROCESS_LAUNCH`, but Google gives that type
+only to a few of the provider's EventIDs (4103, 4104 and 24577) and other types to the rest. A `powershell` rule that
+requires no EventID, or one that Google doesn't document, gets no filter, and so does one with any product other than
+`windows`. Its field mappings are unchanged.
 
 #### Other log sources
 
 No Google parser table covers these. They keep the types of version 1.0.0, except where the
-[changelog](CHANGELOG.md) says otherwise (for example `service: wmi` and `category: file_event` have no type). The
+[changelog](CHANGELOG.md) says otherwise (for example `service: wmi` without an EventID that the table above
+types, and `category: file_event`, have no type). The
 Windows categories above come first for `product: windows`, so these rows are for other products, for rules with no
 product, and for the four product-independent categories (`dns`, `firewall`, `proxy`, `webserver`), which also apply
 on Windows.
@@ -577,10 +609,9 @@ first type wins.
 
 - The tables follow Google's WINEVTLOG and WINDOWS_SYSMON parsers. WINEVTLOG_XML and POWERSHELL data aren't typed per
   EventID.
-- The System and Application channels aren't typed by EventID yet, and the Security table has only the 13 EventIDs
-  that version 1.0.0 knew. Google's WINEVTLOG page has rows for many more Security EventIDs, such as 4672
-  (`USER_LOGIN`) and 4689 (`PROCESS_TERMINATION`); until they are added, a rule that requires one of them gets no
-  filter ([#57](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/57)).
+- The other Windows channels (such as bits-client, applocker and windefend) aren't typed by EventID yet, and a rule
+  for System or Application needs a `Provider_Name` to get a filter
+  ([#57](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/57)).
 - Behaviour that Google's documentation doesn't settle, and that can only be confirmed on a Google SecOps tenant, is
   tracked in [#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55).
 - Set `prepend_metadata=False` (see [Pipeline Args](#-pipeline-args)) to write no filter at all.

@@ -5,6 +5,7 @@ parses the README and compares every table and every row, in order, so a change 
 in the README fails, and so does a repeated row or a repeated table.
 """
 
+import json
 import re
 from pathlib import Path
 
@@ -13,22 +14,8 @@ from sigma.pipelines.secops import event_types
 README = Path(__file__).resolve().parent.parent / "README.md"
 SECTION_HEADING = "### Event types"
 
-# The Security event IDs the README's Security table lists: the 13 that 1.0.0 knew. The generated table has rows for
-# hundreds more (#57); a table by channel and provider will replace this one.
-README_SECURITY_EVENT_IDS = (
-    "4624",
-    "4625",
-    "4656",
-    "4657",
-    "4660",
-    "4663",
-    "4688",
-    "4697",
-    "4720",
-    "4728",
-    "4732",
-    "4756",
-    "5156",
+_PROVIDER_FILE = json.loads(
+    Path(event_types.__file__).with_name("winevtlog_event_types.json").read_text(encoding="utf-8")
 )
 
 Row = tuple[str, ...]
@@ -37,6 +24,15 @@ Table = tuple[str, list[Row]]
 
 def _types(names: frozenset[str]) -> str:
     return ", ".join(f"`{name}`" for name in sorted(names)) if names else "none"
+
+
+def _channel_row(service: str, provider: str | None) -> Row:
+    """A channel's README row: the service, its default provider as the generated file spells it (or "required" when
+    the channel has none), and the number of EventIDs the file documents for that provider."""
+    if provider is None:
+        return (f"`{service}`", "required", "none: depends on the provider")
+    name = _PROVIDER_FILE["providers"][provider]["name"]
+    return (f"`{service}`", name, str(len(event_types.WINEVTLOG_EVENT_TYPES[provider])))
 
 
 def _group(field_group: str | None) -> str:
@@ -50,8 +46,7 @@ def expected_tables() -> list[Table]:
         for name, names in event_types.WINDOWS_CATEGORIES.items()
     ]
     sysmon_ids = [(event_id, _types(names)) for event_id, names in event_types.SYSMON_EVENT_IDS.items()]
-    security = event_types.WINEVTLOG_EVENT_TYPES[str(event_types.CHANNEL_PROVIDERS["security"])]
-    security_ids = [(event_id, _types(security[event_id])) for event_id in README_SECURITY_EVENT_IDS]
+    channels = [_channel_row(service, provider) for service, provider in event_types.CHANNEL_PROVIDERS.items()]
     other: list[Row] = []
     for kind, table in (
         ("category", event_types.GENERIC_CATEGORIES),
@@ -70,7 +65,7 @@ def expected_tables() -> list[Table]:
     return [
         ("| Windows category | Sysmon event IDs | Event types |", windows_categories),
         ("| Sysmon event ID | Event types |", sysmon_ids),
-        ("| Security event ID | Event types |", security_ids),
+        ("| Service | Default provider | Documented EventIDs for the default provider |", channels),
         ("| Log source | Event types |", other),
         ("| Category, service or product | Field mappings |", mapping_sources),
         ("| Event ID, on any log | Field mappings |", mapping_ids),
@@ -125,10 +120,41 @@ def test_a_repeated_row_or_table_would_fail():
     header, rows = expected[1]
     assert header == "| Sysmon event ID | Event types |"
     assert tables == [expected[0], (header, [*rows, ("255", "`SERVICE_UNSPECIFIED`")]), *expected[2:]]
-    security_table = render_tables().split("\n\n")[2] + "\n"
-    assert readme.count(security_table) == 1
-    tables = _readme_tables(readme.replace(security_table, security_table + "\n" + security_table))
-    assert tables == [*expected[:3], expected[2], *expected[3:]]
+    channel_table = render_tables().split("\n\n")[2] + "\n"
+    assert readme.count(channel_table) == 1
+    tables = _readme_tables(readme.replace(channel_table, channel_table + "\n" + channel_table))
+    assert tables == [*expected[:2], expected[2], expected[2], *expected[3:]]
+
+
+def test_a_changed_count_or_a_missing_or_extra_channel_would_fail():
+    # The channel table is compared row by row with the code, in both directions: a wrong count, a channel the code
+    # has and the README lacks, and a channel the README has and the code lacks all give a different table.
+    readme = README.read_text(encoding="utf-8")
+    expected = expected_tables()
+    header, rows = expected[2]
+    services = [row[0] for row in rows]
+    assert services == [f"`{service}`" for service in event_types.CHANNEL_PROVIDERS]
+    security_row = "| `security` | Microsoft-Windows-Security-Auditing | " + rows[0][2] + " |\n"
+    assert readme.count(security_row) == 1
+    wrong_count = security_row.replace(rows[0][2], str(int(rows[0][2]) + 1))
+    assert _readme_tables(readme.replace(security_row, wrong_count))[2] != expected[2]
+    assert _readme_tables(readme.replace(security_row, ""))[2] == (header, rows[1:])
+    extra_row = security_row.replace("`security`", "`bits-client`")
+    assert _readme_tables(readme.replace(security_row, security_row + extra_row))[2] == (
+        header,
+        [rows[0], ("`bits-client`", *rows[0][1:]), *rows[1:]],
+    )
+
+
+def test_readme_states_the_counts_of_the_generated_file():
+    providers = _PROVIDER_FILE["providers"]
+    pairs = sum(len(entry["event_ids"]) for entry in providers.values())
+    assert len(providers) == len(event_types.WINEVTLOG_EVENT_TYPES)
+    assert pairs == sum(len(table) for table in event_types.WINEVTLOG_EVENT_TYPES.values())
+    text = " ".join(README.read_text(encoding="utf-8").split())
+    assert f"It has {len(providers)} providers and {pairs:,} provider and EventID pairs." in text
+    assert f"It leaves out {len(_PROVIDER_FILE['skipped'])} more pairs" in text
+    assert f"(last updated {_PROVIDER_FILE['source']['page_last_updated']})" in text
 
 
 if __name__ == "__main__":
