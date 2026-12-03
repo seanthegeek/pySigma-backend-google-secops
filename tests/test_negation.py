@@ -21,8 +21,9 @@ from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
 from sigma.conditions import ConditionFieldEqualsValueExpression
 from sigma.pipelines.secops import secops_udm_pipeline
+from sigma.processing.conditions import IncludeFieldCondition
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
-from sigma.processing.transformations import QueryExpressionPlaceholderTransformation
+from sigma.processing.transformations import DropDetectionItemTransformation, QueryExpressionPlaceholderTransformation
 from sigma.rule import SigmaRule
 from sigma.types import (
     SigmaBool,
@@ -59,6 +60,8 @@ SHAPES: dict[str, str] = {
     "cidr list": "DestinationIp|cidr: [10.0.0.0/8, 192.168.0.0/16]",
     "lt": "DestinationPort|lt: 1024",
     "gte": "DestinationPort|gte: 1024",
+    "gt": "DestinationPort|gt: 1024",
+    "lte": "DestinationPort|lte: 1024",
     "exists true": "Image|exists: true",
     "exists false": "Image|exists: false",
     "null": "Image: null",
@@ -87,6 +90,7 @@ CONDITIONS = [
     "not all of sel*",
     "not (not sel)",
     "not (other and not sel)",
+    "other and not (not sel)",
 ]
 
 # The query for each shape and condition, before the event-type condition is put in front. "sel" is the shape
@@ -104,6 +108,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '(PORT != 80) OR (USER != "bob" nocase)',
         "not (not sel)": "PORT = 80",
         "not (other and not sel)": '(USER != "alice" nocase) OR PORT = 80',
+        "other and not (not sel)": 'USER = "alice" nocase AND PORT = 80',
     },
     "neq": {
         "sel": 'IMG != "a.exe" nocase',
@@ -116,6 +121,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": 'IMG = "a.exe" nocase OR (USER != "bob" nocase)',
         "not (not sel)": 'IMG != "a.exe" nocase',
         "not (other and not sel)": '(USER != "alice" nocase) OR (IMG != "a.exe" nocase)',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG != "a.exe" nocase',
     },
     "cidr": {
         "sel": 'net.ip_in_range_cidr(IP, "10.0.0.0/8")',
@@ -128,6 +134,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '((NOT net.ip_in_range_cidr(IP, "10.0.0.0/8"))) OR (USER != "bob" nocase)',
         "not (not sel)": 'net.ip_in_range_cidr(IP, "10.0.0.0/8")',
         "not (other and not sel)": '(USER != "alice" nocase) OR net.ip_in_range_cidr(IP, "10.0.0.0/8")',
+        "other and not (not sel)": 'USER = "alice" nocase AND net.ip_in_range_cidr(IP, "10.0.0.0/8")',
     },
     "cidr list": {
         "sel": '(net.ip_in_range_cidr(IP, "10.0.0.0/8") OR net.ip_in_range_cidr(IP, "192.168.0.0/16"))',
@@ -140,6 +147,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '((NOT net.ip_in_range_cidr(IP, "10.0.0.0/8")) AND (NOT net.ip_in_range_cidr(IP, "192.168.0.0/16"))) OR (USER != "bob" nocase)',
         "not (not sel)": '(net.ip_in_range_cidr(IP, "10.0.0.0/8") OR net.ip_in_range_cidr(IP, "192.168.0.0/16"))',
         "not (other and not sel)": '(USER != "alice" nocase) OR (net.ip_in_range_cidr(IP, "10.0.0.0/8") OR net.ip_in_range_cidr(IP, "192.168.0.0/16"))',
+        "other and not (not sel)": 'USER = "alice" nocase AND ((net.ip_in_range_cidr(IP, "10.0.0.0/8") OR net.ip_in_range_cidr(IP, "192.168.0.0/16")))',
     },
     "lt": {
         "sel": "PORT < 1024",
@@ -152,6 +160,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '(PORT >= 1024) OR (USER != "bob" nocase)',
         "not (not sel)": "PORT < 1024",
         "not (other and not sel)": '(USER != "alice" nocase) OR PORT < 1024',
+        "other and not (not sel)": 'USER = "alice" nocase AND PORT < 1024',
     },
     "gte": {
         "sel": "PORT >= 1024",
@@ -164,6 +173,33 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '(PORT < 1024) OR (USER != "bob" nocase)',
         "not (not sel)": "PORT >= 1024",
         "not (other and not sel)": '(USER != "alice" nocase) OR PORT >= 1024',
+        "other and not (not sel)": 'USER = "alice" nocase AND PORT >= 1024',
+    },
+    "gt": {
+        "sel": "PORT > 1024",
+        "not sel": "PORT <= 1024",
+        "other and not sel": 'USER = "alice" nocase AND PORT <= 1024',
+        "other or not sel": 'USER = "alice" nocase OR (PORT <= 1024)',
+        "not (sel and other)": '(PORT <= 1024) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'PORT <= 1024 AND USER != "alice" nocase',
+        "not 1 of sel*": 'PORT <= 1024 AND USER != "bob" nocase',
+        "not all of sel*": '(PORT <= 1024) OR (USER != "bob" nocase)',
+        "not (not sel)": "PORT > 1024",
+        "not (other and not sel)": '(USER != "alice" nocase) OR PORT > 1024',
+        "other and not (not sel)": 'USER = "alice" nocase AND PORT > 1024',
+    },
+    "lte": {
+        "sel": "PORT <= 1024",
+        "not sel": "PORT > 1024",
+        "other and not sel": 'USER = "alice" nocase AND PORT > 1024',
+        "other or not sel": 'USER = "alice" nocase OR (PORT > 1024)',
+        "not (sel and other)": '(PORT > 1024) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'PORT > 1024 AND USER != "alice" nocase',
+        "not 1 of sel*": 'PORT > 1024 AND USER != "bob" nocase',
+        "not all of sel*": '(PORT > 1024) OR (USER != "bob" nocase)',
+        "not (not sel)": "PORT <= 1024",
+        "not (other and not sel)": '(USER != "alice" nocase) OR PORT <= 1024',
+        "other and not (not sel)": 'USER = "alice" nocase AND PORT <= 1024',
     },
     "exists true": {
         "sel": 'IMG != ""',
@@ -176,6 +212,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '(IMG = "") OR (USER != "bob" nocase)',
         "not (not sel)": 'IMG != ""',
         "not (other and not sel)": '(USER != "alice" nocase) OR IMG != ""',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG != ""',
     },
     "exists false": {
         "sel": 'IMG = ""',
@@ -188,6 +225,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '(IMG != "") OR (USER != "bob" nocase)',
         "not (not sel)": 'IMG = ""',
         "not (other and not sel)": '(USER != "alice" nocase) OR IMG = ""',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = ""',
     },
     "null": {
         "sel": 'IMG = ""',
@@ -200,6 +238,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '(IMG != "") OR (USER != "bob" nocase)',
         "not (not sel)": 'IMG = ""',
         "not (other and not sel)": '(USER != "alice" nocase) OR IMG = ""',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = ""',
     },
     "re": {
         "sel": "IMG = /a.c/ nocase",
@@ -212,6 +251,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '(IMG != /a.c/ nocase) OR (USER != "bob" nocase)',
         "not (not sel)": "IMG = /a.c/ nocase",
         "not (other and not sel)": '(USER != "alice" nocase) OR IMG = /a.c/ nocase',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = /a.c/ nocase',
     },
     "re list": {
         "sel": "(IMG = /a.c/ nocase OR IMG = /d.f/ nocase)",
@@ -224,6 +264,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '(IMG != /a.c/ nocase AND IMG != /d.f/ nocase) OR (USER != "bob" nocase)',
         "not (not sel)": "(IMG = /a.c/ nocase OR IMG = /d.f/ nocase)",
         "not (other and not sel)": '(USER != "alice" nocase) OR (IMG = /a.c/ nocase OR IMG = /d.f/ nocase)',
+        "other and not (not sel)": 'USER = "alice" nocase AND ((IMG = /a.c/ nocase OR IMG = /d.f/ nocase))',
     },
     "plain string": {
         "sel": 'IMG = "a.exe" nocase',
@@ -236,6 +277,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '(IMG != "a.exe" nocase) OR (USER != "bob" nocase)',
         "not (not sel)": 'IMG = "a.exe" nocase',
         "not (other and not sel)": '(USER != "alice" nocase) OR IMG = "a.exe" nocase',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = "a.exe" nocase',
     },
     "contains": {
         "sel": "IMG = /abc/ nocase",
@@ -248,6 +290,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '(IMG != /abc/ nocase) OR (USER != "bob" nocase)',
         "not (not sel)": "IMG = /abc/ nocase",
         "not (other and not sel)": '(USER != "alice" nocase) OR IMG = /abc/ nocase',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = /abc/ nocase',
     },
     "cased contains": {
         "sel": "IMG = /Abc/",
@@ -260,6 +303,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '(IMG != /Abc/) OR (USER != "bob" nocase)',
         "not (not sel)": "IMG = /Abc/",
         "not (other and not sel)": '(USER != "alice" nocase) OR IMG = /Abc/',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = /Abc/',
     },
     "cased startswith": {
         "sel": "IMG = /^Abc/",
@@ -272,6 +316,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '(IMG != /^Abc/) OR (USER != "bob" nocase)',
         "not (not sel)": "IMG = /^Abc/",
         "not (other and not sel)": '(USER != "alice" nocase) OR IMG = /^Abc/',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = /^Abc/',
     },
     "cased endswith": {
         "sel": "IMG = /Abc$/",
@@ -284,6 +329,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '(IMG != /Abc$/) OR (USER != "bob" nocase)',
         "not (not sel)": "IMG = /Abc$/",
         "not (other and not sel)": '(USER != "alice" nocase) OR IMG = /Abc$/',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = /Abc$/',
     },
     "contains all": {
         "sel": "IMG = /abc/ nocase AND IMG = /def/ nocase",
@@ -296,6 +342,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '(IMG != /abc/ nocase) OR (IMG != /def/ nocase) OR (USER != "bob" nocase)',
         "not (not sel)": "IMG = /abc/ nocase AND IMG = /def/ nocase",
         "not (other and not sel)": '(USER != "alice" nocase) OR (IMG = /abc/ nocase AND IMG = /def/ nocase)',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = /abc/ nocase AND IMG = /def/ nocase',
     },
     "two fields": {
         "sel": 'IMG = "a.exe" nocase AND PORT = 80',
@@ -308,6 +355,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '(IMG != "a.exe" nocase) OR (PORT != 80) OR (USER != "bob" nocase)',
         "not (not sel)": 'IMG = "a.exe" nocase AND PORT = 80',
         "not (other and not sel)": '(USER != "alice" nocase) OR (IMG = "a.exe" nocase AND PORT = 80)',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = "a.exe" nocase AND PORT = 80',
     },
     "two maps": {
         "sel": '(IMG = "a.exe" nocase OR PORT = 80)',
@@ -320,6 +368,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '(IMG != "a.exe" nocase AND PORT != 80) OR (USER != "bob" nocase)',
         "not (not sel)": '(IMG = "a.exe" nocase OR PORT = 80)',
         "not (other and not sel)": '(USER != "alice" nocase) OR (IMG = "a.exe" nocase OR PORT = 80)',
+        "other and not (not sel)": 'USER = "alice" nocase AND ((IMG = "a.exe" nocase OR PORT = 80))',
     },
     "windash": {
         "sel": "IMG = / -c / nocase OR IMG = / \\/c / nocase OR IMG = / \u2013c / nocase OR IMG = / \u2014c / nocase OR IMG = / \u2015c / nocase",
@@ -332,6 +381,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '(IMG != / -c / nocase AND IMG != / \\/c / nocase AND IMG != / \u2013c / nocase AND IMG != / \u2014c / nocase AND IMG != / \u2015c / nocase) OR (USER != "bob" nocase)',
         "not (not sel)": "IMG = / -c / nocase OR IMG = / \\/c / nocase OR IMG = / \u2013c / nocase OR IMG = / \u2014c / nocase OR IMG = / \u2015c / nocase",
         "not (other and not sel)": '(USER != "alice" nocase) OR IMG = / -c / nocase OR IMG = / \\/c / nocase OR IMG = / \u2013c / nocase OR IMG = / \u2014c / nocase OR IMG = / \u2015c / nocase',
+        "other and not (not sel)": 'USER = "alice" nocase AND (IMG = / -c / nocase OR IMG = / \\/c / nocase OR IMG = / \u2013c / nocase OR IMG = / \u2014c / nocase OR IMG = / \u2015c / nocase)',
     },
     "number list": {
         "sel": "PORT = /80|443/ nocase",
@@ -344,6 +394,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '((PORT != /80/ nocase AND PORT != /443/ nocase)) OR (USER != "bob" nocase)',
         "not (not sel)": "PORT = /80|443/ nocase",
         "not (other and not sel)": '(USER != "alice" nocase) OR PORT = /80|443/ nocase',
+        "other and not (not sel)": 'USER = "alice" nocase AND PORT = /80|443/ nocase',
     },
     "string list": {
         "sel": "IMG = /a.exe|b.exe/ nocase",
@@ -356,6 +407,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not all of sel*": '((IMG != /a.exe/ nocase AND IMG != /b.exe/ nocase)) OR (USER != "bob" nocase)',
         "not (not sel)": "IMG = /a.exe|b.exe/ nocase",
         "not (other and not sel)": '(USER != "alice" nocase) OR IMG = /a.exe|b.exe/ nocase',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = /a.exe|b.exe/ nocase',
     },
 }
 
@@ -543,9 +595,10 @@ NEGATED_BY_SHAPE: dict[type, str] = {
 # A timestamp part is a SigmaNumber, so it is written as a number (the known bug #64).
 TIMESTAMP_PART = SigmaTimestampPart
 # These two have no negated or positive form in the backend: both raise NotImplementedError.
-REJECTED: dict[type, str] = {
-    SigmaBool: "Initiated: true",
-    SigmaFieldReference: "Image|fieldref: User",
+# Each is the shape and the message pySigma 2.2.0's writer raises for it.
+REJECTED: dict[type, tuple[str, str]] = {
+    SigmaBool: ("Initiated: true", "Boolean value True not supported by the backend."),
+    SigmaFieldReference: ("Image|fieldref: User", "Field reference expression is not supported by backend."),
 }
 # A query expression is written positively and rejected when negated: test_negated_plain_text_condition_is_rejected.
 REJECTED_WHEN_NEGATED = SigmaQueryExpression
@@ -585,8 +638,71 @@ def test_a_negated_timestamp_part_is_written_as_a_number():
 @FORMATS
 @pytest.mark.parametrize("value_type", REJECTED, ids=lambda t: t.__name__)
 def test_a_value_type_without_a_negated_form_is_rejected(value_type: type, output_format: str):
-    sel = REJECTED[value_type]
-    with pytest.raises(NotImplementedError):
+    sel, message = REJECTED[value_type]
+    with pytest.raises(NotImplementedError, match=re.escape(message)):
         _convert(_rule(sel, "sel"), output_format)
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(NotImplementedError, match=re.escape(message)):
         _convert(_rule(sel, "not sel"), output_format)
+
+
+# A keyword (a value without a field) is rejected however it is negated, including a keyword with |windash, which
+# pySigma expands into several keywords. pySigma 2.2.0 has no writer for an expansion of keywords and raises
+# TypeError, which sigma-cli shows as a traceback, so the backend rejects it with the keyword message itself.
+KEYWORD_ERROR = "Keyword searches (values without a field name) aren't supported by the SecOps backend"
+
+
+@FORMATS
+@pytest.mark.parametrize(
+    "condition", ["sel", "other and sel", "not sel", "not (sel or other)", "other and not sel", "other or not sel"]
+)
+def test_a_keyword_with_windash_is_rejected_as_a_keyword(condition: str, output_format: str):
+    with pytest.raises(NotImplementedError, match=re.escape(KEYWORD_ERROR)):
+        _convert(_rule("'|windash': '-a'", condition), output_format)
+
+
+# A pipeline can remove a detection item with DropDetectionItemTransformation. pySigma 2.2.0 leaves a removed item
+# out of the query whether or not it is negated (its convert_condition_not returns None for it), and the backend
+# does the same, so removing "sel" from "other and not sel" leaves "other", as removing it from "other and sel"
+# does. Here the target.port conditions are removed.
+DROP_PORT = ProcessingPipeline(
+    [ProcessingItem(DropDetectionItemTransformation(), field_name_conditions=[IncludeFieldCondition(["target.port"])])]
+)
+# Two port conditions, joined by AND and by OR.
+BOTH_PORTS_AND = "DestinationPort|gt: 1\n        DestinationPort|lt: 9"
+BOTH_PORTS_OR = "- DestinationPort|gt: 1\n        - DestinationPort|lt: 9"
+
+
+@FORMATS
+@pytest.mark.parametrize(
+    ("sel", "condition", "query"),
+    [
+        pytest.param("DestinationPort: 80", "sel", None, id="sel"),
+        pytest.param("DestinationPort: 80", "not sel", None, id="not sel"),
+        pytest.param("DestinationPort: 80", "not (not sel)", None, id="not (not sel)"),
+        pytest.param("DestinationPort: 80", "other and sel", 'USER = "alice" nocase', id="other and sel"),
+        pytest.param("DestinationPort: 80", "other and not sel", 'USER = "alice" nocase', id="other and not sel"),
+        pytest.param("DestinationPort: 80", "other or not sel", 'USER = "alice" nocase', id="other or not sel"),
+        pytest.param("DestinationPort: 80", "not (sel or other)", 'USER != "alice" nocase', id="not (sel or other)"),
+        # The OR that De Morgan's laws give keeps one part, which is put in parentheses as any part of an OR is.
+        pytest.param(
+            "DestinationPort: 80", "not (other and not sel)", '(USER != "alice" nocase)', id="not (other and not sel)"
+        ),
+        # Only the port half of the section is removed.
+        pytest.param(SHAPES["two fields"], "not sel", 'IMG != "a.exe" nocase', id="half of not sel"),
+        pytest.param(
+            SHAPES["two fields"],
+            "other and not sel",
+            'USER = "alice" nocase AND IMG != "a.exe" nocase',
+            id="half of other and not sel",
+        ),
+        # Every part of the section is removed, so the AND or OR it stands for is removed too.
+        pytest.param(BOTH_PORTS_AND, "other and sel", 'USER = "alice" nocase', id="all of an AND"),
+        pytest.param(BOTH_PORTS_AND, "other and not sel", 'USER = "alice" nocase', id="all of a negated AND"),
+        pytest.param(BOTH_PORTS_AND, "other and not (not sel)", 'USER = "alice" nocase', id="all of a double negation"),
+        pytest.param(BOTH_PORTS_OR, "other and sel", 'USER = "alice" nocase', id="all of an OR"),
+        pytest.param(BOTH_PORTS_OR, "other and not sel", 'USER = "alice" nocase', id="all of a negated OR"),
+    ],
+)
+def test_a_removed_item_is_left_out_negated_or_not(sel: str, condition: str, query: str | None, output_format: str):
+    expected = [] if query is None else [_expected(query, output_format)]
+    assert _convert(_rule(sel, condition), output_format, DROP_PORT) == expected

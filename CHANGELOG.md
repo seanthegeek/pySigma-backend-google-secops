@@ -93,8 +93,11 @@ by AttackIQ as `pysigma-backend-secops`.
   opposite operator (`=` and `!=`, `<` and `>=`, `>` and `<=`; for `|exists` and `null`, `= ""` and `!= ""`), and a
   negated `|cidr` value as `(NOT net.ip_in_range_cidr(field, "..."))`. A negated query expression (the text a
   placeholder pipeline puts in for `|expand`) raises `NotImplementedError`, because the backend has no way to write
-  its opposite. Negated value lists keep the text they had (one `!=` regular expression per value, joined with
-  AND). Not yet confirmed on a SecOps tenant: that UDM search and YARA-L accept `NOT` in front of
+  its opposite. A keyword with `|windash` raises `NotImplementedError`, negated or not, like any other keyword.
+  A condition that a pipeline removes (for example with pySigma's `DropDetectionItemTransformation`) is left out of
+  the query whether or not it is negated, as pySigma's base backend does, and so is an `and` or `or` whose
+  conditions were all removed. Negated value lists keep the text they had (one `!=` regular expression per value,
+  joined with AND). Not yet confirmed on a SecOps tenant: that UDM search and YARA-L accept `NOT` in front of
   `net.ip_in_range_cidr(...)`, and what `!=` means on a field that holds several values
   ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)).
 - `|re` values no longer have every backslash doubled, so `\d+` is written as `/\d+/` instead of `/\\d+/`

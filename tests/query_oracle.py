@@ -59,7 +59,9 @@ SAMPLES: dict[str, list[str | int]] = {
         "adc",
         "YWJj",
     ],
-    "target.port": [80, 443, 1000, 2000],
+    # 1024 is the number in the |lt, |lte, |gt and |gte shapes, and 1023 and 1025 are next to it, so a query that
+    # gets the boundary wrong (< for <=, or > for >=) disagrees with the rule on at least one event.
+    "target.port": [80, 443, 1000, 1023, 1024, 1025, 2000],
     "target.ip": ["10.1.1.1", "192.168.1.1", "8.8.8.8"],
     "principal.user.userid": ["alice", "bob", "carol"],
 }
@@ -100,6 +102,9 @@ def _leaf_matches(cond: ConditionFieldEqualsValueExpression, event: Event) -> bo
         return re.search(str(value.regexp), str(actual), re.I) is not None
     if isinstance(value, SigmaCIDRExpression):
         return ipaddress.ip_address(str(actual)) in value.network
+    # Null and exists both mean a comparison with the empty string, on both sides: here null and exists: false are
+    # == "" and exists: true is != "", and the query side reads the backend's = "" and != "" as the same tests
+    # (_compare). The sample events have no missing fields, so neither side tells a missing field from an empty one.
     if isinstance(value, SigmaNull):
         return actual == ""
     if isinstance(value, SigmaExists):

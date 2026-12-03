@@ -79,7 +79,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
     writers in `_field_condition` return a `_Comparison`, written with the opposite operator when negated, or a
     `_FunctionCall` (`|cidr`), written as `(NOT ...)`. A value whose writer returns plain text (a query expression)
     raises `NotImplementedError` when negated. A negated value list goes through
-    `convert_condition_as_in_not_expression`.
+    `convert_condition_as_in_not_expression`. A condition a pipeline removed (`None` in the tree) is left out,
+    negated or not, as pySigma's base backend does.
   - `output_format_processing_pipeline` adds the YARA-L pipeline when the `yara_l` format is requested.
   - It does not add the SecOps pipeline by itself (`requires_pipeline = True`). Callers pass
     `secops_udm_pipeline()`, or `-p secops_udm` in sigma-cli.
@@ -227,13 +228,17 @@ third. Read the detail page, not only an overview, because overviews leave out e
     [expressions and operators](https://docs.cloud.google.com/chronicle/docs/yara-l/expressions), and the
     [meta section](https://docs.cloud.google.com/chronicle/docs/yara-l/meta-syntax).
   - Where the documentation doesn't answer a question, say so and treat the behaviour as unverified rather than
-    guessing. Known open questions: whether YARA-L accepts `!=` with a `/regex/` literal; which characters a rule
-    name may contain and how long it may be (Google's examples are `rule failed_logins_from_new_location {` on the
-    meta section page and `rule DailyFailedLoginAttempts` on the getting-started page; the backend writes only
-    lower-case ASCII letters, digits and `_`, starting with a letter or `_`, and whether SecOps requires or accepts
-    exactly that is untested); what SecOps does with two rules of the same name; whether the
-    `\"` and `\\` escapes work inside `meta:` strings; and whether `//` inside a quoted string is read as a comment.
-    Only a test on a SecOps tenant settles them.
+    guessing. Known open questions: which characters a rule name may contain and how long it may be (Google's
+    examples are `rule failed_logins_from_new_location {` on the meta section page and `rule DailyFailedLoginAttempts`
+    on the getting-started page; the backend writes only lower-case ASCII letters, digits and `_`, starting with a
+    letter or `_`; SecOps accepts those, but whether it requires exactly that is untested); what SecOps
+    does with two rules of the same name; and whether the `\"` and `\\` escapes work inside `meta:` strings.
+    Only a test on a SecOps tenant settles them; the maintainer tracks them in
+    [#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55).
+  - Settled on a SecOps tenant (#55): `!=` with a `/regex/` literal works in UDM search and YARA-L; an unanchored
+    regular expression matches anywhere in the value (a substring match); `\/` inside a `/regex/` literal is read as
+    a plain `/`; `//` inside a double-quoted string doesn't start a comment; and rule names made of lower-case ASCII
+    letters, digits and `_` are accepted.
 - **Sigma** (the input format): the [Sigma specification](https://github.com/SigmaHQ/sigma-specification), in
   particular
   [rules](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-rules-specification.md),
