@@ -341,6 +341,11 @@ These apply to all Python code in the repository, including tests and `utils/`.
   enforce `BLE` rules today, so the marker documents intent.
 - **Plain language** in comments, docstrings, commit messages and PR descriptions: describe what the code does in
   words a non-specialist would understand, and gloss a domain term the first time it appears.
+- **PR descriptions say what was proven, not how many tests.** Leave out test totals and how many tests fail when
+  a fix is reverted or a check removed; a later commit that adds tests makes those numbers wrong (both review rounds
+  of #72 found them stale). Say instead that each new test fails without the change it guards and that the CI
+  commands pass. Counts of data the tests assert, such as rows in a generated table or the files a conversion
+  comparison lists, are fine.
 - **Docs move with behaviour, in the same commit.** Where the same fact appears in two places (the README and the
   code, a docstring and AGENTS.md), update both.
 - **Markdown** passes markdownlint's default rules with MD013 (line length) disabled. Keep each inline code span and
@@ -395,6 +400,10 @@ These rules come from bugs that reviews found in this package.
   negative as well as a positive. If the shared setup can't observe the negative half, build a fresh one.
 - **A test that compares two values pins down what they may agree on.** Assert against the expected value directly,
   not only that two outputs match each other.
+- **A test of how the code chooses between alternatives uses alternatives that give different output.** If either
+  choice would produce the same query, the test passes whichever one the code picks. #72's first two-provider test
+  named a provider with no row for the rule's event ID, so code that picked the wrong provider still wrote no filter
+  and passed; the fix uses two providers that both document event ID 16, with different types.
 - **No coverage padding:** no `# pragma: no cover`, no widening the coverage `omit` list, no trivial passthrough
   tests. Delete an unreachable branch; write the test for a reachable but awkward one. If a branch can only be
   reached by faking it, accept the honest lower coverage and say where the effort stopped.
