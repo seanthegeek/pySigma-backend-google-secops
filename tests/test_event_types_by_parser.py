@@ -1,4 +1,5 @@
-"""Regression tests for the event types chosen from Google's parser tables: #20, #31, #32, #46, #47, #48, #51, #56.
+"""Regression tests for the event types chosen from Google's parser tables: #20, #31, #32, #46, #47, #48, #51, #56,
+#57.
 
 Every test compares whole outputs in both output formats.
 """
@@ -13,6 +14,7 @@ from sigma.pipelines.secops.errors import InvalidUDMFieldError
 from sigma.pipelines.secops.transformations import EventTypeFieldMappingTransformation
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.rule import SigmaRule
+from tests.test_event_sources import UNDOCUMENTED_EVENT_ID
 
 HOST = "        principal.hostname: h"
 
@@ -55,6 +57,20 @@ def _host_query(event_id: str) -> tuple[str, str]:
     return (
         f'metadata.product_event_type = {event_id} AND principal.hostname = "h" nocase',
         f'$event1.metadata.product_event_type = {event_id} AND $event1.principal.hostname = "h" nocase',
+    )
+
+
+def _provider_event_id(provider: str, event_ids: str) -> str:
+    """A `selection` that pins `Provider_Name` and `EventID`, with a host."""
+    return f'    selection:\n        Provider_Name: "{provider}"\n        EventID: {event_ids}\n{HOST}'
+
+
+def _provider_host_query(provider: str, event_id: str) -> tuple[str, str]:
+    return (
+        f'metadata.product_name = "{provider}" nocase AND metadata.product_event_type = {event_id}'
+        ' AND principal.hostname = "h" nocase',
+        f'$event1.metadata.product_name = "{provider}" nocase AND $event1.metadata.product_event_type = {event_id}'
+        ' AND $event1.principal.hostname = "h" nocase',
     )
 
 
@@ -109,11 +125,10 @@ CASES = {
         _rule("{product: rpc_firewall, category: application}", _event_id("3")),
         _expected([], *_host_query("3")),
     ),
-    # #47: one ID that isn't in the table means no filter, even though Google's WINEVTLOG page has a row for 4672
-    # (USER_LOGIN) that the table doesn't have yet (#57); all IDs in the table means their types.
+    # #47: one ID that isn't in the table means no filter; all IDs in the table means their types.
     "47-partly-known": (
-        _rule(_windows_service("security"), _event_id("[4624, 4672]")),
-        _expected([], *_host_query("/4624|4672/ nocase")),
+        _rule(_windows_service("security"), _event_id(f"[4624, {UNDOCUMENTED_EVENT_ID}]")),
+        _expected([], *_host_query(f"/4624|{UNDOCUMENTED_EVENT_ID}/ nocase")),
     ),
     "47-all-known": (
         _rule(_windows_service("security"), _event_id("[4624, 4625]")),
@@ -162,8 +177,12 @@ CASES = {
         _rule(_category("file_event", "linux"), "    selection:\n        TargetFilename: a.txt"),
         _expected([], 'target.file.names = "a.txt" nocase', '$event1.target.file.names = "a.txt" nocase'),
     ),
-    # #51: wmi isn't PROCESS_LAUNCH, and category, service and product names are looked up separately.
-    "51-wmi-5861": (_rule(_windows_service("wmi"), _event_id("5861")), _expected([], *_host_query("5861"))),
+    # #51: wmi isn't PROCESS_LAUNCH, and category, service and product names are looked up separately. (A wmi rule
+    # that pins an event ID gets that ID's type: see the #57 cases.)
+    "51-wmi": (
+        _rule(_windows_service("wmi"), f"    selection:\n{HOST}"),
+        _expected([], 'principal.hostname = "h" nocase', '$event1.principal.hostname = "h" nocase'),
+    ),
     "51-service-named-like-a-category": (
         _rule("{product: x, service: process_creation}", f"    selection:\n{HOST}"),
         _expected([], 'principal.hostname = "h" nocase', '$event1.principal.hostname = "h" nocase'),
@@ -258,11 +277,12 @@ CASES = {
             ' AND $event1.principal.process.file.full_path = "a.exe" nocase',
         ),
     ),
-    # Kept from 1.0.0: powershell on another product, apache as a Windows service, file_access on another product.
+    # powershell on another product has no filter (#57) but keeps 1.0.0's process mappings. Kept from 1.0.0: apache
+    # as a Windows service, file_access on another product.
     "linux-powershell": (
         _rule("{product: linux, service: powershell}", "    selection:\n        CommandLine: x"),
         _expected(
-            ["PROCESS_LAUNCH"],
+            [],
             'target.process.command_line = "x" nocase',
             '$event1.target.process.command_line = "x" nocase',
         ),
@@ -278,11 +298,15 @@ CASES = {
     # The filter decision never removes field mappings: these drop the filter (#47, #56, #46) but keep the query body
     # main wrote. Reproduced by the second Mythos review on 4df7d78; the first is Copilot's thread on 295154a.
     "partly-known-security-keeps-process-mappings": (
-        _rule(_windows_service("security"), "    selection:\n        EventID: [4688, 4689]\n        CommandLine: x"),
+        _rule(
+            _windows_service("security"),
+            f"    selection:\n        EventID: [4688, {UNDOCUMENTED_EVENT_ID}]\n        CommandLine: x",
+        ),
         _expected(
             [],
-            'metadata.product_event_type = /4688|4689/ nocase AND target.process.command_line = "x" nocase',
-            "$event1.metadata.product_event_type = /4688|4689/ nocase"
+            f"metadata.product_event_type = /4688|{UNDOCUMENTED_EVENT_ID}/ nocase"
+            ' AND target.process.command_line = "x" nocase',
+            f"$event1.metadata.product_event_type = /4688|{UNDOCUMENTED_EVENT_ID}/ nocase"
             ' AND $event1.target.process.command_line = "x" nocase',
         ),
     ),
@@ -298,14 +322,15 @@ CASES = {
     "partly-known-security-keeps-authentication-mappings": (
         _rule(
             _windows_service("security"),
-            "    selection:\n        EventID: [4624, 4672]\n        IpAddress: 1.2.3.4\n        WorkstationName: w",
+            f"    selection:\n        EventID: [4624, {UNDOCUMENTED_EVENT_ID}]\n        IpAddress: 1.2.3.4"
+            "\n        WorkstationName: w",
         ),
         _expected(
             [],
-            'metadata.product_event_type = /4624|4672/ nocase AND principal.ip = "1.2.3.4" nocase'
-            ' AND principal.hostname = "w" nocase',
-            '$event1.metadata.product_event_type = /4624|4672/ nocase AND $event1.principal.ip = "1.2.3.4" nocase'
-            ' AND $event1.principal.hostname = "w" nocase',
+            f"metadata.product_event_type = /4624|{UNDOCUMENTED_EVENT_ID}/ nocase"
+            ' AND principal.ip = "1.2.3.4" nocase AND principal.hostname = "w" nocase',
+            f"$event1.metadata.product_event_type = /4624|{UNDOCUMENTED_EVENT_ID}/ nocase"
+            ' AND $event1.principal.ip = "1.2.3.4" nocase AND $event1.principal.hostname = "w" nocase',
         ),
     ),
     "or-branch-keeps-process-mappings": (
@@ -405,6 +430,170 @@ CASES = {
             'target.process.file.full_path = "a.exe" nocase',
             '$event1.target.process.file.full_path = "a.exe" nocase',
         ),
+    ),
+    # #57: Windows channels get Google's WINEVTLOG types by provider and event ID. #57's example: 7045 under Service
+    # Control Manager on System, and the same rule without a provider, which gets no filter.
+    "57-system-7045-with-provider": (
+        _rule(_windows_service("system"), _provider_event_id("Service Control Manager", "7045")),
+        _expected(["SERVICE_CREATION"], *_provider_host_query("Service Control Manager", "7045")),
+    ),
+    "57-system-7045-without-provider": (
+        _rule(_windows_service("system"), _event_id("7045")),
+        _expected([], *_host_query("7045")),
+    ),
+    # One event ID, three providers, three types.
+    "57-system-16-hal": (
+        _rule(_windows_service("system"), _provider_event_id("Microsoft-Windows-HAL", "16")),
+        _expected(["SYSTEM_AUDIT_LOG_UNCATEGORIZED"], *_provider_host_query("Microsoft-Windows-HAL", "16")),
+    ),
+    "57-system-16-kernel-general": (
+        _rule(_windows_service("system"), _provider_event_id("Microsoft-Windows-Kernel-General", "16")),
+        _expected(["REGISTRY_MODIFICATION"], *_provider_host_query("Microsoft-Windows-Kernel-General", "16")),
+    ),
+    "57-system-16-windows-update-client": (
+        _rule(_windows_service("system"), _provider_event_id("Microsoft-Windows-WindowsUpdateClient", "16")),
+        _expected(["STATUS_UPDATE"], *_provider_host_query("Microsoft-Windows-WindowsUpdateClient", "16")),
+    ),
+    # The provider's name is compared without regard to case, as the query's `nocase` compares it.
+    "57-system-7045-mixed-case-provider": (
+        _rule(_windows_service("system"), _provider_event_id("service CONTROL manager", "7045")),
+        _expected(["SERVICE_CREATION"], *_provider_host_query("service CONTROL manager", "7045")),
+    ),
+    # Every type a row names: 7036's type depends on the param2 field, and 4769 has a fallback type for events
+    # missing required fields.
+    "57-system-7036": (
+        _rule(_windows_service("system"), _provider_event_id("Service Control Manager", "7036")),
+        _expected(
+            ["SERVICE_START", "SERVICE_STOP", "SERVICE_UNSPECIFIED"],
+            *_provider_host_query("Service Control Manager", "7036"),
+        ),
+    ),
+    "57-security-4769-fallback": (
+        _rule(_windows_service("security"), _event_id("4769")),
+        _expected(["STATUS_UPDATE", "USER_UNCATEGORIZED"], *_host_query("4769")),
+    ),
+    # Security event IDs 1.0.0 didn't know, with one it knew: Google gives both USER_LOGIN.
+    "57-security-4624-4672": (
+        _rule(_windows_service("security"), _event_id("[4624, 4672]")),
+        _expected(["USER_LOGIN"], *_host_query("/4624|4672/ nocase")),
+    ),
+    # Event log cleared (1102) is written to the Security channel by Microsoft-Windows-Eventlog, not by
+    # Microsoft-Windows-Security-Auditing, which documents no 1102.
+    "57-security-1102-eventlog": (
+        _rule(_windows_service("security"), _provider_event_id("Microsoft-Windows-Eventlog", "1102")),
+        _expected(["SYSTEM_AUDIT_LOG_WIPE"], *_provider_host_query("Microsoft-Windows-Eventlog", "1102")),
+    ),
+    "57-security-1102-without-provider": (
+        _rule(_windows_service("security"), _event_id("1102")),
+        _expected([], *_host_query("1102")),
+    ),
+    # A pair the generator skipped (a table under 4661 names a type but no provider) gives no filter.
+    "57-security-skipped-4661": (
+        _rule(_windows_service("security"), _event_id("4661")),
+        _expected([], *_host_query("4661")),
+    ),
+    # No single provider, so no filter, even for an event ID the Security channel's provider documents: two
+    # providers, a `|contains`, a provider in only one branch of an OR, a negated provider, and a value with a
+    # character outside ASCII (the long s U+017F and the Kelvin sign U+212A case-fold to `s` and `k`).
+    "57-security-two-providers": (
+        _rule(
+            _windows_service("security"),
+            "    selection:\n        Provider_Name:\n            - Microsoft-Windows-Security-Auditing"
+            f"\n            - Microsoft-Windows-Eventlog\n        EventID: 4624\n{HOST}",
+        ),
+        _expected(
+            [],
+            "metadata.product_name = /Microsoft-Windows-Security-Auditing|Microsoft-Windows-Eventlog/ nocase"
+            ' AND metadata.product_event_type = 4624 AND principal.hostname = "h" nocase',
+            "$event1.metadata.product_name = /Microsoft-Windows-Security-Auditing|Microsoft-Windows-Eventlog/ nocase"
+            ' AND $event1.metadata.product_event_type = 4624 AND $event1.principal.hostname = "h" nocase',
+        ),
+    ),
+    "57-security-provider-contains": (
+        _rule(
+            _windows_service("security"),
+            f"    selection:\n        Provider_Name|contains: Security-Auditing\n        EventID: 4624\n{HOST}",
+        ),
+        _expected(
+            [],
+            "metadata.product_name = /Security-Auditing/ nocase AND metadata.product_event_type = 4624"
+            ' AND principal.hostname = "h" nocase',
+            "$event1.metadata.product_name = /Security-Auditing/ nocase AND $event1.metadata.product_event_type = 4624"
+            ' AND $event1.principal.hostname = "h" nocase',
+        ),
+    ),
+    "57-security-provider-in-one-or-branch": (
+        _rule(
+            _windows_service("security"),
+            "    sel_a:\n        Provider_Name: Microsoft-Windows-Eventlog\n        EventID: 4624"
+            f"\n    sel_b:\n        EventID: 4624\n{HOST}",
+            "1 of sel_*",
+        ),
+        _expected(
+            [],
+            '(metadata.product_name = "Microsoft-Windows-Eventlog" nocase AND metadata.product_event_type = 4624)'
+            ' OR (metadata.product_event_type = 4624 AND principal.hostname = "h" nocase)',
+            '($event1.metadata.product_name = "Microsoft-Windows-Eventlog" nocase'
+            " AND $event1.metadata.product_event_type = 4624)"
+            ' OR ($event1.metadata.product_event_type = 4624 AND $event1.principal.hostname = "h" nocase)',
+        ),
+    ),
+    "57-security-negated-provider": (
+        _rule(
+            _windows_service("security"),
+            f"{_event_id('4624')}\n    filter:\n        Provider_Name: Microsoft-Windows-Eventlog",
+            "selection and not filter",
+        ),
+        _expected(
+            [],
+            'metadata.product_event_type = 4624 AND principal.hostname = "h" nocase'
+            ' AND metadata.product_name != "Microsoft-Windows-Eventlog" nocase',
+            '$event1.metadata.product_event_type = 4624 AND $event1.principal.hostname = "h" nocase'
+            ' AND $event1.metadata.product_name != "Microsoft-Windows-Eventlog" nocase',
+        ),
+    ),
+    "57-security-non-ascii-provider": (
+        _rule(_windows_service("security"), _provider_event_id("Micro\u017foft-Windows-Security-Auditing", "4624")),
+        _expected([], *_provider_host_query("Micro\u017foft-Windows-Security-Auditing", "4624")),
+    ),
+    "57-system-kelvin-sign-provider": (
+        _rule(_windows_service("system"), _provider_event_id("Microsoft-Windows-\u212aernel-General", "16")),
+        _expected([], *_provider_host_query("Microsoft-Windows-\u212aernel-General", "16")),
+    ),
+    # powershell gets each event ID's type from Microsoft-Windows-PowerShell's rows instead of 1.0.0's PROCESS_LAUNCH;
+    # an event ID Google doesn't document (4106), or none, gives no filter. The process mappings are 1.0.0's.
+    "57-powershell-4104": (
+        _rule(_windows_service("powershell"), _event_id("4104")),
+        _expected(["PROCESS_LAUNCH"], *_host_query("4104")),
+    ),
+    "57-powershell-4105": (
+        _rule(_windows_service("powershell"), _event_id("4105")),
+        _expected(["SERVICE_START"], *_host_query("4105")),
+    ),
+    "57-powershell-4106": (
+        _rule(_windows_service("powershell"), _event_id("4106")),
+        _expected([], *_host_query("4106")),
+    ),
+    "57-powershell-unpinned": (
+        _rule(_windows_service("powershell"), "    selection:\n        CommandLine: x"),
+        _expected([], 'target.process.command_line = "x" nocase', '$event1.target.process.command_line = "x" nocase'),
+    ),
+    # The other channels with one usual provider.
+    "57-wmi-5861": (
+        _rule(_windows_service("wmi"), _event_id("5861")),
+        _expected(["SERVICE_START"], *_host_query("5861")),
+    ),
+    "57-taskscheduler-106": (
+        _rule(_windows_service("taskscheduler"), _event_id("106")),
+        _expected(["SCHEDULED_TASK_UNCATEGORIZED"], *_host_query("106")),
+    ),
+    "57-dns-client-3008": (
+        _rule(_windows_service("dns-client"), _event_id("3008")),
+        _expected(["NETWORK_DNS"], *_host_query("3008")),
+    ),
+    "57-powershell-classic-400": (
+        _rule(_windows_service("powershell-classic"), _event_id("400")),
+        _expected(["STATUS_UPDATE"], *_host_query("400")),
     ),
 }
 

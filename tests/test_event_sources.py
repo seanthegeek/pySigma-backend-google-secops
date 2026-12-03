@@ -23,6 +23,9 @@ from sigma.rule import SigmaRule
 
 ENUM = set(udm_schema["Enums"]["metadata.event_type"])
 OLD = json.loads((Path(__file__).parent / "files" / "event_types_1_0_0.json").read_text(encoding="utf-8"))
+# An event ID that Google's WINEVTLOG page documents for no provider (checked below), for tests that need an ID with no
+# row in the Security table.
+UNDOCUMENTED_EVENT_ID = "4999"
 
 
 def _rule(detection: str, logsource: str = "{product: windows, service: security}") -> SigmaRule:
@@ -72,9 +75,16 @@ def test_sysmon_event_id_12_gives_no_type_but_its_registry_mappings():
     assert resolve_event_source(rule) == _source(set(), "registry")
 
 
+def test_the_undocumented_event_id_is_in_no_table():
+    assert all(UNDOCUMENTED_EVENT_ID not in event_ids for event_ids in event_types.WINEVTLOG_EVENT_TYPES.values())
+    assert UNDOCUMENTED_EVENT_ID not in event_types.SYSMON_EVENT_IDS
+    assert UNDOCUMENTED_EVENT_ID not in event_types.EVENT_ID_FIELD_GROUPS
+
+
 # Every entry of the tables, written out. Each Sysmon and Security entry has Google's row beside it: Sysmon rows as
 # "Event Identifier | Event Type" from the WINDOWS_SYSMON page, Security rows as the metadata.event_type text under
-# "Provider: Microsoft-Windows-Security-Auditing" on the WINEVTLOG page (both linked in event_types.py).
+# "Provider: Microsoft-Windows-Security-Auditing" on the WINEVTLOG page (both linked in event_types.py). The Security
+# rows are the 13 event IDs 1.0.0 knew; the generated table has 419 for that provider.
 EXPECTED_SYSMON_EVENT_IDS = {
     "1": ({"PROCESS_LAUNCH"}, "1 | PROCESS_LAUNCH"),
     "2": ({"FILE_MODIFICATION"}, "2 | FILE_MODIFICATION"),
@@ -219,7 +229,6 @@ EXPECTED_SERVICES = {
     "dns": {"NETWORK_DNS"},
     "apache": {"NETWORK_HTTP"},
     "nginx": {"NETWORK_HTTP"},
-    "powershell": {"PROCESS_LAUNCH"},
     "wmi": set(),
 }
 EXPECTED_PRODUCTS = {
@@ -239,12 +248,28 @@ def test_event_type_tables_are_exactly_as_written_out():
     assert {
         key: frozenset(value[0]) for key, value in EXPECTED_SYSMON_EVENT_IDS.items()
     } == event_types.SYSMON_EVENT_IDS
-    assert {
-        "Microsoft-Windows-Security-Auditing": {
-            key: frozenset(value[0]) for key, value in EXPECTED_SECURITY_EVENT_IDS.items()
-        }
-    } == event_types.WINEVTLOG_EVENT_TYPES
-    assert event_types.CHANNEL_PROVIDERS == {"security": "Microsoft-Windows-Security-Auditing"}
+    security = event_types.WINEVTLOG_EVENT_TYPES["microsoft-windows-security-auditing"]
+    assert {key: security[key] for key in EXPECTED_SECURITY_EVENT_IDS} == {
+        key: frozenset(value[0]) for key, value in EXPECTED_SECURITY_EVENT_IDS.items()
+    }
+    assert len(security) == 419
+    assert sum(len(event_ids) for event_ids in event_types.WINEVTLOG_EVENT_TYPES.values()) == 1256
+    assert event_types.CHANNEL_PROVIDERS == {
+        "security": "microsoft-windows-security-auditing",
+        "powershell": "microsoft-windows-powershell",
+        "powershell-classic": "powershell",
+        "taskscheduler": "microsoft-windows-taskscheduler",
+        "wmi": "microsoft-windows-wmi-activity",
+        "dns-client": "microsoft-windows-dns-client",
+        "system": None,
+        "application": None,
+    }
+    # Every channel's provider has rows in the generated table.
+    assert all(
+        provider in event_types.WINEVTLOG_EVENT_TYPES
+        for provider in event_types.CHANNEL_PROVIDERS.values()
+        if provider is not None
+    )
     assert event_types.CATEGORY_SYSMON_EVENT_IDS == TAXONOMY_SYSMON_EVENT_IDS
     assert _frozen(EXPECTED_WINDOWS_CATEGORIES) == event_types.WINDOWS_CATEGORIES
     assert _frozen(EXPECTED_GENERIC_CATEGORIES) == event_types.GENERIC_CATEGORIES
@@ -391,6 +416,75 @@ def test_pinned_values_does_not_change_the_rule():
     assert rule.to_dict() == before
 
 
+@pytest.mark.parametrize(
+    ("value", "ascii_only", "expected"),
+    [
+        pytest.param("Microsoft-Windows-HAL", True, {"microsoft-windows-hal"}, id="ascii"),
+        # The Kelvin sign (U+212A) and the long s (U+017F) case-fold to ASCII `k` and `s`.
+        pytest.param("Microsoft-Windows-\u212aernel-General", False, {"microsoft-windows-kernel-general"}, id="kelvin"),
+        pytest.param("Microsoft-Windows-\u212aernel-General", True, None, id="kelvin-ascii-only"),
+        pytest.param("Micro\u017foft-Windows-HAL", True, None, id="long-s-ascii-only"),
+        pytest.param("Microsoft-Windows-HAL\u00e9", True, None, id="other-non-ascii-ascii-only"),
+    ],
+)
+def test_pinned_values_ascii_only(value, ascii_only, expected):
+    rule = _rule(f'    sel:\n        Provider_Name: "{value}"\n    condition: sel')
+    result = pinned_values(rule, "Provider_Name", ascii_only=ascii_only)
+    assert result == (None if expected is None else frozenset(expected))
+
+
+@pytest.mark.parametrize(
+    ("service", "detection", "expected"),
+    [
+        # 1. Exactly one pinned Provider_Name, on any channel, in any letter case.
+        (
+            "system",
+            "    sel:\n        Provider_Name: Service Control Manager\n    condition: sel",
+            "service control manager",
+        ),
+        (
+            "security",
+            "    sel:\n        Provider_Name: Microsoft-Windows-EVENTLOG\n    condition: sel",
+            "microsoft-windows-eventlog",
+        ),
+        ("powershell", "    sel:\n        Provider_Name: PowerShell\n    condition: sel", "powershell"),
+        (
+            "system",
+            "    a:\n        Provider_Name: Service Control Manager"
+            "\n    b:\n        Provider_Name: service control manager\n    condition: a and b",
+            "service control manager",
+        ),
+        # 2. No Provider_Name anywhere: the channel's provider, or none for System and Application.
+        ("security", "    sel:\n        EventID: 4624\n    condition: sel", "microsoft-windows-security-auditing"),
+        ("powershell-classic", "    sel:\n        EventID: 400\n    condition: sel", "powershell"),
+        ("taskscheduler", "    sel:\n        EventID: 106\n    condition: sel", "microsoft-windows-taskscheduler"),
+        ("wmi", "    sel:\n        EventID: 5861\n    condition: sel", "microsoft-windows-wmi-activity"),
+        ("dns-client", "    sel:\n        EventID: 3008\n    condition: sel", "microsoft-windows-dns-client"),
+        ("system", "    sel:\n        EventID: 7045\n    condition: sel", None),
+        ("application", "    sel:\n        EventID: 1000\n    condition: sel", None),
+        # 3. Anything else: no provider.
+        ("security", "    sel:\n        Provider_Name: [A, B]\n    condition: sel", None),
+        ("security", "    sel:\n        Provider_Name|contains: Auditing\n    condition: sel", None),
+        ("security", "    a:\n        EventID: 1\n    f:\n        Provider_Name: A\n    condition: a and not f", None),
+        ("security", "    a:\n        Provider_Name: A\n    b:\n        EventID: 1\n    condition: a or b", None),
+        (
+            "security",
+            "    a:\n        Provider_Name: A\n    b:\n        Provider_Name: B\n    condition: a and b",
+            None,
+        ),
+        ("security", "    a:\n        EventID: 1\n    unused:\n        Provider_Name: A\n    condition: a", None),
+        ("security", "    a:\n        - EventID: 1\n        - - Provider_Name|re: A\n    condition: a", None),
+        ("security", "    a:\n        EventID: 1\n        metadata.product_name: A\n    condition: a", None),
+        ("security", '    a:\n        Provider_Name: "Micro\u017foft-Windows-Eventlog"\n    condition: a', None),
+        # Not a channel in CHANNEL_PROVIDERS.
+        ("bits-client", "    sel:\n        Provider_Name: Microsoft-Windows-Bits-Client\n    condition: sel", None),
+    ],
+)
+def test_winevtlog_provider(service, detection, expected):
+    rule = _rule(detection, f"{{product: windows, service: {service}}}")
+    assert event_types._winevtlog_provider(rule, service) == expected
+
+
 # resolve_event_types and resolve_field_groups
 
 
@@ -415,16 +509,24 @@ def test_partly_known_event_ids_give_no_filter_but_keep_their_mappings(monkeypat
 @pytest.mark.parametrize(
     ("logsource", "detection", "expected"),
     [
-        # Copilot on 295154a: 4689 isn't in this backend's Security table, so no filter (Google's WINEVTLOG page has a
-        # row for it, PROCESS_TERMINATION, which the table doesn't have yet: #57); 4688's process mappings stay.
-        ("{product: windows, service: security}", "EventID: [4688, 4689]", _source(set(), "process")),
+        # Copilot on 295154a: an event ID that isn't in the Security table gives no filter; 4688's process mappings
+        # stay.
+        (
+            "{product: windows, service: security}",
+            f"EventID: [4688, {UNDOCUMENTED_EVENT_ID}]",
+            _source(set(), "process"),
+        ),
         ("{product: windows, service: sysmon}", "EventID: [1, 27]", _source(set(), "process")),
-        ("{product: windows, service: security}", "EventID: [4624, 4672]", _source(set(), "authentication")),
+        (
+            "{product: windows, service: security}",
+            f"EventID: [4624, {UNDOCUMENTED_EVENT_ID}]",
+            _source(set(), "authentication"),
+        ),
         # #46: Sysmon's table needs product: windows; the mappings are 1.0.0's.
         ("{service: sysmon}", "EventID: 1", _source(set(), "process")),
         ("{product: windows, service: system}", "EventID: 16", _source(set(), "common")),
         # Unknown IDs alone: nothing on either side.
-        ("{product: windows, service: security}", "EventID: 4672", NO_SOURCE),
+        ("{product: windows, service: security}", f"EventID: {UNDOCUMENTED_EVENT_ID}", NO_SOURCE),
     ],
 )
 def test_the_filter_never_removes_field_mappings(logsource, detection, expected):
@@ -480,11 +582,12 @@ def test_mappings_read_event_ids_as_1_0_0_did():
         ("{product: zeek, service: dns}", _source({"NETWORK_DNS"}, "network")),
         ("{product: mysql}", _source({"RESOURCE_READ"})),
         ("{product: apache, category: unknown}", _source({"NETWORK_HTTP"}, "network")),
-        # wmi keeps the process mappings but not PROCESS_LAUNCH (#51), on any product; powershell keeps both.
+        # wmi (#51) and powershell (#57) keep the process mappings but not PROCESS_LAUNCH, on any product. On Windows
+        # their event IDs are looked up under their providers, which don't document event ID 3.
         ("{product: windows, service: wmi}", _source(set(), "process")),
         ("{product: linux, service: wmi}", _source(set(), "process")),
-        ("{product: windows, service: powershell}", _source({"PROCESS_LAUNCH"}, "process")),
-        ("{product: linux, service: powershell}", _source({"PROCESS_LAUNCH"}, "process")),
+        ("{product: windows, service: powershell}", _source(set(), "process")),
+        ("{product: linux, service: powershell}", _source(set(), "process")),
         # Windows services without a table of event IDs here fall through to the service table.
         ("{product: windows, service: apache}", _source({"NETWORK_HTTP"}, "network")),
         ("{product: windows, service: nginx}", _source({"NETWORK_HTTP"}, "network")),
@@ -543,8 +646,8 @@ def test_lookup_order(logsource, expected):
     ],
 )
 def test_same_event_id_on_different_channels(service, expected):
-    # #46: event ID 1 is Sysmon's process creation, and isn't in this backend's tables for the other three channels.
-    # The field mappings are 1.0.0's on every channel.
+    # #46: event ID 1 is Sysmon's process creation. Google's page documents no event ID 1 for the Security channel's
+    # provider, and System and Application need a `Provider_Name`. The field mappings are 1.0.0's on every channel.
     rule = _rule("    sel:\n        EventID: 1\n    condition: sel", f"{{product: windows, service: {service}}}")
     assert resolve_event_source(rule) == expected
 

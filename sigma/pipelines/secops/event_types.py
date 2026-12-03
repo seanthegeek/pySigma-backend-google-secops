@@ -11,13 +11,15 @@ the other:
   - Sysmon log sources (the Sigma categories that the taxonomy maps to Sysmon event IDs, and `service: sysmon`) follow
     the WINDOWS_SYSMON parser, "Field mapping reference: Event Identifier to Event Type":
     https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon
-  - Built-in Windows channels (for now only `service: security`) follow the WINEVTLOG parser, "Field mapping
-    reference: device event field to UDM field by EventID", by the provider that writes the channel:
+  - Built-in Windows channels (the services in `CHANNEL_PROVIDERS`) follow the WINEVTLOG parser, "Field mapping
+    reference: device event field to UDM field by EventID", which gives types by provider (the Windows component
+    that wrote the event) and event ID:
     https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/winevtlog
+    `winevtlog_event_types.json`, generated from that page by `utils/get_winevtlog_event_types.py`, holds its rows.
+    The provider is the one the rule's condition pins in `Provider_Name`, or else the channel's usual provider (#57).
 
-  Both pages were read as last updated on 2026-12-01. The Security table has only the 13 event IDs 1.0.0 knew, so far;
-  Google's page has rows for more (#57). Where these tables give no type for a rule, it gets no filter (an empty set),
-  and the rest of the query selects the events.
+  Both pages were read as last updated on 2026-12-01. Where these tables give no type for a rule, it gets no filter
+  (an empty set), and the rest of the query selects the events.
 
 - **The field mappings.** A field group is a key of `get_field_mappings()` in `mappings.py`: the Sigma-to-UDM field
   mappings used for the rule besides the common ones. `resolve_field_groups` chooses them as this fork's `main` did
@@ -31,8 +33,10 @@ the other:
 `SetRuleEventSourceTransformation` in `transformations.py`).
 """
 
+import json
 from collections.abc import Iterator
 from dataclasses import dataclass
+from importlib import resources
 
 from sigma.conditions import (
     ConditionAND,
@@ -230,17 +234,20 @@ GENERIC_CATEGORIES: dict[str, frozenset[str]] = {
 
 # Services, for any product. A Windows service whose rule pins event IDs that are all in its log's table here uses
 # those instead.
+#
+# `powershell` isn't here: 1.0.0 gave it PROCESS_LAUNCH, but Google's WINEVTLOG parser gives that only to event IDs
+# 4103 and 4104 under "Provider: Microsoft-Windows-PowerShell", and other types to the provider's other event IDs. A
+# `powershell` rule on Windows gets the types of the event IDs it pins, as every channel in `CHANNEL_PROVIDERS` does;
+# one that pins none, or one Google doesn't document, gets no filter, and so does a `powershell` rule on any other
+# product (#57). Its field mappings are 1.0.0's (`SERVICE_FIELD_GROUPS`).
 SERVICES: dict[str, frozenset[str]] = {
     "dns": _types("NETWORK_DNS"),
     # The taxonomy's "Product Folder" table lists `service: apache` (Apache error.log). It and `nginx` used to get
     # NETWORK_HTTP only because the service name was looked up in the product table (#51); kept as they were.
     "apache": _types("NETWORK_HTTP"),
     "nginx": _types("NETWORK_HTTP"),
-    # Kept from 1.0.0. Google's WINEVTLOG parser gives PROCESS_LAUNCH to event IDs 4103 and 4104 under "Provider:
-    # Microsoft-Windows-PowerShell", but other types to the provider's other event IDs (#57).
-    "powershell": _types("PROCESS_LAUNCH"),
-    # 1.0.0 gave `wmi` PROCESS_LAUNCH, which Google's parser never gives the WMI-Activity log (#51). Its event IDs
-    # (5857-5861) are left to #57.
+    # 1.0.0 gave `wmi` PROCESS_LAUNCH, which Google's parser never gives the WMI-Activity log (#51). A `wmi` rule on
+    # Windows gets the types of the event IDs it pins (`CHANNEL_PROVIDERS`, #57); without them, no filter.
     "wmi": NO_TYPES,
 }
 
@@ -251,35 +258,75 @@ PRODUCTS: dict[str, frozenset[str]] = {
     "postgresql": _types("RESOURCE_READ"),
 }
 
-# The provider that writes each built-in Windows channel, by Sigma service name. Only `security` for now.
-CHANNEL_PROVIDERS: dict[str, str] = {
-    "security": "Microsoft-Windows-Security-Auditing",
+# The Sigma field that holds the event's provider, and the UDM field it maps to (`mappings.py`). A rule can name the
+# UDM field directly, so both count when `_winevtlog_provider` looks for a provider the rule mentions.
+PROVIDER_FIELD = "Provider_Name"
+PROVIDER_FIELD_NAMES: frozenset[str] = frozenset({PROVIDER_FIELD, "metadata.product_name"})
+
+# The built-in Windows channels whose event types come from Google's WINEVTLOG page, by Sigma service name (the
+# taxonomy's Windows service table), with the provider that writes each channel's events, in lower case as
+# `WINEVTLOG_EVENT_TYPES` keys it. `None` means many providers write the channel and reuse the same event IDs, so a rule
+# must pin `Provider_Name` to get a filter. The sources, all on Microsoft Learn:
+#
+# - security: the event XML of event 4624 shows `<Provider Name="Microsoft-Windows-Security-Auditing" .../>` with
+#   `<Channel>Security</Channel>`
+#   (https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4624).
+#   Other providers write to it too: the Windows Event Forwarding guide's baseline query selects
+#   `Provider[@Name='Microsoft-Windows-Eventlog']` events from the Security channel
+#   (https://learn.microsoft.com/en-us/windows/security/operating-system-security/device-management/use-windows-event-forwarding-to-assist-in-intrusion-detection),
+#   so a rule that pins another provider uses that provider's rows.
+# - powershell: about_Logging says the log "is named Microsoft-Windows-PowerShell" and that Script Block Logging writes
+#   event 4104 to "Microsoft-Windows-PowerShell/Operational"
+#   (https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_logging?view=powershell-5.1).
+# - powershell-classic: Get-WinEvent's example 12 reads an archived "Windows PowerShell.evtx" and shows
+#   "ProviderName: PowerShell" for its events 400, 403 and 600
+#   (https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.diagnostics/get-winevent?view=powershell-5.1).
+# - taskscheduler: the Windows Event Forwarding guide's baseline query selects
+#   `Provider[@Name='Microsoft-Windows-TaskScheduler']` events 106, 141 and 142 from
+#   "Microsoft-Windows-TaskScheduler/Operational" (same page as above).
+# - wmi and dns-client: Microsoft's channel names "Microsoft-Windows-WMI-Activity/Operational" (the event shown in
+#   https://learn.microsoft.com/en-us/troubleshoot/windows-client/system-management-components/wmi-activity-event-5858-logged-with-resultcode-0x80041032)
+#   and "Microsoft-Windows-DNS-Client/Operational" (the Windows Event Forwarding guide's suspect query), read by
+#   Microsoft's convention that a provider names its channels "providername/channeltype"
+#   (https://learn.microsoft.com/en-us/windows/win32/wes/defining-channels). Neither page names the provider itself.
+#   (The Sigma taxonomy spells the DNS channel "Microsoft-Windows-DNS Client Events/Operational".)
+# - system and application: many providers write to these, for example Service Control Manager and
+#   Microsoft-Windows-Kernel-General to System, and Application Error to Application (the Windows Event Forwarding
+#   guide's baseline query).
+CHANNEL_PROVIDERS: dict[str, str | None] = {
+    "security": "microsoft-windows-security-auditing",
+    "powershell": "microsoft-windows-powershell",
+    "powershell-classic": "powershell",
+    "taskscheduler": "microsoft-windows-taskscheduler",
+    "wmi": "microsoft-windows-wmi-activity",
+    "dns-client": "microsoft-windows-dns-client",
+    "system": None,
+    "application": None,
 }
 
+
+def _load_winevtlog_event_types() -> dict[str, dict[str, frozenset[str]]]:
+    """Read `winevtlog_event_types.json` into provider (lower case) -> event ID -> event types.
+
+    The provider names and the `skipped` reasons in the file are text copied from Google's page. Only the lower-case
+    names are used, and only as keys to look up a rule's provider; none of that text is written into a query. Each
+    type is checked against the UDM enum when it is used (`SetRuleEventSourceTransformation`).
+    """
+    data = json.loads(
+        resources.files("sigma.pipelines.secops").joinpath("winevtlog_event_types.json").read_text(encoding="utf-8")
+    )
+    return {
+        provider: {event_id: frozenset(event_types) for event_id, event_types in entry["event_ids"].items()}
+        for provider, entry in data["providers"].items()
+    }
+
+
 # Event types by provider and event ID, from Google's WINEVTLOG page, "Field mapping reference: device event field to
-# UDM field by EventID" (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/winevtlog). Each
-# comment quotes the row's metadata.event_type text, all under "Provider: Microsoft-Windows-Security-Auditing". An
-# entry lists every type the row names, including a fallback type the parser uses when fields are missing; none of
-# these rows has one.
-WINEVTLOG_EVENT_TYPES: dict[str, dict[str, frozenset[str]]] = {
-    "Microsoft-Windows-Security-Auditing": {
-        "4624": _types("USER_LOGIN"),  # metadata.event_type = USER_LOGIN
-        "4625": _types("USER_LOGIN"),  # metadata.event_type = USER_LOGIN
-        "4656": _types("USER_RESOURCE_ACCESS"),  # metadata.event_type = USER_RESOURCE_ACCESS
-        "4657": _types("REGISTRY_MODIFICATION"),  # metadata.event_type = REGISTRY_MODIFICATION
-        "4660": _types("USER_RESOURCE_DELETION"),  # metadata.event_type = USER_RESOURCE_DELETION
-        # metadata.event_type = FILE_OPEN (ObjectType = File, SymbolicLink), REGISTRY_UNCATEGORIZED (ObjectType =
-        # Key), PROCESS_OPEN (ObjectType = Process), USER_RESOURCE_ACCESS (ObjectType = Event)
-        "4663": _types("FILE_OPEN", "REGISTRY_UNCATEGORIZED", "PROCESS_OPEN", "USER_RESOURCE_ACCESS"),
-        "4688": _types("PROCESS_LAUNCH"),  # metadata.event_type = PROCESS_LAUNCH
-        "4697": _types("SERVICE_UNSPECIFIED"),  # metadata.event_type = SERVICE_UNSPECIFIED
-        "4720": _types("USER_CREATION"),  # metadata.event_type = USER_CREATION
-        "4728": _types("GROUP_MODIFICATION"),  # metadata.event_type = GROUP_MODIFICATION
-        "4732": _types("GROUP_MODIFICATION"),  # metadata.event_type = GROUP_MODIFICATION
-        "4756": _types("GROUP_MODIFICATION"),  # metadata.event_type = GROUP_MODIFICATION
-        "5156": _types("NETWORK_CONNECTION"),  # metadata.event_type = NETWORK_CONNECTION
-    },
-}
+# UDM field by EventID" (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/winevtlog), as
+# generated into `winevtlog_event_types.json`. Providers are keyed by their names in lower case. An entry lists every
+# type the page names for the pair, including conditional types and a fallback type the parser uses when fields are
+# missing. Pairs the generator couldn't read cleanly are left out (the file's `skipped` list), so they get no filter.
+WINEVTLOG_EVENT_TYPES: dict[str, dict[str, frozenset[str]]] = _load_winevtlog_event_types()
 
 # ---------------------------------------------------------------------------------------------------------------------
 # The field mappings: 1.0.0's choice, with the changes #51 and #20 require.
@@ -440,10 +487,10 @@ def field_groups_for_event_types(event_types: frozenset[str] | set[str]) -> tupl
 # ---------------------------------------------------------------------------------------------------------------------
 
 
-def _plain_value(value: object) -> str | None:
+def _plain_value(value: object, ascii_only: bool) -> str | None:
     """The value as text when it is a plain equality match (a number, or a string without wildcards or placeholders),
     otherwise `None`. Strings are case-folded, because the backend compares strings without regard to case
-    (`nocase`).
+    (`nocase`). With `ascii_only`, a string with any character outside ASCII gives `None`, checked before case-folding.
 
     Only the exact classes count, not subclasses: `SigmaTimestampPart` (from `|hour`, `|minute` and the like) is a
     `SigmaNumber` that compares a part of the timestamp, and `SigmaCasedString` (`|cased`) compares with regard to
@@ -451,31 +498,36 @@ def _plain_value(value: object) -> str | None:
     if type(value) is SigmaNumber:
         return str(value.number)
     if type(value) is SigmaString and not value.contains_special() and not value.contains_placeholder():
-        return value.to_plain(regex=True).casefold()
+        text = value.to_plain(regex=True)
+        if ascii_only and not text.isascii():
+            return None
+        return text.casefold()
     return None
 
 
-def _pinned_in(node: object, field: str) -> frozenset[str] | None:
+def _pinned_in(node: object, field: str, ascii_only: bool) -> frozenset[str] | None:
     """The values `field` must have for the condition tree `node` to match, or `None` if it doesn't pin the field."""
     if isinstance(node, ConditionOR):
-        branches = [_pinned_in(arg, field) for arg in node.args]
+        branches = [_pinned_in(arg, field, ascii_only) for arg in node.args]
         if not branches or any(branch is None for branch in branches):
             return None
         return frozenset().union(*(branch for branch in branches if branch is not None))
     if isinstance(node, ConditionAND):
-        branches = [branch for branch in (_pinned_in(arg, field) for arg in node.args) if branch is not None]
+        branches = [
+            branch for branch in (_pinned_in(arg, field, ascii_only) for arg in node.args) if branch is not None
+        ]
         if not branches:
             return None
         return frozenset.intersection(*branches)
     if isinstance(node, ConditionNOT):
         return None
     if isinstance(node, ConditionFieldEqualsValueExpression) and node.field == field:
-        value = _plain_value(node.value)
+        value = _plain_value(node.value, ascii_only)
         return None if value is None else frozenset({value})
     return None
 
 
-def pinned_values(rule: SigmaRule, field: str) -> frozenset[str] | None:
+def pinned_values(rule: SigmaRule, field: str, *, ascii_only: bool = False) -> frozenset[str] | None:
     """Return the values `field` must have for the rule to match, as text, or `None` if the rule doesn't pin them.
 
     It walks the parsed condition (pySigma's `SigmaCondition.parse()`, which works on a copy of the parse tree and
@@ -491,22 +543,63 @@ def pinned_values(rule: SigmaRule, field: str) -> frozenset[str] | None:
     A rule with several conditions pins the field only if each of them does, to the union of their values. Section
     names don't matter, and a list of maps, `1 of`, `all of` and `|all` are all covered, because pySigma expands
     them into OR and AND before this walks the tree.
+
+    With `ascii_only`, a string value with any character outside ASCII pins nothing. Case-folding maps some such
+    characters to ASCII letters (the Kelvin sign U+212A to `k`, the long s U+017F to `s`), so without this a value
+    that differs from a name could be read as that name.
     """
-    per_condition = [_pinned_in(condition.parse(), field) for condition in rule.detection.parsed_condition]
+    per_condition = [_pinned_in(condition.parse(), field, ascii_only) for condition in rule.detection.parsed_condition]
     if not per_condition or any(values is None for values in per_condition):
         return None
     return frozenset().union(*(values for values in per_condition if values is not None))
 
 
+def _mentions_field(detection: SigmaDetection, field_names: frozenset[str]) -> bool:
+    """Whether any item of the section, at any depth of a list of maps, tests one of `field_names`."""
+    for item in detection.detection_items:
+        if isinstance(item, SigmaDetection):
+            if _mentions_field(item, field_names):
+                return True
+        elif item.field in field_names:
+            return True
+    return False
+
+
+def _winevtlog_provider(rule: SigmaRule, service: str) -> str | None:
+    """The provider (in lower case, as `WINEVTLOG_EVENT_TYPES` keys it) whose rows give a Windows channel rule's types,
+    or `None` for no filter. One of three cases applies:
+
+    1. The condition pins `Provider_Name` to exactly one value (`pinned_values`, ASCII only): that provider, on any
+       channel in `CHANNEL_PROVIDERS`.
+    2. No section of the rule mentions `Provider_Name` or `metadata.product_name` at all: the channel's provider from
+       `CHANNEL_PROVIDERS`, which is `None` for System and Application.
+    3. Anything else gives `None`: two or more providers; a value that isn't a plain match, such as one with
+       `|contains`; a provider in only one branch of an OR, under `not`, or in a section the condition doesn't use;
+       an AND of different providers; a value with characters outside ASCII; or `metadata.product_name` written in
+       place of `Provider_Name`.
+    """
+    if service not in CHANNEL_PROVIDERS:
+        return None
+    providers = pinned_values(rule, PROVIDER_FIELD, ascii_only=True)
+    if providers is not None:
+        return next(iter(providers)) if len(providers) == 1 else None
+    if any(_mentions_field(detection, PROVIDER_FIELD_NAMES) for detection in rule.detection.detections.values()):
+        return None
+    return CHANNEL_PROVIDERS[service]
+
+
 def _event_types_from_event_ids(rule: SigmaRule, service: str) -> frozenset[str] | None:
     """The types for a Windows service from the event IDs the rule pins, when its log has a table here and every one
-    of them is in it; otherwise `None`."""
+    of them is in it; otherwise `None`.
+
+    This is the one lookup for every Windows log: Sysmon's IDs in `SYSMON_EVENT_IDS`, and for a channel in
+    `CHANNEL_PROVIDERS`, the rows in `WINEVTLOG_EVENT_TYPES` of the provider `_winevtlog_provider` chooses."""
+    table: dict[str, frozenset[str]] | None
     if service == "sysmon":
-        table: dict[str, frozenset[str]] | None = SYSMON_EVENT_IDS
-    elif service in CHANNEL_PROVIDERS:
-        table = WINEVTLOG_EVENT_TYPES.get(CHANNEL_PROVIDERS[service])
+        table = SYSMON_EVENT_IDS
     else:
-        table = None
+        provider = _winevtlog_provider(rule, service)
+        table = None if provider is None else WINEVTLOG_EVENT_TYPES.get(provider)
     if table is None:
         return None
     event_ids = pinned_values(rule, "EventID")
@@ -522,11 +615,12 @@ def resolve_event_types(rule: SigmaRule) -> frozenset[str]:
     order: a Windows category, a generic category, a Windows service by the event IDs its condition pins, the
     service, the product.
 
-    Event IDs are read only for `product: windows` with `service: sysmon` (Google's WINDOWS_SYSMON table) or
-    `service: security` (its WINEVTLOG rows). Event IDs on any other log, with `product: windows` and no service, or
-    with `service: sysmon` and no product, give no type, where 1.0.0 looked them up in Sysmon's numbering whatever the
-    log (#46). If a pinned ID has no row in its log's table (#47), or the condition doesn't pin event IDs (#56), the
-    event IDs give nothing, and the service and product are looked up instead.
+    Event IDs are read only for `product: windows` with `service: sysmon` (Google's WINDOWS_SYSMON table) or a
+    service in `CHANNEL_PROVIDERS` (its WINEVTLOG rows, for the provider `_winevtlog_provider` chooses). Event IDs on
+    any other log, with `product: windows` and no service, or with `service: sysmon` and no product, give no type,
+    where 1.0.0 looked them up in Sysmon's numbering whatever the log (#46). If a pinned ID has no row in its log's
+    table (#47), the condition doesn't pin event IDs (#56), or no single provider can be chosen (#57), the event IDs
+    give nothing, and the service and product are looked up instead.
     """
     logsource = rule.logsource
     category, service, product = logsource.category, logsource.service, logsource.product

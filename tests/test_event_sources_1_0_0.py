@@ -14,6 +14,9 @@ string hashing). The tables are read from `tests/files/event_types_1_0_0.json`, 
 - the field mappings of each type's field group, merged with the alphabetically first type winning.
 
 The field mappings are compared as the rule sees them: the type's mappings over the common ones.
+
+Where Google's WINEVTLOG page gives a type that 1.0.0 didn't have (#57), the expected types come from
+`GOOGLE_WINEVTLOG_TYPES`, written out here from the page rather than read from `winevtlog_event_types.json`.
 """
 
 import dataclasses
@@ -51,6 +54,8 @@ class Combination:
     # EventID; "list_of_maps": `sel` as a list of maps, one EventID in each; "not_filter": `selection and not filter`,
     # where only `filter`, a section main didn't search, tests EventID.
     shape: str = "selection"
+    # A `Provider_Name` value written beside the EventIDs (only with event IDs and the "selection" shape).
+    provider: str | None = None
 
     def rule(self) -> SigmaRule:
         logsource = {
@@ -62,7 +67,10 @@ class Combination:
         if not ids:
             detection: dict[str, object] = {"sel": {"x": "y"}, "condition": "sel"}
         elif self.shape == "selection":
-            detection = {"sel": {"EventID": ids}, "condition": "sel"}
+            selection: dict[str, object] = {"EventID": ids}
+            if self.provider is not None:
+                selection = {"Provider_Name": self.provider, **selection}
+            detection = {"sel": selection, "condition": "sel"}
         elif self.shape == "or_other":
             detection = {"selection": {"EventID": ids}, "other": {"x": "y"}, "condition": "selection or other"}
         elif self.shape == "list_of_maps":
@@ -75,6 +83,7 @@ class Combination:
         return (
             f"product={self.product} category={self.category} service={self.service}"
             f" EventID={','.join(self.event_ids)} {self.shape}"
+            + ("" if self.provider is None else f" Provider_Name={self.provider}")
         )
 
 
@@ -144,7 +153,90 @@ MOVED_TO_CATEGORIES = {"dns", "firewall", "proxy", "webserver"}
 # 1.0.0 matched `service: apache` and `service: nginx` in its product table (#51). They are kept as services.
 KEPT_AS_SERVICES = {"apache", "nginx"}
 
+# #57: types from Google's WINEVTLOG page ("Field mapping reference: device event field to UDM field by EventID",
+# https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/winevtlog, last updated 2026-12-01), for the
+# providers and event IDs the combinations use, by provider as the page spells it. Each comment quotes the page.
+SECURITY_AUDITING = "Microsoft-Windows-Security-Auditing"
+GOOGLE_WINEVTLOG_TYPES: dict[str, dict[str, set[str]]] = {
+    SECURITY_AUDITING: {
+        "4624": {"USER_LOGIN"},  # metadata.event_type = USER_LOGIN
+        "4625": {"USER_LOGIN"},  # metadata.event_type = USER_LOGIN
+        "4656": {"USER_RESOURCE_ACCESS"},  # metadata.event_type = USER_RESOURCE_ACCESS
+        "4657": {"REGISTRY_MODIFICATION"},  # metadata.event_type = REGISTRY_MODIFICATION
+        "4660": {"USER_RESOURCE_DELETION"},  # metadata.event_type = USER_RESOURCE_DELETION
+        # metadata.event_type = FILE_OPEN (ObjectType = File, SymbolicLink), REGISTRY_UNCATEGORIZED (ObjectType =
+        # Key), PROCESS_OPEN (ObjectType = Process), USER_RESOURCE_ACCESS (ObjectType = Event)
+        "4663": {"FILE_OPEN", "REGISTRY_UNCATEGORIZED", "PROCESS_OPEN", "USER_RESOURCE_ACCESS"},
+        "4672": {"USER_LOGIN"},  # metadata.event_type = USER_LOGIN
+        "4688": {"PROCESS_LAUNCH"},  # metadata.event_type = PROCESS_LAUNCH
+        "4689": {"PROCESS_TERMINATION"},  # metadata.event_type = PROCESS_TERMINATION
+        "4697": {"SERVICE_UNSPECIFIED"},  # metadata.event_type = SERVICE_UNSPECIFIED
+        "4720": {"USER_CREATION"},  # metadata.event_type = USER_CREATION
+        "4728": {"GROUP_MODIFICATION"},  # metadata.event_type = GROUP_MODIFICATION
+        "4732": {"GROUP_MODIFICATION"},  # metadata.event_type = GROUP_MODIFICATION
+        "4756": {"GROUP_MODIFICATION"},  # metadata.event_type = GROUP_MODIFICATION
+        "5156": {"NETWORK_CONNECTION"},  # metadata.event_type = NETWORK_CONNECTION
+    },
+    "Microsoft-Windows-Eventlog": {
+        "1102": {"SYSTEM_AUDIT_LOG_WIPE"},  # metadata.event_type = SYSTEM_AUDIT_LOG_WIPE
+    },
+    "Service Control Manager": {
+        "7045": {"SERVICE_CREATION"},  # metadata.event_type = SERVICE_CREATION
+        # If the param2 log field value is equal to stopped, then the metadata.event_type UDM field is set to
+        # SERVICE_STOP. Else, if ... start, ... SERVICE_START. Else, if ... running, ... SERVICE_UNSPECIFIED.
+        "7036": {"SERVICE_STOP", "SERVICE_START", "SERVICE_UNSPECIFIED"},
+    },
+    "Microsoft-Windows-HAL": {
+        "16": {"SYSTEM_AUDIT_LOG_UNCATEGORIZED"},  # metadata.event_type = SYSTEM_AUDIT_LOG_UNCATEGORIZED
+    },
+    "Microsoft-Windows-Kernel-General": {
+        "16": {"REGISTRY_MODIFICATION"},  # metadata.event_type = REGISTRY_MODIFICATION
+    },
+    "Microsoft-Windows-WindowsUpdateClient": {
+        "16": {"STATUS_UPDATE"},  # metadata.event_type = STATUS_UPDATE
+    },
+    "Application Error": {
+        "1000": {"STATUS_UPDATE"},  # metadata.event_type = STATUS_UPDATE
+    },
+    "Microsoft-Windows-PowerShell": {
+        "4104": {"PROCESS_LAUNCH"},  # metadata.event_type = PROCESS_LAUNCH
+        "4105": {"SERVICE_START"},  # metadata.event_type = SERVICE_START
+    },
+}
+# Security event IDs that 1.0.0 didn't know and Google's page documents.
+SECURITY_IDS_NEW_IN_GOOGLE = set(GOOGLE_WINEVTLOG_TYPES[SECURITY_AUDITING]) - set(OLD["event_ids"])
+# Providers written beside event IDs on System and Application (#57), with the IDs of each that the combinations use.
+# A pair the page doesn't document (16 under Service Control Manager) gives no filter.
+PROVIDER_EVENT_IDS: dict[str, dict[str, list[str]]] = {
+    "system": {
+        "Service Control Manager": ["7045", "7036", "16"],
+        "Microsoft-Windows-HAL": ["16"],
+        "Microsoft-Windows-Kernel-General": ["16"],
+        "Microsoft-Windows-WindowsUpdateClient": ["16"],
+    },
+    "application": {"Application Error": ["1000", "16"]},
+    "security": {"Microsoft-Windows-Eventlog": ["1102", "4624"], SECURITY_AUDITING: ["4624", "4672"]},
+}
+
 EXACT, TYPES_ONLY, TYPES_AND_MAPPINGS = "exact", "types only", "types and mappings"
+# The types are Google's WINEVTLOG types for the provider and event IDs (`google_types`), whether or not they differ
+# from main's, and the field mappings are main's.
+GOOGLE_TYPES = "Google's types"
+
+
+def google_types(combination: Combination) -> frozenset[str]:
+    """The types Google's page gives a Windows channel combination (#57): its provider's types for every event ID, or
+    none when the page doesn't document one of them. The provider is the one written beside the IDs, or else the
+    channel's: Microsoft-Windows-Security-Auditing for `security`, Microsoft-Windows-PowerShell for `powershell`, and
+    none for System and Application. Only `product: windows` has these channels."""
+    if combination.product != "windows":
+        return frozenset()
+    channel_providers = {"security": SECURITY_AUDITING, "powershell": "Microsoft-Windows-PowerShell"}
+    provider = combination.provider or channel_providers.get(combination.service or "")
+    documented = GOOGLE_WINEVTLOG_TYPES.get(provider or "", {})
+    if not combination.event_ids or not all(event_id in documented for event_id in combination.event_ids):
+        return frozenset()
+    return frozenset().union(*(documented[event_id] for event_id in combination.event_ids))
 
 
 def _matched_by_another_kind(combination: Combination) -> bool:
@@ -182,10 +274,17 @@ def intended_change(combination: Combination) -> tuple[str, str]:
         return EXACT, ""
     if service == "wmi" and category is None:
         return TYPES_ONLY, "#51: wmi no longer gets PROCESS_LAUNCH"
+    if service == "powershell" and category is None:
+        return GOOGLE_TYPES, "#57: powershell gets Google's types for its event IDs instead of PROCESS_LAUNCH"
     if service is not None and service in OLD_MERGED or not event_ids:
         return EXACT, ""
     if combination.shape == "not_filter":
         return EXACT, ""
+    if product == "windows" and combination.shape == "selection":
+        if combination.provider is not None:
+            return GOOGLE_TYPES, "#57: the provider written beside the event IDs chooses Google's types"
+        if service == "security" and event_ids & SECURITY_IDS_NEW_IN_GOOGLE:
+            return GOOGLE_TYPES, "#57: Security event IDs 1.0.0 didn't know get Google's WINEVTLOG types"
     if not event_ids & set(OLD["event_ids"]):
         # main knew none of the IDs, so it gave no type and no field mappings, and neither do the new tables, unless
         # they are Sysmon IDs that only Google's table has, all required by the condition on their own log.
@@ -261,6 +360,20 @@ def _combinations() -> list[Combination]:
         ids = tuple(sorted(sample.sample(pool, sample.randint(1, 4)), key=int))
         shape = sample.choice(["selection", "selection", "or_other", "list_of_maps", "not_filter"])
         combinations.append(Combination(product=product, service=service, event_ids=ids, shape=shape))
+    # #57: providers written beside the event IDs, on System, Application and Security, alone and in pairs of IDs, and
+    # the same IDs without a provider.
+    for service, providers in PROVIDER_EVENT_IDS.items():
+        for provider, event_ids in providers.items():
+            for count in (1, 2):
+                for ids in itertools.combinations(event_ids, count):
+                    combinations.append(Combination(product="windows", service=service, event_ids=ids))
+                    combinations.append(
+                        Combination(product="windows", service=service, event_ids=ids, provider=provider)
+                    )
+    # #57: powershell event IDs Google documents, one it doesn't (4106), and the same on another product.
+    for product in ("windows", "linux"):
+        for ids in (("4104",), ("4105",), ("4106",), ("4104", "4105"), ("4104", "4106")):
+            combinations.append(Combination(product=product, service="powershell", event_ids=ids))
     # The five shapes the second Mythos review reproduced on 4df7d78.
     combinations += [
         Combination(product="windows", service="security", event_ids=("4688", "4689")),
@@ -285,6 +398,10 @@ def test_resolution_matches_main_except_intended_changes(combination):
     elif allowed == TYPES_ONLY:
         assert new_mapping == main_mapping
         assert new_types != main_types
+    elif allowed == GOOGLE_TYPES:
+        # #57: Google's types, which may equal main's (4624 and 4672 both give USER_LOGIN), and main's mappings.
+        assert new_mapping == main_mapping
+        assert new_types == google_types(combination)
     elif reason.startswith("#51"):
         # Each name in these combinations is one 1.0.0 knew only as another kind (or a service that is now only a
         # category), and the other names are products it didn't know, so nothing matches: no type, no field groups.
@@ -305,13 +422,13 @@ def test_resolution_matches_main_except_intended_changes(combination):
 def test_allow_list_counts():
     # How many combinations must match main exactly, may change their types only, or may change their mappings too.
     # A change to the allow-list or the combinations changes these on purpose.
-    counts = {EXACT: 0, TYPES_ONLY: 0, TYPES_AND_MAPPINGS: 0}
+    counts = {EXACT: 0, TYPES_ONLY: 0, TYPES_AND_MAPPINGS: 0, GOOGLE_TYPES: 0}
     for combination in COMBINATIONS:
         counts[intended_change(combination)[0]] += 1
     assert counts == EXPECTED_COUNTS
 
 
-EXPECTED_COUNTS = {EXACT: 283, TYPES_ONLY: 1422, TYPES_AND_MAPPINGS: 251}
+EXPECTED_COUNTS = {EXACT: 281, TYPES_ONLY: 1399, TYPES_AND_MAPPINGS: 251, GOOGLE_TYPES: 62}
 
 
 @pytest.mark.parametrize("name", sorted(MOVED_TO_CATEGORIES))

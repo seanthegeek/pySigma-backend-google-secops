@@ -57,11 +57,21 @@ def test_the_security_rows_written_by_hand_are_in_the_generated_table() -> None:
     }
 
     assert {event_id: event_types(SECURITY, event_id) for event_id in expected} == expected
-    assert {
-        event_id: sorted(types)
-        for event_id, types in WINEVTLOG_EVENT_TYPES["Microsoft-Windows-Security-Auditing"].items()
-    } == expected
+    assert {event_id: sorted(WINEVTLOG_EVENT_TYPES[SECURITY][event_id]) for event_id in expected} == expected
     assert PROVIDERS[SECURITY]["name"] == "Microsoft-Windows-Security-Auditing"
+    assert len(WINEVTLOG_EVENT_TYPES[SECURITY]) == 419
+
+
+def test_the_pipeline_loads_every_kept_pair_and_nothing_else() -> None:
+    # event_types.py reads the file as it is: every provider by its lower-case name, every kept pair, every type.
+    assert {
+        provider: {event_id: frozenset(types) for event_id, types in entry["event_ids"].items()}
+        for provider, entry in PROVIDERS.items()
+    } == WINEVTLOG_EVENT_TYPES
+    # A rule's provider is looked up case-folded and only when it is ASCII, so every key must be ASCII lower case.
+    assert all(provider.isascii() and provider == provider.casefold() for provider in WINEVTLOG_EVENT_TYPES)
+    for skipped in TABLE["skipped"]:
+        assert skipped["event_id"] not in WINEVTLOG_EVENT_TYPES.get(skipped["provider"], {})
 
 
 def test_service_control_manager() -> None:

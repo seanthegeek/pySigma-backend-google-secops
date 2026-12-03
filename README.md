@@ -468,7 +468,6 @@ other products. Sysmon for Linux exists, but the Sigma taxonomy lists it only fo
 | `service: dns` | `NETWORK_DNS` |
 | `service: apache` | `NETWORK_HTTP` |
 | `service: nginx` | `NETWORK_HTTP` |
-| `service: powershell` | `PROCESS_LAUNCH` |
 | `service: wmi` | none |
 | `product: apache` | `NETWORK_HTTP` |
 | `product: nginx` | `NETWORK_HTTP` |
