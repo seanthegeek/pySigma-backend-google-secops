@@ -323,7 +323,7 @@ by AttackIQ as `pysigma-backend-secops`.
 - When only some of a rule's event IDs had a known type, the filter listed only those types, so events with the
   other IDs were excluded ([#47](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/47)). Now any
   event ID that isn't in this backend's table for its log means no filter, even where Google's page has a row for it
-  that the table doesn't have yet. The known event IDs' field mappings still apply.
+  that the table leaves out. The known event IDs' field mappings still apply.
 - Event types from event IDs ignored the rule's condition
   ([#56](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/56)). In `selection or other`, the type
   of `selection`'s event ID also filtered `other`'s events, and in `selection and not selfilter` the excluded event

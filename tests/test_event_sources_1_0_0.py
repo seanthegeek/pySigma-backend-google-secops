@@ -308,7 +308,7 @@ def intended_change(combination: Combination) -> tuple[str, str]:
         or (service == "security" and event_ids <= SECURITY_NUMBERED)
     )
     if not on_its_own_log:
-        return TYPES_ONLY, "#46: event IDs are read only on the log they belong to (Sysmon or Security on Windows)"
+        return TYPES_ONLY, "#46: event IDs are read only on the log they belong to (Sysmon or a Windows channel)"
     if service == "sysmon":
         if event_ids & SYSMON_IDS_WITH_NEW_TYPES:
             return TYPES_ONLY, "#48: Sysmon event IDs get Google's WINDOWS_SYSMON types"
