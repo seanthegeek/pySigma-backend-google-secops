@@ -193,18 +193,21 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
     ([#16](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/16)).
   - On a field that can hold several values, Google's YARA-L
     [repeated fields](https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields) page says an expression
-    is true when any element satisfies it, so `!=` matches an event where only some elements differ. The schema
-    doesn't record which fields repeat, so the backend can't write the stricter form
+    is true when any element satisfies it, so in a YARA-L rule `!=` may match an event where only some elements
+    differ. That isn't checked on a tenant yet. In UDM search it was: `!=` on a repeated field means "no element
+    matches", which is Sigma's meaning, and `all` is rejected. In a rule, `all $event1.field != value` compiles. The
+    schema doesn't record which fields repeat, so the backend can't write the stricter form
     ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)).
   - Two related bugs are filed separately: `|re` values always get `nocase`
     ([#76](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/76)), and `Protocol: tcp` is written
     in lower case although the enum value is `TCP`
     ([#77](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/77)).
-  - Not yet confirmed on a SecOps tenant (listed in
+  - Confirmed on a SecOps tenant (listed in
     [#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55) under "Negation (#78, for #30)"):
-    that `NOT net.ip_in_range_cidr(...)` is accepted in UDM search and YARA-L,
-    and how tightly `NOT` binds in UDM search, which Google's search syntax page doesn't say (the YARA-L expressions
-    page says `not` binds tighter than `and` and `or`). The backend puts the negated call in parentheses either way.
+    `NOT net.ip_in_range_cidr(...)` is accepted in UDM search and YARA-L, alone, in parentheses and joined with
+    `AND` or `OR`; in UDM search `NOT` binds tighter than `AND` and `OR` (it applies only to the next comparison
+    unless that group is in parentheses), as the YARA-L expressions page says for `not`; and `!=` with an unquoted
+    number (`target.port != 80`) works in both formats. The backend still puts the negated call in parentheses.
 - **Lists of numbers become unanchored regular expressions:** `DestinationPort: [80, 443]` becomes `/80|443/`, which
   also matches 8080 ([AttackIQ#10](https://github.com/AttackIQ/pySigma-backend-secops/issues/10)).
 - **YARA-L's section keyword is `condition:`** (singular), per Google's YARA-L 2.0 syntax documentation.
@@ -228,18 +231,22 @@ third. Read the detail page, not only an overview, because overviews leave out e
     [expressions and operators](https://docs.cloud.google.com/chronicle/docs/yara-l/expressions), and the
     [meta section](https://docs.cloud.google.com/chronicle/docs/yara-l/meta-syntax).
   - Where the documentation doesn't answer a question, say so and treat the behaviour as unverified rather than
-    guessing. Known open questions: which characters a rule name may contain and how long it may be (Google's
-    examples are `rule failed_logins_from_new_location {` on the meta section page and `rule DailyFailedLoginAttempts`
-    on the getting-started page; the backend writes only lower-case ASCII letters, digits and `_`, starting with a
-    letter or `_`; SecOps accepts those, but whether it requires exactly that is untested); whether a rule name may
-    match a function name that contains `_` (such as `array_distinct`); what SecOps does with two rules of the same
-    name; and whether the `\"` and `\\` escapes work inside `meta:` strings.
-    Only a test on a SecOps tenant settles them; the maintainer tracks them in
-    [#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55).
+    guessing; only a test on a SecOps tenant settles it, and the maintainer tracks these in
+    [#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55). Known open questions: which
+    characters a rule name may contain beyond the lower-case ASCII letters, digits and `_` the backend writes
+    (Google's examples are `rule failed_logins_from_new_location {` on the meta section page and
+    `rule DailyFailedLoginAttempts` on the getting-started page; whether SecOps requires exactly that is untested),
+    and what `!=` means on a repeated field in a YARA-L rule
+    ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)).
   - Settled on a SecOps tenant (#55): `!=` with a `/regex/` literal works in UDM search and YARA-L; an unanchored
     regular expression matches anywhere in the value (a substring match); `\/` inside a `/regex/` literal is read as
     a plain `/`; `//` inside a double-quoted string doesn't start a comment; and rule names made of lower-case ASCII
-    letters, digits and `_` are accepted.
+    letters, digits and `_` are accepted, up to at least 100 characters (SigmaHQ's longest converted name is 97), also
+    when they match a function name such as `array_distinct`, and a second rule with an already used name fails to
+    save; `\"` and `\\` inside `meta:` strings are accepted and read back as `"` and `\`, as are raw tab, NUL and ESC
+    characters; in UDM search `NOT` binds tighter than `AND` and `OR`, and `!=` on a repeated field means "no element
+    matches"; and in a YARA-L `events:` line, a single parenthesised comparison, `nocase` inside parentheses and
+    several event types on one line followed by the query line all compile.
 - **Sigma** (the input format): the [Sigma specification](https://github.com/SigmaHQ/sigma-specification), in
   particular
   [rules](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-rules-specification.md),
@@ -593,11 +600,12 @@ These rules come from bugs that reviews found in this package.
     same name (`a/b`, `a b` and `A-B` all give `a_b`); nothing makes names unique.
   - Confirmed on a SecOps tenant ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)):
     `//` inside a quoted string isn't read as a comment, and rule names made of `[a-z0-9_]` are accepted.
-  - Not yet confirmed on a SecOps tenant (#55): whether `\"` and `\\` work inside `meta:` strings (Google documents
-    them for quoted strings in search and expressions, but the meta section page doesn't mention escapes), whether
-    other control characters (tab, NUL, ESC) are accepted there, the maximum length of a rule name, whether a name
-    may match a function name that contains `_` (such as `array_distinct`), and what SecOps does with two rules of
-    the same name.
+  - Also confirmed (#55): `\"` and `\\` work inside `meta:` strings (Google documents them for quoted strings in
+    search and expressions, but the meta section page doesn't mention escapes) and are read back as `"` and `\`; tab,
+    NUL and ESC characters are accepted there; a rule name of 100 characters is accepted, and so is one that matches a
+    function name that contains `_` (such as `array_distinct`). A second rule with the same name fails to save in
+    SecOps, and the backend doesn't make names unique, so converting two rules whose titles give one name produces
+    rules that can't all be saved.
 
 ### Earlier advisories
 

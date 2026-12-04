@@ -256,8 +256,9 @@ class _FunctionCall:
     """A function call that is true or false by itself, such as net.ip_in_range_cidr(...).
 
     Negated, it is written as (NOT call), in its own parentheses. Google's YARA-L expressions page
-    says NOT binds tighter than AND and OR, but the UDM search page doesn't say how tightly NOT
-    binds, so the parentheses make the grouping explicit in both formats. not_token is the backend's NOT keyword.
+    says NOT binds tighter than AND and OR, and a SecOps tenant confirmed the same for UDM search
+    (#55), where it applies only to the next comparison. The parentheses make the grouping explicit
+    in both formats. not_token is the backend's NOT keyword.
     """
 
     call: str
@@ -298,7 +299,7 @@ class SecOpsBackend(TextQueryBackend):
     - The notes inherited from AttackIQ say that UDM search matches only the first condition
       under a NOT and gives inconsistent results for NOT compared with !=. That is why the
       backend writes != rather than NOT wherever it can, and splits a negated value list into
-      one condition per value. Neither note has been checked on a SecOps tenant (#55).
+      one condition per value. Neither note has been checked on a SecOps tenant (#55, optional).
     """
 
     name: ClassVar[str] = "Google SecOps UDM backend"
