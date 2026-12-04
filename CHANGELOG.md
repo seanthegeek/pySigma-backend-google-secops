@@ -224,8 +224,9 @@ by AttackIQ as `pysigma-backend-secops`.
   single word, which could be a YARA-L keyword: the title `Test` now gives `sigma_test`, not `test`. 821 of the
   1,889 YARA-L rules converted from SigmaHQ's rules get a different name. More titles now give the same
   name: `a/b`, `a b` and `A-B` all give `a_b`. No two SigmaHQ rules share a name. Google doesn't document which
-  characters a rule name may contain or how long it may be, or what happens to rules with the same name, so this
-  hasn't been confirmed on a SecOps tenant
+  characters a rule name may contain or how long it may be, or what happens to rules with the same name. A test on
+  a SecOps tenant accepted names made of `a-z`, `0-9` and `_`; the maximum length, names that match function names
+  and two rules with one name haven't been checked
   ([#43](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/43)).
 - In YARA-L output, a number in a rule's `references` or `falsepositives` list raised `TypeError`; it is now written
   as text. When one of these fields isn't a list at all (pySigma keeps such a value when a rule is parsed with

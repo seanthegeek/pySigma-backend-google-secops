@@ -414,7 +414,8 @@ These rules come from bugs that reviews found in this package.
   `SecOpsBackend.convert_condition_val` writes a keyword only when it is a query expression and raises
   `NotImplementedError` for every other value type; it once rejected only expansions, and keywords with `|lt`,
   `|fieldref` or `null` reached sigma-cli as a bare `TypeError`. `tests/test_negation.py` builds a keyword of every
-  `SigmaType` subclass, so a new type is tested without anyone adding it.
+  `SigmaType` subclass the installed pySigma has, and `test_every_value_type_has_a_keyword_case` fails for a type
+  that has no case yet, so a new type is noticed but someone still has to add its case.
 - **Before writing that a code path puts no rule text into the output, trace the value through the parser that
   made it.** CIDR values looked like they wrote no text from the rule, but Python's `ipaddress` keeps an IPv6 scope
   ID (`%...`) of almost any characters in `str(network)` (#38).

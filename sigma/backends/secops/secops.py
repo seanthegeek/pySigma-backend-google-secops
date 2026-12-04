@@ -130,7 +130,8 @@ NOCASE_EXEMPT_FIELDS = frozenset(
 #   backend must never write an empty regex (//) or one whose pattern starts with "*".
 # Neither page says how to write "/" inside a regex, or whether != takes a regex. The backend
 # writes "/" as "\/", which RE2 reads as a plain "/", and a negated pattern as field != /.../.
-# A test on a SecOps tenant confirmed both, in UDM search and YARA-L (#55).
+# A test on a SecOps tenant (#55) confirmed that "\/" is read as a literal "/" and that != with a regex
+# literal works in both UDM search and YARA-L.
 
 # Characters that have a special meaning in a regular expression, plus the "/" delimiter.
 # This is the set pySigma's SigmaString.to_regex() escapes (pySigma 2.2.0, sigma/types.py),

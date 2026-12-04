@@ -656,7 +656,7 @@ def test_a_value_type_without_a_negated_form_is_rejected(value_type: type, outpu
 # the one type it writes rather than listing the types it rejects. The cases below are built for every subclass of
 # SigmaType the walker finds, so a type that a later pySigma adds fails test_every_value_type_has_a_keyword_case
 # until it is given one. pySigma 2.2.0's convert_condition_val has no case for an expansion (|windash), a
-# comparison, a field reference or null and raises TypeError for them, which sigma-cli shows as a traceback.
+# comparison, a field reference, exists or null and raises TypeError for them, which sigma-cli shows as a traceback.
 KEYWORD_ERROR = "Keyword searches (values without a field name) aren't supported by the SecOps backend"
 # The body of the "sel" section for a keyword of each type.
 KEYWORD_SELS: dict[type, str] = {
