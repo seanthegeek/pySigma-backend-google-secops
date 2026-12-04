@@ -19,12 +19,12 @@ import pytest
 
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
-from sigma.conditions import ConditionFieldEqualsValueExpression
+from sigma.conditions import ConditionFieldEqualsValueExpression, ConditionValueExpression
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.processing.conditions import IncludeFieldCondition
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import DropDetectionItemTransformation, QueryExpressionPlaceholderTransformation
-from sigma.rule import SigmaRule
+from sigma.rule import SigmaDetectionItem, SigmaRule
 from sigma.types import (
     SigmaBool,
     SigmaCasedString,
@@ -412,7 +412,9 @@ EXPECTED: dict[str, dict[str, str]] = {
 }
 
 
-def _rule(sel: str, condition: str) -> str:
+def _rule(sel: str, condition: str, sel3: str | None = None) -> str:
+    """A rule with the sections sel, sel2 and other, and sel3 only when it is given (so "1 of sel*" is unchanged)."""
+    extra = "" if sel3 is None else f"\n    sel3:\n        {sel3}"
     return f"""
 title: t
 status: test
@@ -425,7 +427,7 @@ detection:
     sel2:
         User: bob
     other:
-        User: alice
+        User: alice{extra}
     condition: {condition}
 """
 
@@ -594,11 +596,15 @@ NEGATED_BY_SHAPE: dict[type, str] = {
 }
 # A timestamp part is a SigmaNumber, so it is written as a number (the known bug #64).
 TIMESTAMP_PART = SigmaTimestampPart
-# These two have no negated or positive form in the backend: both raise NotImplementedError.
-# Each is the shape and the message pySigma 2.2.0's writer raises for it.
+# These two have no negated or positive form in the backend: both raise NotImplementedError from pySigma's own
+# writer. Each is the shape and the start of that writer's message. The whole message is pySigma's text (pySigma
+# 2.2.0: "Boolean value True not supported by the backend." and "Field reference expression is not supported by
+# backend."), which a later pySigma 2.x may reword, so only the words naming the value kind are matched. They show
+# that the error came from that value's writer; the NotImplementedError type is what sigma-cli needs to report it
+# cleanly.
 REJECTED: dict[type, tuple[str, str]] = {
-    SigmaBool: ("Initiated: true", "Boolean value True not supported by the backend."),
-    SigmaFieldReference: ("Image|fieldref: User", "Field reference expression is not supported by backend."),
+    SigmaBool: ("Initiated: true", "Boolean value"),
+    SigmaFieldReference: ("Image|fieldref: User", "Field reference"),
 }
 # A query expression is written positively and rejected when negated: test_negated_plain_text_condition_is_rejected.
 REJECTED_WHEN_NEGATED = SigmaQueryExpression
@@ -638,25 +644,84 @@ def test_a_negated_timestamp_part_is_written_as_a_number():
 @FORMATS
 @pytest.mark.parametrize("value_type", REJECTED, ids=lambda t: t.__name__)
 def test_a_value_type_without_a_negated_form_is_rejected(value_type: type, output_format: str):
-    sel, message = REJECTED[value_type]
-    with pytest.raises(NotImplementedError, match=re.escape(message)):
+    sel, message_start = REJECTED[value_type]
+    with pytest.raises(NotImplementedError, match="^" + re.escape(message_start)):
         _convert(_rule(sel, "sel"), output_format)
-    with pytest.raises(NotImplementedError, match=re.escape(message)):
+    with pytest.raises(NotImplementedError, match="^" + re.escape(message_start)):
         _convert(_rule(sel, "not sel"), output_format)
 
 
-# A keyword (a value without a field) is rejected however it is negated, including a keyword with |windash, which
-# pySigma expands into several keywords. pySigma 2.2.0 has no writer for an expansion of keywords and raises
-# TypeError, which sigma-cli shows as a traceback, so the backend rejects it with the keyword message itself.
+# A keyword (a value without a field) is rejected with the backend's own message, negated or not, for every value
+# type except a query expression, which test_negated_plain_text_condition_is_rejected covers. The backend checks for
+# the one type it writes rather than listing the types it rejects. The cases below are built for every subclass of
+# SigmaType the walker finds, so a type that a later pySigma adds fails test_every_value_type_has_a_keyword_case
+# until it is given one. pySigma 2.2.0's convert_condition_val has no case for an expansion (|windash), a
+# comparison, a field reference or null and raises TypeError for them, which sigma-cli shows as a traceback.
 KEYWORD_ERROR = "Keyword searches (values without a field name) aren't supported by the SecOps backend"
+# The body of the "sel" section for a keyword of each type.
+KEYWORD_SELS: dict[type, str] = {
+    SigmaString: "- abc",
+    SigmaCasedString: "'|cased': Abc",
+    SigmaNumber: "- 5",
+    SigmaTimestampPart: "'|hour': 3",
+    SigmaBool: "- true",
+    SigmaRegularExpression: "'|re': a.c",
+    SigmaCIDRExpression: "'|cidr': 10.0.0.0/8",
+    SigmaCompareExpression: "'|lt': 5",
+    SigmaFieldReference: "'|fieldref': User",
+    SigmaNull: "- null",
+    SigmaExpansion: "'|windash': '-a'",
+}
+# pySigma refuses "|exists" without a field when it parses the rule (SigmaValueError), but a pipeline could still
+# leave an exists value without a field, so this one is put in place of the keyword after parsing.
+KEYWORD_VALUES: dict[type, SigmaType] = {SigmaExists: SigmaExists(True)}
+KEYWORD_TYPES = _not_covered(_all_subclasses(SigmaType), [REJECTED_WHEN_NEGATED])
+
+
+def _keyword_rule(value_type: type, condition: str) -> SigmaCollection:
+    """A rule whose "sel" section is one keyword of value_type."""
+    if value_type in KEYWORD_SELS:
+        return SigmaCollection.from_yaml(_rule(KEYWORD_SELS[value_type], condition))
+    collection = SigmaCollection.from_yaml(_rule("- placeholder", condition))
+    rule = collection.rules[0]
+    assert isinstance(rule, SigmaRule)
+    item = rule.detection.detections["sel"].detection_items[0]
+    assert isinstance(item, SigmaDetectionItem)
+    item.value = [KEYWORD_VALUES[value_type]]
+    return collection
+
+
+def _keyword_types(cond: object) -> Iterable[type]:
+    """The value types of every keyword in a parsed condition tree."""
+    if isinstance(cond, ConditionValueExpression):
+        yield type(cond.value)
+    for arg in getattr(cond, "args", []):
+        yield from _keyword_types(arg)
+
+
+def test_every_value_type_has_a_keyword_case():
+    assert _not_covered(KEYWORD_TYPES, [*KEYWORD_SELS, *KEYWORD_VALUES]) == []
+
+
+@pytest.mark.parametrize("value_type", KEYWORD_TYPES, ids=lambda t: t.__name__)
+def test_the_keyword_case_for_a_value_type_uses_that_type(value_type: type):
+    collection = _keyword_rule(value_type, "sel")
+    # Read the tree without converting, which would raise.
+    assert set(_keyword_types(_parsed_tree(collection))) == {value_type}
 
 
 @FORMATS
-@pytest.mark.parametrize(
-    "condition", ["sel", "other and sel", "not sel", "not (sel or other)", "other and not sel", "other or not sel"]
-)
+@pytest.mark.parametrize("condition", ["sel", "not sel", "other and sel", "other and not sel"])
+@pytest.mark.parametrize("value_type", KEYWORD_TYPES, ids=lambda t: t.__name__)
+def test_a_keyword_is_rejected_as_a_keyword(value_type: type, condition: str, output_format: str):
+    with pytest.raises(NotImplementedError, match="^" + re.escape(KEYWORD_ERROR)):
+        SecOpsBackend(secops_udm_pipeline()).convert(_keyword_rule(value_type, condition), output_format)
+
+
+@FORMATS
+@pytest.mark.parametrize("condition", ["not (sel or other)", "other or not sel"])
 def test_a_keyword_with_windash_is_rejected_as_a_keyword(condition: str, output_format: str):
-    with pytest.raises(NotImplementedError, match=re.escape(KEYWORD_ERROR)):
+    with pytest.raises(NotImplementedError, match="^" + re.escape(KEYWORD_ERROR)):
         _convert(_rule("'|windash': '-a'", condition), output_format)
 
 
@@ -695,8 +760,11 @@ BOTH_PORTS_OR = "- DestinationPort|gt: 1\n        - DestinationPort|lt: 9"
             'USER = "alice" nocase AND IMG != "a.exe" nocase',
             id="half of other and not sel",
         ),
-        # Every part of the section is removed, so the AND or OR it stands for is removed too.
-        pytest.param(BOTH_PORTS_AND, "other and sel", 'USER = "alice" nocase', id="all of an AND"),
+        # Every item of the section is removed, so the AND or OR it stands for is removed too. A map whose items
+        # are all removed is left out of the tree by pySigma (None), so the backend never sees an AND for it; a
+        # list of two maps is an OR whose two parts are both None. test_a_removed_item_empties_a_condition_and_or
+        # has an AND whose parts are all None.
+        pytest.param(BOTH_PORTS_AND, "other and sel", 'USER = "alice" nocase', id="every item of an AND section"),
         pytest.param(BOTH_PORTS_AND, "other and not sel", 'USER = "alice" nocase', id="all of a negated AND"),
         pytest.param(BOTH_PORTS_AND, "other and not (not sel)", 'USER = "alice" nocase', id="all of a double negation"),
         pytest.param(BOTH_PORTS_OR, "other and sel", 'USER = "alice" nocase', id="all of an OR"),
@@ -706,3 +774,22 @@ BOTH_PORTS_OR = "- DestinationPort|gt: 1\n        - DestinationPort|lt: 9"
 def test_a_removed_item_is_left_out_negated_or_not(sel: str, condition: str, query: str | None, output_format: str):
     expected = [] if query is None else [_expected(query, output_format)]
     assert _convert(_rule(sel, condition), output_format, DROP_PORT) == expected
+
+
+# An AND or OR written in the condition whose sections were both removed. Here the backend's convert_condition_and
+# (or convert_condition_or) gets every part as None, and must return None, not an empty string: an empty string
+# would be written as "()" or as a dangling "AND".
+@FORMATS
+@pytest.mark.parametrize(
+    ("condition", "query"),
+    [
+        pytest.param("sel and sel3", None, id="sel and sel3"),
+        pytest.param("other and (sel and sel3)", 'USER = "alice" nocase', id="other and (sel and sel3)"),
+        pytest.param("other or (sel and sel3)", 'USER = "alice" nocase', id="other or (sel and sel3)"),
+        pytest.param("sel or sel3", None, id="sel or sel3"),
+        pytest.param("other and (sel or sel3)", 'USER = "alice" nocase', id="other and (sel or sel3)"),
+    ],
+)
+def test_a_removed_item_empties_a_condition_and_or(condition: str, query: str | None, output_format: str):
+    expected = [] if query is None else [_expected(query, output_format)]
+    assert _convert(_rule(BOTH_PORTS_AND, condition, sel3="DestinationPort: 5"), output_format, DROP_PORT) == expected

@@ -93,7 +93,9 @@ by AttackIQ as `pysigma-backend-secops`.
   opposite operator (`=` and `!=`, `<` and `>=`, `>` and `<=`; for `|exists` and `null`, `= ""` and `!= ""`), and a
   negated `|cidr` value as `(NOT net.ip_in_range_cidr(field, "..."))`. A negated query expression (the text a
   placeholder pipeline puts in for `|expand`) raises `NotImplementedError`, because the backend has no way to write
-  its opposite. A keyword with `|windash` raises `NotImplementedError`, negated or not, like any other keyword.
+  its opposite. A keyword (a value without a field name) of any value type other than a query expression, including
+  one with `|windash`, `|lt`, `|fieldref` or `null`, raises `NotImplementedError` with one message, negated or
+  not.
   A condition that a pipeline removes (for example with pySigma's `DropDetectionItemTransformation`) is left out of
   the query whether or not it is negated, as pySigma's base backend does, and so is an `and` or `or` whose
   conditions were all removed. Negated value lists keep the text they had (one `!=` regular expression per value,

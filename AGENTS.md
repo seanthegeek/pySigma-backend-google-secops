@@ -231,8 +231,9 @@ third. Read the detail page, not only an overview, because overviews leave out e
     guessing. Known open questions: which characters a rule name may contain and how long it may be (Google's
     examples are `rule failed_logins_from_new_location {` on the meta section page and `rule DailyFailedLoginAttempts`
     on the getting-started page; the backend writes only lower-case ASCII letters, digits and `_`, starting with a
-    letter or `_`; SecOps accepts those, but whether it requires exactly that is untested); what SecOps
-    does with two rules of the same name; and whether the `\"` and `\\` escapes work inside `meta:` strings.
+    letter or `_`; SecOps accepts those, but whether it requires exactly that is untested); whether a rule name may
+    match a function name that contains `_` (such as `array_distinct`); what SecOps does with two rules of the same
+    name; and whether the `\"` and `\\` escapes work inside `meta:` strings.
     Only a test on a SecOps tenant settles them; the maintainer tracks them in
     [#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55).
   - Settled on a SecOps tenant (#55): `!=` with a `/regex/` literal works in UDM search and YARA-L; an unanchored
@@ -407,6 +408,13 @@ These rules come from bugs that reviews found in this package.
   the security profile) rather than trusting every caller; add a check there when a new way to break the delimiters
   is found. `quoted_string` does the same for double quotes: it rejects line breaks itself, so a value pySigma
   didn't clean, such as an `id` from a rule parsed with `collect_errors=True`, can't start a new line.
+- **Reject by what the backend can write, not by a list of what it can't.** When a method takes any Sigma value
+  type, check for the types it writes and reject everything else, so a type nobody listed (or one a later pySigma
+  adds) gets a clean error rather than a `TypeError` that sigma-cli shows as a traceback.
+  `SecOpsBackend.convert_condition_val` writes a keyword only when it is a query expression and raises
+  `NotImplementedError` for every other value type; it once rejected only expansions, and keywords with `|lt`,
+  `|fieldref` or `null` reached sigma-cli as a bare `TypeError`. `tests/test_negation.py` builds a keyword of every
+  `SigmaType` subclass, so a new type is tested without anyone adding it.
 - **Before writing that a code path puts no rule text into the output, trace the value through the parser that
   made it.** CIDR values looked like they wrote no text from the rule, but Python's `ipaddress` keeps an IPv6 scope
   ID (`%...`) of almost any characters in `str(network)` (#38).
@@ -546,9 +554,10 @@ These rules come from bugs that reviews found in this package.
   `LINE_BREAK_CHARS` (in `quoting.py`): every character Python's `str.splitlines()` treats as a line boundary
   (U+000A to U+000D, U+001C to U+001E, U+0085, U+2028 and U+2029). `_regex_literal` checks for a line break
   before the trailing backslash, so a pattern with both reports the line break. Google doesn't document which
-  characters SecOps treats as the end of a line. Keywords (values without a field) raise `NotImplementedError`.
-  Google doesn't document how to write `/` inside a regex; the backend writes `\/`, which only a test on a SecOps
-  tenant can confirm.
+  characters SecOps treats as the end of a line. Keywords (values without a field) raise `NotImplementedError`,
+  whatever their value type, except a query expression (see "Handling rule input safely").
+  Google doesn't document how to write `/` inside a regex; the backend writes `\/`, which a test on a SecOps tenant
+  confirmed is read as a plain `/` ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)).
 - **Field names:** the backend writes field names into the query without quoting or escaping, because Google's
   UDM search and YARA-L documentation describe no way to quote one. Two checks keep a field name from adding query
   structure:
@@ -581,10 +590,13 @@ These rules come from bugs that reviews found in this package.
     empty, starts with a digit or has no `_` (a one-word name could be a YARA-L keyword). The name always matches
     `[a-z_][a-z0-9_]*`. A title that isn't a string raises `SigmaTransformationError`. Different titles can give the
     same name (`a/b`, `a b` and `A-B` all give `a_b`); nothing makes names unique.
-  - Not yet confirmed on a SecOps tenant: whether `\"` and `\\` work inside `meta:` strings (Google documents them
-    for quoted strings in search and expressions, but the meta section page doesn't mention escapes), whether `//`
-    inside a quoted string is read as a comment, the characters and length a rule name may have, and what SecOps
-    does with two rules of the same name.
+  - Confirmed on a SecOps tenant ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)):
+    `//` inside a quoted string isn't read as a comment, and rule names made of `[a-z0-9_]` are accepted.
+  - Not yet confirmed on a SecOps tenant (#55): whether `\"` and `\\` work inside `meta:` strings (Google documents
+    them for quoted strings in search and expressions, but the meta section page doesn't mention escapes), whether
+    other control characters (tab, NUL, ESC) are accepted there, the maximum length of a rule name, whether a name
+    may match a function name that contains `_` (such as `array_distinct`), and what SecOps does with two rules of
+    the same name.
 
 ### Earlier advisories
 

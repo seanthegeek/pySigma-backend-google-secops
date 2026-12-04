@@ -122,13 +122,15 @@ NOCASE_EXEMPT_FIELDS = frozenset(
 # - A regular expression is written between forward slashes, /like this/, and runs on the
 #   RE2 engine (same page). The page recommends anchoring patterns (/^pattern/), and its
 #   unanchored examples, such as /winword.exe/, match part of a value. It doesn't say outright
-#   that an unanchored pattern matches anywhere in the value; the backend assumes it does, as
-#   the existing contains conversion always has, and adds ^ and $ for an exact match.
+#   that an unanchored pattern matches anywhere in the value, but a test on a SecOps tenant
+#   confirmed that it does (#55), which the contains conversion relies on. The backend adds ^
+#   and $ for an exact match.
 # - "//" starts a comment that runs to the end of the line, and "/*" starts a block comment
 #   (same page, and https://docs.cloud.google.com/chronicle/docs/yara-l/expressions). So the
 #   backend must never write an empty regex (//) or one whose pattern starts with "*".
-# Neither page says how to write "/" inside a regex. The backend writes it as "\/", which RE2
-# reads as a plain "/"; whether SecOps accepts it needs a test on a SecOps tenant.
+# Neither page says how to write "/" inside a regex, or whether != takes a regex. The backend
+# writes "/" as "\/", which RE2 reads as a plain "/", and a negated pattern as field != /.../.
+# A test on a SecOps tenant confirmed both, in UDM search and YARA-L (#55).
 
 # Characters that have a special meaning in a regular expression, plus the "/" delimiter.
 # This is the set pySigma's SigmaString.to_regex() escapes (pySigma 2.2.0, sigma/types.py),
@@ -514,7 +516,7 @@ class SecOpsBackend(TextQueryBackend):
             return None
         converted = joiner.join(parts)
 
-        # Don't group OR conditions if they do not have a parent, i.e. we are at te root level of a detection
+        # Don't group OR conditions if they do not have a parent, i.e. we are at the root level of a detection
         # See backend test `test_secops_or_expression_parens` for example
         if cond.parent is None:
             return converted
@@ -584,8 +586,8 @@ class SecOpsBackend(TextQueryBackend):
                 return self._joined("AND", [self._negation_of(value, state) for value in values])
             return _Written(self.convert_condition_field_eq_val(cond, state, negated=True), "NOT")
         if isinstance(cond, ConditionValueExpression):
-            # Keywords raise NotImplementedError here (see convert_condition_val). A value the backend could
-            # write positively is plain text, which can't be negated.
+            # Every keyword except a query expression raises NotImplementedError here (see
+            # convert_condition_val). A query expression is plain text, which can't be negated.
             self.convert_condition_val(cond, state)
             raise NotImplementedError(
                 f"A negated {type(cond.value).__name__} value without a field isn't supported by the SecOps backend"
@@ -701,32 +703,19 @@ class SecOpsBackend(TextQueryBackend):
     )
 
     def convert_condition_val(self, cond: ConditionValueExpression, state: ConversionState) -> Any:
-        """Write a value without a field name, which for the value types below means rejecting it as a keyword.
+        """Write a value without a field name (a keyword).
 
-        An expansion of keywords (such as a keyword with |windash) is rejected here too. pySigma 2.2.0's version
-        has no case for an expansion and raises TypeError, which sigma-cli doesn't report cleanly.
+        Only a query expression (text a pipeline supplies for a placeholder, from |expand) is written, by pySigma's
+        own convert_condition_query_expr. Every other value type is rejected as a keyword, because the backend has
+        no way to search every field for a value. Checking for the one type the backend writes, rather than
+        listing the types it rejects, means a value type that a later pySigma adds is rejected too, with the same
+        message. pySigma 2.2.0's version has no case for an expansion (such as a keyword with |windash), a
+        comparison, a field reference, exists or null, and raises TypeError for them, which sigma-cli doesn't
+        report cleanly.
         """
-        if isinstance(cond.value, SigmaExpansion):
+        if not isinstance(cond.value, SigmaQueryExpression):
             raise NotImplementedError(self._KEYWORD_ERROR)
-        return super().convert_condition_val(cond, state)
-
-    def convert_condition_val_str(
-        self, cond: ConditionValueExpression, state: ConversionState
-    ) -> str | DeferredQueryExpression:
-        """Keywords are rejected: the backend has no way to search every field for a value."""
-        raise NotImplementedError(self._KEYWORD_ERROR)
-
-    def convert_condition_val_num(
-        self, cond: ConditionValueExpression, state: ConversionState
-    ) -> str | DeferredQueryExpression:
-        """Keywords are rejected (see convert_condition_val_str)."""
-        raise NotImplementedError(self._KEYWORD_ERROR)
-
-    def convert_condition_val_re(
-        self, cond: ConditionValueExpression, state: ConversionState
-    ) -> str | DeferredQueryExpression:
-        """Keywords are rejected (see convert_condition_val_str)."""
-        raise NotImplementedError(self._KEYWORD_ERROR)
+        return self.convert_condition_query_expr(cond, state)
 
     def convert_condition_as_in_expression(
         self, cond: ConditionOR | ConditionAND, state: ConversionState
