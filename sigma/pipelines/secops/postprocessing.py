@@ -20,6 +20,8 @@ _EVENT_TYPE_CONDITION = re.compile(
 # "rule DailyFailedLoginAttempts" (https://docs.cloud.google.com/chronicle/docs/yara-l/getting-started),
 # so the name is limited to lower-case ASCII letters, digits and underscores, starting with a
 # letter or underscore.
+# A SecOps tenant accepted such names up to 100 characters long, including ones that match a function
+# name (#55). A second rule with the same name fails to save there, and nothing here makes names unique.
 _RULE_NAME_OTHER_CHARS = re.compile(r"[^a-z0-9_]+")
 _RULE_NAME_PREFIX = "sigma_"
 

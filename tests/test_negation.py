@@ -1,0 +1,795 @@
+"""Negation is written by structure, not dropped or misplaced (#30, AttackIQ#7).
+
+Each Sigma value shape is converted under conditions that negate it alone, inside AND and OR, through De Morgan's
+laws (NOT (a AND b) is (NOT a) OR (NOT b), and NOT (a OR b) is (NOT a) AND (NOT b)) and through a double negation.
+The expected text was worked out from those rules, not copied from the backend's output. The default output and
+the whole YARA-L rule are compared as complete strings.
+
+Negated value lists keep the text they had before this change: the endswith-list (#18) and cased-list (#29) bugs
+are out of scope here, so those shapes aren't listed.
+
+The queries are also checked against the rule's meaning on sample events (tests/query_oracle.py), which guards the
+grouping and the AND/OR swap, and every Sigma value type is checked to be negated or rejected.
+"""
+
+import re
+from collections.abc import Iterable
+
+import pytest
+
+from sigma.backends.secops import SecOpsBackend
+from sigma.collection import SigmaCollection
+from sigma.conditions import ConditionFieldEqualsValueExpression, ConditionValueExpression
+from sigma.pipelines.secops import secops_udm_pipeline
+from sigma.processing.conditions import IncludeFieldCondition
+from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
+from sigma.processing.transformations import DropDetectionItemTransformation, QueryExpressionPlaceholderTransformation
+from sigma.rule import SigmaDetectionItem, SigmaRule
+from sigma.types import (
+    SigmaBool,
+    SigmaCasedString,
+    SigmaCIDRExpression,
+    SigmaCompareExpression,
+    SigmaExists,
+    SigmaExpansion,
+    SigmaFieldReference,
+    SigmaNull,
+    SigmaNumber,
+    SigmaQueryExpression,
+    SigmaRegularExpression,
+    SigmaString,
+    SigmaTimestampPart,
+    SigmaType,
+)
+from tests.query_oracle import UnsupportedQuery, compile_query, disagreements, sample_events
+
+# The UDM fields the network_connection mappings give for the Sigma fields below. The expected text uses the short
+# names, which _expected replaces.
+FIELDS = {
+    "IMG": "principal.process.file.full_path",  # Image
+    "USER": "principal.user.userid",  # User
+    "PORT": "target.port",  # DestinationPort
+    "IP": "target.ip",  # DestinationIp
+}
+
+# The value shapes under test, each the body of the "sel" section. |neq negates the section itself.
+SHAPES: dict[str, str] = {
+    "number": "DestinationPort: 80",
+    "neq": "Image|neq: 'a.exe'",
+    "cidr": "DestinationIp|cidr: 10.0.0.0/8",
+    "cidr list": "DestinationIp|cidr: [10.0.0.0/8, 192.168.0.0/16]",
+    "lt": "DestinationPort|lt: 1024",
+    "gte": "DestinationPort|gte: 1024",
+    "gt": "DestinationPort|gt: 1024",
+    "lte": "DestinationPort|lte: 1024",
+    "exists true": "Image|exists: true",
+    "exists false": "Image|exists: false",
+    "null": "Image: null",
+    "re": "Image|re: 'a.c'",
+    "re list": "Image|re: ['a.c', 'd.f']",
+    "plain string": "Image: 'a.exe'",
+    "contains": "Image|contains: 'abc'",
+    "cased contains": "Image|cased|contains: 'Abc'",
+    "cased startswith": "Image|cased|startswith: 'Abc'",
+    "cased endswith": "Image|cased|endswith: 'Abc'",
+    "contains all": "Image|contains|all: ['abc', 'def']",
+    "two fields": "Image: 'a.exe'\n        DestinationPort: 80",
+    "two maps": "- Image: 'a.exe'\n        - DestinationPort: 80",
+    "windash": "Image|windash|contains: ' -c '",
+    "number list": "DestinationPort: [80, 443]",
+    "string list": "Image: ['a.exe', 'b.exe']",
+}
+
+CONDITIONS = [
+    "not sel",
+    "other and not sel",
+    "other or not sel",
+    "not (sel and other)",
+    "not (sel or other)",
+    "not 1 of sel*",
+    "not all of sel*",
+    "not (not sel)",
+    "not (other and not sel)",
+    "other and not (not sel)",
+]
+
+# The query for each shape and condition, before the event-type condition is put in front. "sel" is the shape
+# without negation, as the backend wrote it before this change. sel2 (in "1 of sel*" and "all of sel*") is
+# User: bob, and other is User: alice.
+EXPECTED: dict[str, dict[str, str]] = {
+    "number": {
+        "sel": "PORT = 80",
+        "not sel": "PORT != 80",
+        "other and not sel": 'USER = "alice" nocase AND PORT != 80',
+        "other or not sel": 'USER = "alice" nocase OR (PORT != 80)',
+        "not (sel and other)": '(PORT != 80) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'PORT != 80 AND USER != "alice" nocase',
+        "not 1 of sel*": 'PORT != 80 AND USER != "bob" nocase',
+        "not all of sel*": '(PORT != 80) OR (USER != "bob" nocase)',
+        "not (not sel)": "PORT = 80",
+        "not (other and not sel)": '(USER != "alice" nocase) OR PORT = 80',
+        "other and not (not sel)": 'USER = "alice" nocase AND PORT = 80',
+    },
+    "neq": {
+        "sel": 'IMG != "a.exe" nocase',
+        "not sel": 'IMG = "a.exe" nocase',
+        "other and not sel": 'USER = "alice" nocase AND IMG = "a.exe" nocase',
+        "other or not sel": 'USER = "alice" nocase OR (IMG = "a.exe" nocase)',
+        "not (sel and other)": 'IMG = "a.exe" nocase OR (USER != "alice" nocase)',
+        "not (sel or other)": 'IMG = "a.exe" nocase AND USER != "alice" nocase',
+        "not 1 of sel*": 'IMG = "a.exe" nocase AND USER != "bob" nocase',
+        "not all of sel*": 'IMG = "a.exe" nocase OR (USER != "bob" nocase)',
+        "not (not sel)": 'IMG != "a.exe" nocase',
+        "not (other and not sel)": '(USER != "alice" nocase) OR (IMG != "a.exe" nocase)',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG != "a.exe" nocase',
+    },
+    "cidr": {
+        "sel": 'net.ip_in_range_cidr(IP, "10.0.0.0/8")',
+        "not sel": '(NOT net.ip_in_range_cidr(IP, "10.0.0.0/8"))',
+        "other and not sel": 'USER = "alice" nocase AND (NOT net.ip_in_range_cidr(IP, "10.0.0.0/8"))',
+        "other or not sel": 'USER = "alice" nocase OR ((NOT net.ip_in_range_cidr(IP, "10.0.0.0/8")))',
+        "not (sel and other)": '((NOT net.ip_in_range_cidr(IP, "10.0.0.0/8"))) OR (USER != "alice" nocase)',
+        "not (sel or other)": '(NOT net.ip_in_range_cidr(IP, "10.0.0.0/8")) AND USER != "alice" nocase',
+        "not 1 of sel*": '(NOT net.ip_in_range_cidr(IP, "10.0.0.0/8")) AND USER != "bob" nocase',
+        "not all of sel*": '((NOT net.ip_in_range_cidr(IP, "10.0.0.0/8"))) OR (USER != "bob" nocase)',
+        "not (not sel)": 'net.ip_in_range_cidr(IP, "10.0.0.0/8")',
+        "not (other and not sel)": '(USER != "alice" nocase) OR net.ip_in_range_cidr(IP, "10.0.0.0/8")',
+        "other and not (not sel)": 'USER = "alice" nocase AND net.ip_in_range_cidr(IP, "10.0.0.0/8")',
+    },
+    "cidr list": {
+        "sel": '(net.ip_in_range_cidr(IP, "10.0.0.0/8") OR net.ip_in_range_cidr(IP, "192.168.0.0/16"))',
+        "not sel": '(NOT net.ip_in_range_cidr(IP, "10.0.0.0/8")) AND (NOT net.ip_in_range_cidr(IP, "192.168.0.0/16"))',
+        "other and not sel": 'USER = "alice" nocase AND (NOT net.ip_in_range_cidr(IP, "10.0.0.0/8")) AND (NOT net.ip_in_range_cidr(IP, "192.168.0.0/16"))',
+        "other or not sel": 'USER = "alice" nocase OR ((NOT net.ip_in_range_cidr(IP, "10.0.0.0/8")) AND (NOT net.ip_in_range_cidr(IP, "192.168.0.0/16")))',
+        "not (sel and other)": '((NOT net.ip_in_range_cidr(IP, "10.0.0.0/8")) AND (NOT net.ip_in_range_cidr(IP, "192.168.0.0/16"))) OR (USER != "alice" nocase)',
+        "not (sel or other)": '(NOT net.ip_in_range_cidr(IP, "10.0.0.0/8")) AND (NOT net.ip_in_range_cidr(IP, "192.168.0.0/16")) AND USER != "alice" nocase',
+        "not 1 of sel*": '(NOT net.ip_in_range_cidr(IP, "10.0.0.0/8")) AND (NOT net.ip_in_range_cidr(IP, "192.168.0.0/16")) AND USER != "bob" nocase',
+        "not all of sel*": '((NOT net.ip_in_range_cidr(IP, "10.0.0.0/8")) AND (NOT net.ip_in_range_cidr(IP, "192.168.0.0/16"))) OR (USER != "bob" nocase)',
+        "not (not sel)": '(net.ip_in_range_cidr(IP, "10.0.0.0/8") OR net.ip_in_range_cidr(IP, "192.168.0.0/16"))',
+        "not (other and not sel)": '(USER != "alice" nocase) OR (net.ip_in_range_cidr(IP, "10.0.0.0/8") OR net.ip_in_range_cidr(IP, "192.168.0.0/16"))',
+        "other and not (not sel)": 'USER = "alice" nocase AND ((net.ip_in_range_cidr(IP, "10.0.0.0/8") OR net.ip_in_range_cidr(IP, "192.168.0.0/16")))',
+    },
+    "lt": {
+        "sel": "PORT < 1024",
+        "not sel": "PORT >= 1024",
+        "other and not sel": 'USER = "alice" nocase AND PORT >= 1024',
+        "other or not sel": 'USER = "alice" nocase OR (PORT >= 1024)',
+        "not (sel and other)": '(PORT >= 1024) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'PORT >= 1024 AND USER != "alice" nocase',
+        "not 1 of sel*": 'PORT >= 1024 AND USER != "bob" nocase',
+        "not all of sel*": '(PORT >= 1024) OR (USER != "bob" nocase)',
+        "not (not sel)": "PORT < 1024",
+        "not (other and not sel)": '(USER != "alice" nocase) OR PORT < 1024',
+        "other and not (not sel)": 'USER = "alice" nocase AND PORT < 1024',
+    },
+    "gte": {
+        "sel": "PORT >= 1024",
+        "not sel": "PORT < 1024",
+        "other and not sel": 'USER = "alice" nocase AND PORT < 1024',
+        "other or not sel": 'USER = "alice" nocase OR (PORT < 1024)',
+        "not (sel and other)": '(PORT < 1024) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'PORT < 1024 AND USER != "alice" nocase',
+        "not 1 of sel*": 'PORT < 1024 AND USER != "bob" nocase',
+        "not all of sel*": '(PORT < 1024) OR (USER != "bob" nocase)',
+        "not (not sel)": "PORT >= 1024",
+        "not (other and not sel)": '(USER != "alice" nocase) OR PORT >= 1024',
+        "other and not (not sel)": 'USER = "alice" nocase AND PORT >= 1024',
+    },
+    "gt": {
+        "sel": "PORT > 1024",
+        "not sel": "PORT <= 1024",
+        "other and not sel": 'USER = "alice" nocase AND PORT <= 1024',
+        "other or not sel": 'USER = "alice" nocase OR (PORT <= 1024)',
+        "not (sel and other)": '(PORT <= 1024) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'PORT <= 1024 AND USER != "alice" nocase',
+        "not 1 of sel*": 'PORT <= 1024 AND USER != "bob" nocase',
+        "not all of sel*": '(PORT <= 1024) OR (USER != "bob" nocase)',
+        "not (not sel)": "PORT > 1024",
+        "not (other and not sel)": '(USER != "alice" nocase) OR PORT > 1024',
+        "other and not (not sel)": 'USER = "alice" nocase AND PORT > 1024',
+    },
+    "lte": {
+        "sel": "PORT <= 1024",
+        "not sel": "PORT > 1024",
+        "other and not sel": 'USER = "alice" nocase AND PORT > 1024',
+        "other or not sel": 'USER = "alice" nocase OR (PORT > 1024)',
+        "not (sel and other)": '(PORT > 1024) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'PORT > 1024 AND USER != "alice" nocase',
+        "not 1 of sel*": 'PORT > 1024 AND USER != "bob" nocase',
+        "not all of sel*": '(PORT > 1024) OR (USER != "bob" nocase)',
+        "not (not sel)": "PORT <= 1024",
+        "not (other and not sel)": '(USER != "alice" nocase) OR PORT <= 1024',
+        "other and not (not sel)": 'USER = "alice" nocase AND PORT <= 1024',
+    },
+    "exists true": {
+        "sel": 'IMG != ""',
+        "not sel": 'IMG = ""',
+        "other and not sel": 'USER = "alice" nocase AND IMG = ""',
+        "other or not sel": 'USER = "alice" nocase OR (IMG = "")',
+        "not (sel and other)": '(IMG = "") OR (USER != "alice" nocase)',
+        "not (sel or other)": 'IMG = "" AND USER != "alice" nocase',
+        "not 1 of sel*": 'IMG = "" AND USER != "bob" nocase',
+        "not all of sel*": '(IMG = "") OR (USER != "bob" nocase)',
+        "not (not sel)": 'IMG != ""',
+        "not (other and not sel)": '(USER != "alice" nocase) OR IMG != ""',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG != ""',
+    },
+    "exists false": {
+        "sel": 'IMG = ""',
+        "not sel": 'IMG != ""',
+        "other and not sel": 'USER = "alice" nocase AND IMG != ""',
+        "other or not sel": 'USER = "alice" nocase OR (IMG != "")',
+        "not (sel and other)": '(IMG != "") OR (USER != "alice" nocase)',
+        "not (sel or other)": 'IMG != "" AND USER != "alice" nocase',
+        "not 1 of sel*": 'IMG != "" AND USER != "bob" nocase',
+        "not all of sel*": '(IMG != "") OR (USER != "bob" nocase)',
+        "not (not sel)": 'IMG = ""',
+        "not (other and not sel)": '(USER != "alice" nocase) OR IMG = ""',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = ""',
+    },
+    "null": {
+        "sel": 'IMG = ""',
+        "not sel": 'IMG != ""',
+        "other and not sel": 'USER = "alice" nocase AND IMG != ""',
+        "other or not sel": 'USER = "alice" nocase OR (IMG != "")',
+        "not (sel and other)": '(IMG != "") OR (USER != "alice" nocase)',
+        "not (sel or other)": 'IMG != "" AND USER != "alice" nocase',
+        "not 1 of sel*": 'IMG != "" AND USER != "bob" nocase',
+        "not all of sel*": '(IMG != "") OR (USER != "bob" nocase)',
+        "not (not sel)": 'IMG = ""',
+        "not (other and not sel)": '(USER != "alice" nocase) OR IMG = ""',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = ""',
+    },
+    "re": {
+        "sel": "IMG = /a.c/ nocase",
+        "not sel": "IMG != /a.c/ nocase",
+        "other and not sel": 'USER = "alice" nocase AND IMG != /a.c/ nocase',
+        "other or not sel": 'USER = "alice" nocase OR (IMG != /a.c/ nocase)',
+        "not (sel and other)": '(IMG != /a.c/ nocase) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'IMG != /a.c/ nocase AND USER != "alice" nocase',
+        "not 1 of sel*": 'IMG != /a.c/ nocase AND USER != "bob" nocase',
+        "not all of sel*": '(IMG != /a.c/ nocase) OR (USER != "bob" nocase)',
+        "not (not sel)": "IMG = /a.c/ nocase",
+        "not (other and not sel)": '(USER != "alice" nocase) OR IMG = /a.c/ nocase',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = /a.c/ nocase',
+    },
+    "re list": {
+        "sel": "(IMG = /a.c/ nocase OR IMG = /d.f/ nocase)",
+        "not sel": "IMG != /a.c/ nocase AND IMG != /d.f/ nocase",
+        "other and not sel": 'USER = "alice" nocase AND IMG != /a.c/ nocase AND IMG != /d.f/ nocase',
+        "other or not sel": 'USER = "alice" nocase OR (IMG != /a.c/ nocase AND IMG != /d.f/ nocase)',
+        "not (sel and other)": '(IMG != /a.c/ nocase AND IMG != /d.f/ nocase) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'IMG != /a.c/ nocase AND IMG != /d.f/ nocase AND USER != "alice" nocase',
+        "not 1 of sel*": 'IMG != /a.c/ nocase AND IMG != /d.f/ nocase AND USER != "bob" nocase',
+        "not all of sel*": '(IMG != /a.c/ nocase AND IMG != /d.f/ nocase) OR (USER != "bob" nocase)',
+        "not (not sel)": "(IMG = /a.c/ nocase OR IMG = /d.f/ nocase)",
+        "not (other and not sel)": '(USER != "alice" nocase) OR (IMG = /a.c/ nocase OR IMG = /d.f/ nocase)',
+        "other and not (not sel)": 'USER = "alice" nocase AND ((IMG = /a.c/ nocase OR IMG = /d.f/ nocase))',
+    },
+    "plain string": {
+        "sel": 'IMG = "a.exe" nocase',
+        "not sel": 'IMG != "a.exe" nocase',
+        "other and not sel": 'USER = "alice" nocase AND IMG != "a.exe" nocase',
+        "other or not sel": 'USER = "alice" nocase OR (IMG != "a.exe" nocase)',
+        "not (sel and other)": '(IMG != "a.exe" nocase) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'IMG != "a.exe" nocase AND USER != "alice" nocase',
+        "not 1 of sel*": 'IMG != "a.exe" nocase AND USER != "bob" nocase',
+        "not all of sel*": '(IMG != "a.exe" nocase) OR (USER != "bob" nocase)',
+        "not (not sel)": 'IMG = "a.exe" nocase',
+        "not (other and not sel)": '(USER != "alice" nocase) OR IMG = "a.exe" nocase',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = "a.exe" nocase',
+    },
+    "contains": {
+        "sel": "IMG = /abc/ nocase",
+        "not sel": "IMG != /abc/ nocase",
+        "other and not sel": 'USER = "alice" nocase AND IMG != /abc/ nocase',
+        "other or not sel": 'USER = "alice" nocase OR (IMG != /abc/ nocase)',
+        "not (sel and other)": '(IMG != /abc/ nocase) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'IMG != /abc/ nocase AND USER != "alice" nocase',
+        "not 1 of sel*": 'IMG != /abc/ nocase AND USER != "bob" nocase',
+        "not all of sel*": '(IMG != /abc/ nocase) OR (USER != "bob" nocase)',
+        "not (not sel)": "IMG = /abc/ nocase",
+        "not (other and not sel)": '(USER != "alice" nocase) OR IMG = /abc/ nocase',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = /abc/ nocase',
+    },
+    "cased contains": {
+        "sel": "IMG = /Abc/",
+        "not sel": "IMG != /Abc/",
+        "other and not sel": 'USER = "alice" nocase AND IMG != /Abc/',
+        "other or not sel": 'USER = "alice" nocase OR (IMG != /Abc/)',
+        "not (sel and other)": '(IMG != /Abc/) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'IMG != /Abc/ AND USER != "alice" nocase',
+        "not 1 of sel*": 'IMG != /Abc/ AND USER != "bob" nocase',
+        "not all of sel*": '(IMG != /Abc/) OR (USER != "bob" nocase)',
+        "not (not sel)": "IMG = /Abc/",
+        "not (other and not sel)": '(USER != "alice" nocase) OR IMG = /Abc/',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = /Abc/',
+    },
+    "cased startswith": {
+        "sel": "IMG = /^Abc/",
+        "not sel": "IMG != /^Abc/",
+        "other and not sel": 'USER = "alice" nocase AND IMG != /^Abc/',
+        "other or not sel": 'USER = "alice" nocase OR (IMG != /^Abc/)',
+        "not (sel and other)": '(IMG != /^Abc/) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'IMG != /^Abc/ AND USER != "alice" nocase',
+        "not 1 of sel*": 'IMG != /^Abc/ AND USER != "bob" nocase',
+        "not all of sel*": '(IMG != /^Abc/) OR (USER != "bob" nocase)',
+        "not (not sel)": "IMG = /^Abc/",
+        "not (other and not sel)": '(USER != "alice" nocase) OR IMG = /^Abc/',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = /^Abc/',
+    },
+    "cased endswith": {
+        "sel": "IMG = /Abc$/",
+        "not sel": "IMG != /Abc$/",
+        "other and not sel": 'USER = "alice" nocase AND IMG != /Abc$/',
+        "other or not sel": 'USER = "alice" nocase OR (IMG != /Abc$/)',
+        "not (sel and other)": '(IMG != /Abc$/) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'IMG != /Abc$/ AND USER != "alice" nocase',
+        "not 1 of sel*": 'IMG != /Abc$/ AND USER != "bob" nocase',
+        "not all of sel*": '(IMG != /Abc$/) OR (USER != "bob" nocase)',
+        "not (not sel)": "IMG = /Abc$/",
+        "not (other and not sel)": '(USER != "alice" nocase) OR IMG = /Abc$/',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = /Abc$/',
+    },
+    "contains all": {
+        "sel": "IMG = /abc/ nocase AND IMG = /def/ nocase",
+        "not sel": "(IMG != /abc/ nocase) OR (IMG != /def/ nocase)",
+        "other and not sel": 'USER = "alice" nocase AND ((IMG != /abc/ nocase) OR (IMG != /def/ nocase))',
+        "other or not sel": 'USER = "alice" nocase OR ((IMG != /abc/ nocase) OR (IMG != /def/ nocase))',
+        "not (sel and other)": '(IMG != /abc/ nocase) OR (IMG != /def/ nocase) OR (USER != "alice" nocase)',
+        "not (sel or other)": '((IMG != /abc/ nocase) OR (IMG != /def/ nocase)) AND USER != "alice" nocase',
+        "not 1 of sel*": '((IMG != /abc/ nocase) OR (IMG != /def/ nocase)) AND USER != "bob" nocase',
+        "not all of sel*": '(IMG != /abc/ nocase) OR (IMG != /def/ nocase) OR (USER != "bob" nocase)',
+        "not (not sel)": "IMG = /abc/ nocase AND IMG = /def/ nocase",
+        "not (other and not sel)": '(USER != "alice" nocase) OR (IMG = /abc/ nocase AND IMG = /def/ nocase)',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = /abc/ nocase AND IMG = /def/ nocase',
+    },
+    "two fields": {
+        "sel": 'IMG = "a.exe" nocase AND PORT = 80',
+        "not sel": '(IMG != "a.exe" nocase) OR (PORT != 80)',
+        "other and not sel": 'USER = "alice" nocase AND ((IMG != "a.exe" nocase) OR (PORT != 80))',
+        "other or not sel": 'USER = "alice" nocase OR ((IMG != "a.exe" nocase) OR (PORT != 80))',
+        "not (sel and other)": '(IMG != "a.exe" nocase) OR (PORT != 80) OR (USER != "alice" nocase)',
+        "not (sel or other)": '((IMG != "a.exe" nocase) OR (PORT != 80)) AND USER != "alice" nocase',
+        "not 1 of sel*": '((IMG != "a.exe" nocase) OR (PORT != 80)) AND USER != "bob" nocase',
+        "not all of sel*": '(IMG != "a.exe" nocase) OR (PORT != 80) OR (USER != "bob" nocase)',
+        "not (not sel)": 'IMG = "a.exe" nocase AND PORT = 80',
+        "not (other and not sel)": '(USER != "alice" nocase) OR (IMG = "a.exe" nocase AND PORT = 80)',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = "a.exe" nocase AND PORT = 80',
+    },
+    "two maps": {
+        "sel": '(IMG = "a.exe" nocase OR PORT = 80)',
+        "not sel": 'IMG != "a.exe" nocase AND PORT != 80',
+        "other and not sel": 'USER = "alice" nocase AND IMG != "a.exe" nocase AND PORT != 80',
+        "other or not sel": 'USER = "alice" nocase OR (IMG != "a.exe" nocase AND PORT != 80)',
+        "not (sel and other)": '(IMG != "a.exe" nocase AND PORT != 80) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'IMG != "a.exe" nocase AND PORT != 80 AND USER != "alice" nocase',
+        "not 1 of sel*": 'IMG != "a.exe" nocase AND PORT != 80 AND USER != "bob" nocase',
+        "not all of sel*": '(IMG != "a.exe" nocase AND PORT != 80) OR (USER != "bob" nocase)',
+        "not (not sel)": '(IMG = "a.exe" nocase OR PORT = 80)',
+        "not (other and not sel)": '(USER != "alice" nocase) OR (IMG = "a.exe" nocase OR PORT = 80)',
+        "other and not (not sel)": 'USER = "alice" nocase AND ((IMG = "a.exe" nocase OR PORT = 80))',
+    },
+    "windash": {
+        "sel": "IMG = / -c / nocase OR IMG = / \\/c / nocase OR IMG = / \u2013c / nocase OR IMG = / \u2014c / nocase OR IMG = / \u2015c / nocase",
+        "not sel": "IMG != / -c / nocase AND IMG != / \\/c / nocase AND IMG != / \u2013c / nocase AND IMG != / \u2014c / nocase AND IMG != / \u2015c / nocase",
+        "other and not sel": 'USER = "alice" nocase AND IMG != / -c / nocase AND IMG != / \\/c / nocase AND IMG != / \u2013c / nocase AND IMG != / \u2014c / nocase AND IMG != / \u2015c / nocase',
+        "other or not sel": 'USER = "alice" nocase OR (IMG != / -c / nocase AND IMG != / \\/c / nocase AND IMG != / \u2013c / nocase AND IMG != / \u2014c / nocase AND IMG != / \u2015c / nocase)',
+        "not (sel and other)": '(IMG != / -c / nocase AND IMG != / \\/c / nocase AND IMG != / \u2013c / nocase AND IMG != / \u2014c / nocase AND IMG != / \u2015c / nocase) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'IMG != / -c / nocase AND IMG != / \\/c / nocase AND IMG != / \u2013c / nocase AND IMG != / \u2014c / nocase AND IMG != / \u2015c / nocase AND USER != "alice" nocase',
+        "not 1 of sel*": 'IMG != / -c / nocase AND IMG != / \\/c / nocase AND IMG != / \u2013c / nocase AND IMG != / \u2014c / nocase AND IMG != / \u2015c / nocase AND USER != "bob" nocase',
+        "not all of sel*": '(IMG != / -c / nocase AND IMG != / \\/c / nocase AND IMG != / \u2013c / nocase AND IMG != / \u2014c / nocase AND IMG != / \u2015c / nocase) OR (USER != "bob" nocase)',
+        "not (not sel)": "IMG = / -c / nocase OR IMG = / \\/c / nocase OR IMG = / \u2013c / nocase OR IMG = / \u2014c / nocase OR IMG = / \u2015c / nocase",
+        "not (other and not sel)": '(USER != "alice" nocase) OR IMG = / -c / nocase OR IMG = / \\/c / nocase OR IMG = / \u2013c / nocase OR IMG = / \u2014c / nocase OR IMG = / \u2015c / nocase',
+        "other and not (not sel)": 'USER = "alice" nocase AND (IMG = / -c / nocase OR IMG = / \\/c / nocase OR IMG = / \u2013c / nocase OR IMG = / \u2014c / nocase OR IMG = / \u2015c / nocase)',
+    },
+    "number list": {
+        "sel": "PORT = /80|443/ nocase",
+        "not sel": "(PORT != /80/ nocase AND PORT != /443/ nocase)",
+        "other and not sel": 'USER = "alice" nocase AND (PORT != /80/ nocase AND PORT != /443/ nocase)',
+        "other or not sel": 'USER = "alice" nocase OR ((PORT != /80/ nocase AND PORT != /443/ nocase))',
+        "not (sel and other)": '((PORT != /80/ nocase AND PORT != /443/ nocase)) OR (USER != "alice" nocase)',
+        "not (sel or other)": '(PORT != /80/ nocase AND PORT != /443/ nocase) AND USER != "alice" nocase',
+        "not 1 of sel*": '(PORT != /80/ nocase AND PORT != /443/ nocase) AND USER != "bob" nocase',
+        "not all of sel*": '((PORT != /80/ nocase AND PORT != /443/ nocase)) OR (USER != "bob" nocase)',
+        "not (not sel)": "PORT = /80|443/ nocase",
+        "not (other and not sel)": '(USER != "alice" nocase) OR PORT = /80|443/ nocase',
+        "other and not (not sel)": 'USER = "alice" nocase AND PORT = /80|443/ nocase',
+    },
+    "string list": {
+        "sel": "IMG = /a.exe|b.exe/ nocase",
+        "not sel": "(IMG != /a.exe/ nocase AND IMG != /b.exe/ nocase)",
+        "other and not sel": 'USER = "alice" nocase AND (IMG != /a.exe/ nocase AND IMG != /b.exe/ nocase)',
+        "other or not sel": 'USER = "alice" nocase OR ((IMG != /a.exe/ nocase AND IMG != /b.exe/ nocase))',
+        "not (sel and other)": '((IMG != /a.exe/ nocase AND IMG != /b.exe/ nocase)) OR (USER != "alice" nocase)',
+        "not (sel or other)": '(IMG != /a.exe/ nocase AND IMG != /b.exe/ nocase) AND USER != "alice" nocase',
+        "not 1 of sel*": '(IMG != /a.exe/ nocase AND IMG != /b.exe/ nocase) AND USER != "bob" nocase',
+        "not all of sel*": '((IMG != /a.exe/ nocase AND IMG != /b.exe/ nocase)) OR (USER != "bob" nocase)',
+        "not (not sel)": "IMG = /a.exe|b.exe/ nocase",
+        "not (other and not sel)": '(USER != "alice" nocase) OR IMG = /a.exe|b.exe/ nocase',
+        "other and not (not sel)": 'USER = "alice" nocase AND IMG = /a.exe|b.exe/ nocase',
+    },
+}
+
+
+def _rule(sel: str, condition: str, sel3: str | None = None) -> str:
+    """A rule with the sections sel, sel2 and other, and sel3 only when it is given (so "1 of sel*" is unchanged)."""
+    extra = "" if sel3 is None else f"\n    sel3:\n        {sel3}"
+    return f"""
+title: t
+status: test
+logsource:
+    category: network_connection
+    product: windows
+detection:
+    sel:
+        {sel}
+    sel2:
+        User: bob
+    other:
+        User: alice{extra}
+    condition: {condition}
+"""
+
+
+def _convert(rule: str, output_format: str, pipeline: ProcessingPipeline | None = None) -> list[str]:
+    processing = secops_udm_pipeline() if pipeline is None else secops_udm_pipeline() + pipeline
+    return SecOpsBackend(processing).convert(SigmaCollection.from_yaml(rule), output_format)
+
+
+def _fields(query: str, prefix: str) -> str:
+    return re.sub(r"\b(IMG|USER|PORT|IP)\b", lambda match: prefix + FIELDS[match[1]], query)
+
+
+def _template(events: str) -> str:
+    return (
+        f'\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n\n  events:\n{events}\n\n  condition:\n    $event1\n}}\n    '
+    )
+
+
+def _expected(query: str, output_format: str) -> str:
+    """The whole output for a query written with the short field names of FIELDS."""
+    if output_format == "default":
+        return f'(metadata.event_type = "NETWORK_CONNECTION") AND ({_fields(query, "")})'
+    return _template(f'    ($event1.metadata.event_type = "NETWORK_CONNECTION")\n    ({_fields(query, "$event1.")})')
+
+
+FORMATS = pytest.mark.parametrize("output_format", ["default", "yara_l"])
+
+
+@FORMATS
+@pytest.mark.parametrize("condition", CONDITIONS)
+@pytest.mark.parametrize("shape", SHAPES)
+def test_negated_condition(shape: str, condition: str, output_format: str):
+    assert _convert(_rule(SHAPES[shape], condition), output_format) == [
+        _expected(EXPECTED[shape][condition], output_format)
+    ]
+
+
+@FORMATS
+@pytest.mark.parametrize("shape", SHAPES)
+def test_unnegated_output_is_unchanged(shape: str, output_format: str):
+    assert _convert(_rule(SHAPES[shape], "sel"), output_format) == [_expected(EXPECTED[shape]["sel"], output_format)]
+
+
+# A query expression is text a pipeline supplies for a placeholder (|expand). The backend can write it, but has no
+# way to write its opposite.
+FIELD_EXPRESSION = ProcessingPipeline(
+    [ProcessingItem(QueryExpressionPlaceholderTransformation(expression="{field} = %{id}"))]
+)
+KEYWORD_EXPRESSION = ProcessingPipeline([ProcessingItem(QueryExpressionPlaceholderTransformation(expression="%{id}"))])
+
+
+@FORMATS
+@pytest.mark.parametrize(
+    ("sel", "pipeline", "query", "message"),
+    [
+        pytest.param(
+            "Image|expand: '%admins%'",
+            FIELD_EXPRESSION,
+            "IMG = %admins",
+            "A negated SigmaQueryExpression condition isn't supported by the SecOps backend",
+            id="with-field",
+        ),
+        pytest.param(
+            "'|expand': '%admins%'",
+            KEYWORD_EXPRESSION,
+            "%admins",
+            "A negated SigmaQueryExpression value without a field isn't supported by the SecOps backend",
+            id="without-field",
+        ),
+    ],
+)
+def test_negated_plain_text_condition_is_rejected(sel, pipeline, query, message, output_format):
+    assert _convert(_rule(sel, "sel"), output_format, pipeline) == [_expected(query, output_format)]
+    with pytest.raises(NotImplementedError, match=re.escape(message)):
+        _convert(_rule(sel, "not sel"), output_format, pipeline)
+    with pytest.raises(NotImplementedError, match=re.escape(message)):
+        _convert(_rule(sel, "other and not sel"), output_format, pipeline)
+
+
+def _leaf_types(cond: object) -> Iterable[type]:
+    """The value types of every field condition in a parsed condition tree."""
+    if isinstance(cond, ConditionFieldEqualsValueExpression):
+        yield type(cond.value)
+        if isinstance(cond.value, SigmaExpansion):
+            yield from (type(value) for value in cond.value.values)
+    for arg in getattr(cond, "args", []):
+        yield from _leaf_types(arg)
+
+
+def _parsed_tree(collection: SigmaCollection) -> object:
+    """The condition tree of the collection's one rule."""
+    rule = collection.rules[0]
+    assert isinstance(rule, SigmaRule)
+    return rule.detection.parsed_condition[0].parsed
+
+
+def _tree(rule: str) -> object:
+    """The parsed condition of a rule, after the backend has converted it (and so mapped its field names)."""
+    collection = SigmaCollection.from_yaml(rule)
+    SecOpsBackend(secops_udm_pipeline()).convert(collection)
+    return _parsed_tree(collection)
+
+
+# Not checked against sample events: a negated endswith list (#18) and a negated cased list (#29), whose negated
+# text is wrong in ways those issues cover. Neither is in SHAPES, and neither is marked as an expected failure.
+EVENTS = sample_events()
+
+
+@pytest.mark.parametrize("condition", CONDITIONS)
+@pytest.mark.parametrize("shape", SHAPES)
+def test_query_matches_rule_on_sample_events(shape: str, condition: str):
+    rule = _rule(SHAPES[shape], condition)
+    collection = SigmaCollection.from_yaml(rule)
+    query = SecOpsBackend(secops_udm_pipeline()).convert(collection)[0]
+    # The conversion has mapped the field names, so the tree uses the same names as the query.
+    tree = _parsed_tree(collection)
+    assert list(disagreements(tree, query, EVENTS)) == []
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        'a.b = "x" XOR c.d = "y"',
+        'a.b = "x" AND',
+        '(a.b = "x"',
+        'a.b = "x") AND c.d = "y"',
+        "a.b = 5 nocase",
+        'a.b < "x"',
+        'a.b IN ("x")',
+        "NOT",
+    ],
+)
+def test_the_evaluator_rejects_query_syntax_it_doesnt_understand(query: str):
+    with pytest.raises(UnsupportedQuery):
+        compile_query(query)({"a.b": 5, "c.d": "y"})
+
+
+def _not_covered(types: Iterable[type], covered: Iterable[type]) -> list[type]:
+    """The types that are none of the covered types, sorted by name."""
+    covered_set = set(covered)
+    return sorted((t for t in types if t not in covered_set), key=lambda t: t.__name__)
+
+
+def _all_subclasses(root: type) -> list[type]:
+    """Every class derived from root, directly or not."""
+    found: list[type] = []
+    for sub in root.__subclasses__():
+        found.append(sub)
+        found.extend(_all_subclasses(sub))
+    return found
+
+
+# How each Sigma value type is handled when negated: a shape in SHAPES that is written with the opposite meaning,
+# or an expected error.
+NEGATED_BY_SHAPE: dict[type, str] = {
+    SigmaString: "plain string",
+    SigmaCasedString: "cased contains",
+    SigmaNumber: "number",
+    SigmaRegularExpression: "re",
+    SigmaCompareExpression: "lt",
+    SigmaNull: "null",
+    SigmaExists: "exists true",
+    SigmaCIDRExpression: "cidr",
+    SigmaExpansion: "windash",
+}
+# A timestamp part is a SigmaNumber, so it is written as a number (the known bug #64).
+TIMESTAMP_PART = SigmaTimestampPart
+# These two have no negated or positive form in the backend: both raise NotImplementedError from pySigma's own
+# writer. Each is the shape and the start of that writer's message. The whole message is pySigma's text (pySigma
+# 2.2.0: "Boolean value True not supported by the backend." and "Field reference expression is not supported by
+# backend."), which a later pySigma 2.x may reword, so only the words naming the value kind are matched. They show
+# that the error came from that value's writer; the NotImplementedError type is what sigma-cli needs to report it
+# cleanly.
+REJECTED: dict[type, tuple[str, str]] = {
+    SigmaBool: ("Initiated: true", "Boolean value"),
+    SigmaFieldReference: ("Image|fieldref: User", "Field reference"),
+}
+# A query expression is written positively and rejected when negated: test_negated_plain_text_condition_is_rejected.
+REJECTED_WHEN_NEGATED = SigmaQueryExpression
+
+
+def test_the_walker_reports_a_type_nobody_handles():
+    class Base: ...
+
+    class Handled(Base): ...
+
+    class Nested(Handled): ...
+
+    class New(Base): ...
+
+    assert _all_subclasses(Base) == [Handled, Nested, New]
+    assert _not_covered(_all_subclasses(Base), [Handled]) == [Nested, New]
+    assert _not_covered(_all_subclasses(Base), [Handled, Nested, New]) == []
+
+
+def test_every_value_type_is_negated_or_rejected():
+    handled = [*NEGATED_BY_SHAPE, TIMESTAMP_PART, *REJECTED, REJECTED_WHEN_NEGATED]
+    assert _not_covered(_all_subclasses(SigmaType), handled) == []
+
+
+@pytest.mark.parametrize("value_type", NEGATED_BY_SHAPE, ids=lambda t: t.__name__)
+def test_the_shape_for_a_value_type_uses_that_type(value_type: type):
+    shape = NEGATED_BY_SHAPE[value_type]
+    assert value_type in set(_leaf_types(_tree(_rule(SHAPES[shape], "not sel"))))
+
+
+def test_a_negated_timestamp_part_is_written_as_a_number():
+    rule = _rule("DestinationPort|hour: 3", "not sel")
+    assert TIMESTAMP_PART in set(_leaf_types(_tree(rule)))
+    assert _convert(rule, "default") == [_expected("PORT != 3", "default")]
+
+
+@FORMATS
+@pytest.mark.parametrize("value_type", REJECTED, ids=lambda t: t.__name__)
+def test_a_value_type_without_a_negated_form_is_rejected(value_type: type, output_format: str):
+    sel, message_start = REJECTED[value_type]
+    with pytest.raises(NotImplementedError, match="^" + re.escape(message_start)):
+        _convert(_rule(sel, "sel"), output_format)
+    with pytest.raises(NotImplementedError, match="^" + re.escape(message_start)):
+        _convert(_rule(sel, "not sel"), output_format)
+
+
+# A keyword (a value without a field) is rejected with the backend's own message, negated or not, for every value
+# type except a query expression, which test_negated_plain_text_condition_is_rejected covers. The backend checks for
+# the one type it writes rather than listing the types it rejects. The cases below are built for every subclass of
+# SigmaType the walker finds, so a type that a later pySigma adds fails test_every_value_type_has_a_keyword_case
+# until it is given one. pySigma 2.2.0's convert_condition_val has no case for an expansion (|windash), a
+# comparison, a field reference, exists or null and raises TypeError for them, which sigma-cli shows as a traceback.
+KEYWORD_ERROR = "Keyword searches (values without a field name) aren't supported by the SecOps backend"
+# The body of the "sel" section for a keyword of each type.
+KEYWORD_SELS: dict[type, str] = {
+    SigmaString: "- abc",
+    SigmaCasedString: "'|cased': Abc",
+    SigmaNumber: "- 5",
+    SigmaTimestampPart: "'|hour': 3",
+    SigmaBool: "- true",
+    SigmaRegularExpression: "'|re': a.c",
+    SigmaCIDRExpression: "'|cidr': 10.0.0.0/8",
+    SigmaCompareExpression: "'|lt': 5",
+    SigmaFieldReference: "'|fieldref': User",
+    SigmaNull: "- null",
+    SigmaExpansion: "'|windash': '-a'",
+}
+# pySigma refuses "|exists" without a field when it parses the rule (SigmaValueError), but a pipeline could still
+# leave an exists value without a field, so this one is put in place of the keyword after parsing.
+KEYWORD_VALUES: dict[type, SigmaType] = {SigmaExists: SigmaExists(True)}
+KEYWORD_TYPES = _not_covered(_all_subclasses(SigmaType), [REJECTED_WHEN_NEGATED])
+
+
+def _keyword_rule(value_type: type, condition: str) -> SigmaCollection:
+    """A rule whose "sel" section is one keyword of value_type."""
+    if value_type in KEYWORD_SELS:
+        return SigmaCollection.from_yaml(_rule(KEYWORD_SELS[value_type], condition))
+    collection = SigmaCollection.from_yaml(_rule("- placeholder", condition))
+    rule = collection.rules[0]
+    assert isinstance(rule, SigmaRule)
+    item = rule.detection.detections["sel"].detection_items[0]
+    assert isinstance(item, SigmaDetectionItem)
+    item.value = [KEYWORD_VALUES[value_type]]
+    return collection
+
+
+def _keyword_types(cond: object) -> Iterable[type]:
+    """The value types of every keyword in a parsed condition tree."""
+    if isinstance(cond, ConditionValueExpression):
+        yield type(cond.value)
+    for arg in getattr(cond, "args", []):
+        yield from _keyword_types(arg)
+
+
+def test_every_value_type_has_a_keyword_case():
+    assert _not_covered(KEYWORD_TYPES, [*KEYWORD_SELS, *KEYWORD_VALUES]) == []
+
+
+@pytest.mark.parametrize("value_type", KEYWORD_TYPES, ids=lambda t: t.__name__)
+def test_the_keyword_case_for_a_value_type_uses_that_type(value_type: type):
+    collection = _keyword_rule(value_type, "sel")
+    # Read the tree without converting, which would raise.
+    assert set(_keyword_types(_parsed_tree(collection))) == {value_type}
+
+
+@FORMATS
+@pytest.mark.parametrize("condition", ["sel", "not sel", "other and sel", "other and not sel"])
+@pytest.mark.parametrize("value_type", KEYWORD_TYPES, ids=lambda t: t.__name__)
+def test_a_keyword_is_rejected_as_a_keyword(value_type: type, condition: str, output_format: str):
+    with pytest.raises(NotImplementedError, match="^" + re.escape(KEYWORD_ERROR)):
+        SecOpsBackend(secops_udm_pipeline()).convert(_keyword_rule(value_type, condition), output_format)
+
+
+@FORMATS
+@pytest.mark.parametrize("condition", ["not (sel or other)", "other or not sel"])
+def test_a_keyword_with_windash_is_rejected_as_a_keyword(condition: str, output_format: str):
+    with pytest.raises(NotImplementedError, match="^" + re.escape(KEYWORD_ERROR)):
+        _convert(_rule("'|windash': '-a'", condition), output_format)
+
+
+# A pipeline can remove a detection item with DropDetectionItemTransformation. pySigma 2.2.0 leaves a removed item
+# out of the query whether or not it is negated (its convert_condition_not returns None for it), and the backend
+# does the same, so removing "sel" from "other and not sel" leaves "other", as removing it from "other and sel"
+# does. Here the target.port conditions are removed.
+DROP_PORT = ProcessingPipeline(
+    [ProcessingItem(DropDetectionItemTransformation(), field_name_conditions=[IncludeFieldCondition(["target.port"])])]
+)
+# Two port conditions, joined by AND and by OR.
+BOTH_PORTS_AND = "DestinationPort|gt: 1\n        DestinationPort|lt: 9"
+BOTH_PORTS_OR = "- DestinationPort|gt: 1\n        - DestinationPort|lt: 9"
+
+
+@FORMATS
+@pytest.mark.parametrize(
+    ("sel", "condition", "query"),
+    [
+        pytest.param("DestinationPort: 80", "sel", None, id="sel"),
+        pytest.param("DestinationPort: 80", "not sel", None, id="not sel"),
+        pytest.param("DestinationPort: 80", "not (not sel)", None, id="not (not sel)"),
+        pytest.param("DestinationPort: 80", "other and sel", 'USER = "alice" nocase', id="other and sel"),
+        pytest.param("DestinationPort: 80", "other and not sel", 'USER = "alice" nocase', id="other and not sel"),
+        pytest.param("DestinationPort: 80", "other or not sel", 'USER = "alice" nocase', id="other or not sel"),
+        pytest.param("DestinationPort: 80", "not (sel or other)", 'USER != "alice" nocase', id="not (sel or other)"),
+        # The OR that De Morgan's laws give keeps one part, which is put in parentheses as any part of an OR is.
+        pytest.param(
+            "DestinationPort: 80", "not (other and not sel)", '(USER != "alice" nocase)', id="not (other and not sel)"
+        ),
+        # Only the port half of the section is removed.
+        pytest.param(SHAPES["two fields"], "not sel", 'IMG != "a.exe" nocase', id="half of not sel"),
+        pytest.param(
+            SHAPES["two fields"],
+            "other and not sel",
+            'USER = "alice" nocase AND IMG != "a.exe" nocase',
+            id="half of other and not sel",
+        ),
+        # Every item of the section is removed, so the AND or OR it stands for is removed too. A map whose items
+        # are all removed is left out of the tree by pySigma (None), so the backend never sees an AND for it; a
+        # list of two maps is an OR whose two parts are both None. test_a_removed_item_empties_a_condition_and_or
+        # has an AND whose parts are all None.
+        pytest.param(BOTH_PORTS_AND, "other and sel", 'USER = "alice" nocase', id="every item of an AND section"),
+        pytest.param(BOTH_PORTS_AND, "other and not sel", 'USER = "alice" nocase', id="all of a negated AND"),
+        pytest.param(BOTH_PORTS_AND, "other and not (not sel)", 'USER = "alice" nocase', id="all of a double negation"),
+        pytest.param(BOTH_PORTS_OR, "other and sel", 'USER = "alice" nocase', id="all of an OR"),
+        pytest.param(BOTH_PORTS_OR, "other and not sel", 'USER = "alice" nocase', id="all of a negated OR"),
+    ],
+)
+def test_a_removed_item_is_left_out_negated_or_not(sel: str, condition: str, query: str | None, output_format: str):
+    expected = [] if query is None else [_expected(query, output_format)]
+    assert _convert(_rule(sel, condition), output_format, DROP_PORT) == expected
+
+
+# An AND or OR written in the condition whose sections were both removed. Here the backend's convert_condition_and
+# (or convert_condition_or) gets every part as None, and must return None, not an empty string: an empty string
+# would be written as "()" or as a dangling "AND".
+@FORMATS
+@pytest.mark.parametrize(
+    ("condition", "query"),
+    [
+        pytest.param("sel and sel3", None, id="sel and sel3"),
+        pytest.param("other and (sel and sel3)", 'USER = "alice" nocase', id="other and (sel and sel3)"),
+        pytest.param("other or (sel and sel3)", 'USER = "alice" nocase', id="other or (sel and sel3)"),
+        pytest.param("sel or sel3", None, id="sel or sel3"),
+        pytest.param("other and (sel or sel3)", 'USER = "alice" nocase', id="other and (sel or sel3)"),
+    ],
+)
+def test_a_removed_item_empties_a_condition_and_or(condition: str, query: str | None, output_format: str):
+    expected = [] if query is None else [_expected(query, output_format)]
+    assert _convert(_rule(BOTH_PORTS_AND, condition, sel3="DestinationPort: 5"), output_format, DROP_PORT) == expected

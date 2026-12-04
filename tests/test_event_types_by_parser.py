@@ -214,11 +214,10 @@ CASES = {
             f"    selection:\n{HOST}\n    selfilter:\n        EventID: 4624",
             "selection and not selfilter",
         ),
-        # The missing != is a separate, known bug (#30).
         _expected(
             [],
-            'principal.hostname = "h" nocase AND metadata.product_event_type = 4624',
-            '$event1.principal.hostname = "h" nocase AND $event1.metadata.product_event_type = 4624',
+            'principal.hostname = "h" nocase AND metadata.product_event_type != 4624',
+            '$event1.principal.hostname = "h" nocase AND $event1.metadata.product_event_type != 4624',
         ),
     ),
     # The type of an event ID the condition requires is used whatever the section is called.

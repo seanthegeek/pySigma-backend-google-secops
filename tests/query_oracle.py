@@ -1,0 +1,244 @@
+"""Evaluate a Sigma condition and the query the backend wrote for it on the same sample events.
+
+The Sigma side follows the Sigma specification's meaning of each value type, working on the parsed condition tree.
+The query side reads the text of a default-format query: field comparisons (`=`, `!=`, `<`, `<=`, `>`, `>=`) with a
+quoted string, a /regular expression/ or a whole number, an optional `nocase`, `net.ip_in_range_cidr(field, "net")`,
+`AND`, `OR`, `NOT` and parentheses, where NOT binds tighter than AND and AND tighter than OR (the order Google's
+YARA-L expressions page gives). Anything else in the query raises UnsupportedQuery, so a change to the backend's
+output syntax fails the tests instead of passing unchecked.
+"""
+
+import ipaddress
+import itertools
+import re
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+
+from sigma.conditions import (
+    ConditionAND,
+    ConditionFieldEqualsValueExpression,
+    ConditionNOT,
+    ConditionOR,
+)
+from sigma.types import (
+    SigmaCasedString,
+    SigmaCIDRExpression,
+    SigmaCompareExpression,
+    SigmaExists,
+    SigmaExpansion,
+    SigmaNull,
+    SigmaNumber,
+    SigmaRegularExpression,
+    SigmaString,
+    SpecialChars,
+)
+
+Event = dict[str, str | int]
+
+
+class UnsupportedQuery(ValueError):
+    """The query uses syntax this evaluator doesn't understand."""
+
+
+# Sample values for every field the shapes in test_negation.py use. They include the values and near misses
+# (different case, the value inside a longer one, an empty value) that tell a wrong query from a right one.
+SAMPLES: dict[str, list[str | int]] = {
+    "metadata.event_type": ["NETWORK_CONNECTION"],
+    "principal.process.file.full_path": [
+        "a.exe",
+        "b.exe",
+        "abc",
+        "xabcx",
+        "Abc",
+        "abcdef",
+        "def",
+        "",
+        "axxb",
+        "x -c y",
+        "x /c y",
+        "adc",
+        "YWJj",
+    ],
+    # 1024 is the number in the |lt, |lte, |gt and |gte shapes, and 1023 and 1025 are next to it, so a query that
+    # gets the boundary wrong (< for <=, or > for >=) disagrees with the rule on at least one event.
+    "target.port": [80, 443, 1000, 1023, 1024, 1025, 2000],
+    "target.ip": ["10.1.1.1", "192.168.1.1", "8.8.8.8"],
+    "principal.user.userid": ["alice", "bob", "carol"],
+}
+
+
+def sample_events() -> list[Event]:
+    """Every combination of the sample values."""
+    return [dict(zip(SAMPLES, combo, strict=True)) for combo in itertools.product(*SAMPLES.values())]
+
+
+def _sigma_string_matches(value: SigmaString, text: str, cased: bool) -> bool:
+    """Sigma string matching: the whole text must match, with * for any run and ? for any one character."""
+    pattern = "".join(
+        re.escape(part) if isinstance(part, str) else ".*" if part == SpecialChars.WILDCARD_MULTI else "."
+        for part in value.s
+    )
+    return re.fullmatch(pattern, text, re.S | (0 if cased else re.I)) is not None
+
+
+def _leaf_matches(cond: ConditionFieldEqualsValueExpression, event: Event) -> bool:
+    value, actual = cond.value, event[cond.field]
+    if isinstance(value, SigmaExpansion):
+        return any(_leaf_matches(ConditionFieldEqualsValueExpression(cond.field, v), event) for v in value.values)
+    if isinstance(value, SigmaCasedString):
+        return _sigma_string_matches(value, str(actual), cased=True)
+    if isinstance(value, SigmaString):
+        return _sigma_string_matches(value, str(actual), cased=False)
+    if isinstance(value, SigmaCompareExpression):
+        assert isinstance(actual, int)
+        number = value.number.number
+        return {"LT": actual < number, "LTE": actual <= number, "GT": actual > number, "GTE": actual >= number}[
+            value.op.name
+        ]
+    if isinstance(value, SigmaNumber):
+        return actual == value.number
+    if isinstance(value, SigmaRegularExpression):
+        # The backend writes every regular expression with nocase (#76), so this side does too.
+        return re.search(str(value.regexp), str(actual), re.I) is not None
+    if isinstance(value, SigmaCIDRExpression):
+        return ipaddress.ip_address(str(actual)) in value.network
+    # Null and exists both mean a comparison with the empty string, on both sides: here null and exists: false are
+    # == "" and exists: true is != "", and the query side reads the backend's = "" and != "" as the same tests
+    # (_compare). The sample events have no missing fields, so neither side tells a missing field from an empty one.
+    if isinstance(value, SigmaNull):
+        return actual == ""
+    if isinstance(value, SigmaExists):
+        return (actual != "") == bool(value)
+    raise TypeError(f"The evaluator has no meaning for {type(value).__name__}")
+
+
+def sigma_matches(cond: object, event: Event) -> bool:
+    """Whether the parsed Sigma condition is true for the event."""
+    if isinstance(cond, ConditionAND):
+        return all(sigma_matches(arg, event) for arg in cond.args)
+    if isinstance(cond, ConditionOR):
+        return any(sigma_matches(arg, event) for arg in cond.args)
+    if isinstance(cond, ConditionNOT):
+        return not sigma_matches(cond.args[0], event)
+    if isinstance(cond, ConditionFieldEqualsValueExpression):
+        return _leaf_matches(cond, event)
+    raise TypeError(f"The evaluator has no meaning for {type(cond).__name__}")
+
+
+_TOKEN = re.compile(
+    r"""\s*(?:
+    (?P<lp>\()
+    |(?P<rp>\))
+    |(?P<kw>AND|OR|NOT)\b
+    |net\.ip_in_range_cidr\((?P<cf>[A-Za-z_][\w.]*),\ "(?P<cv>[^"]*)"\)
+    |(?P<f>[A-Za-z_][\w.]*)\ (?P<op>!=|<=|>=|=|<|>)\ (?P<v>"(?:[^"\\]|\\.)*"|/(?:[^/\\]|\\.)*/|-?\d+)(?P<nc>\ nocase)?
+    )""",
+    re.X,
+)
+
+_Node = Callable[[Event], bool]
+
+
+def _tokens(query: str) -> list[re.Match[str]]:
+    position, tokens = 0, []
+    while query[position:].strip():
+        match = _TOKEN.match(query, position)
+        if match is None:
+            raise UnsupportedQuery(f"Can't read the query at {query[position : position + 60]!r}")
+        tokens.append(match)
+        position = match.end()
+    return tokens
+
+
+def _compare(match: re.Match[str], event: Event) -> bool:
+    if match["cf"]:
+        return ipaddress.ip_address(str(event[match["cf"]])) in ipaddress.ip_network(match["cv"])
+    actual, operator, literal, nocase = event[match["f"]], match["op"], match["v"], bool(match["nc"])
+    if literal.startswith('"'):
+        text = re.sub(r"\\(.)", r"\1", literal[1:-1])
+        left, right = (str(actual).casefold(), text.casefold()) if nocase else (str(actual), text)
+        equal = left == right
+    elif literal.startswith("/"):
+        equal = re.search(literal[1:-1], str(actual), re.I if nocase else 0) is not None
+    else:
+        if nocase:
+            raise UnsupportedQuery(f"nocase after a number in {match[0]!r}")
+        assert isinstance(actual, int)
+        number = int(literal)
+        return {"=": actual == number, "!=": actual != number, "<": actual < number, "<=": actual <= number,
+                ">": actual > number, ">=": actual >= number}[operator]  # fmt: skip
+    if operator == "=":
+        return equal
+    if operator == "!=":
+        return not equal
+    raise UnsupportedQuery(f"Operator {operator} on a string or regular expression in {match[0]!r}")
+
+
+def compile_query(query: str) -> _Node:
+    """Read the query text once and return a function that evaluates it on an event."""
+    tokens = _tokens(query)
+    position = 0
+
+    def peek() -> re.Match[str] | None:
+        return tokens[position] if position < len(tokens) else None
+
+    def take() -> re.Match[str]:
+        nonlocal position
+        token = peek()
+        if token is None:
+            raise UnsupportedQuery(f"The query ends too early: {query!r}")
+        position += 1
+        return token
+
+    def parse_or() -> _Node:
+        parts = [parse_and()]
+        while (token := peek()) is not None and token["kw"] == "OR":
+            take()
+            parts.append(parse_and())
+        return lambda event: any(part(event) for part in parts)
+
+    def parse_and() -> _Node:
+        parts = [parse_not()]
+        while (token := peek()) is not None and token["kw"] == "AND":
+            take()
+            parts.append(parse_not())
+        return lambda event: all(part(event) for part in parts)
+
+    def parse_not() -> _Node:
+        token = peek()
+        if token is not None and token["kw"] == "NOT":
+            take()
+            inner = parse_not()
+            return lambda event: not inner(event)
+        if token is not None and token["lp"]:
+            take()
+            inner = parse_or()
+            if (closing := take())["rp"] is None:
+                raise UnsupportedQuery(f"Expected ')' but found {closing[0]!r} in {query!r}")
+            return inner
+        atom = take()
+        if atom["kw"] or atom["rp"]:
+            raise UnsupportedQuery(f"Unexpected {atom[0]!r} in {query!r}")
+        return lambda event: _compare(atom, event)
+
+    node = parse_or()
+    if position != len(tokens):
+        raise UnsupportedQuery(f"Unexpected {tokens[position][0]!r} in {query!r}")
+    return node
+
+
+@dataclass(frozen=True)
+class Disagreement:
+    """An event where the query and the rule give different answers."""
+
+    event: Event
+    rule_matches: bool
+
+
+def disagreements(tree: object, query: str, events: list[Event]) -> Iterator[Disagreement]:
+    """The events where the query and the Sigma condition tree (tree) differ."""
+    evaluate = compile_query(query)
+    for event in events:
+        expected = sigma_matches(tree, event)
+        if evaluate(event) != expected:
+            yield Disagreement(event, expected)

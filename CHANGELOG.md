@@ -73,6 +73,36 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Fixed
 
+- `not` was dropped, or applied to the wrong part of a condition, in many rule shapes, so the query matched events
+  the rule excludes. 1.0.0 did the same
+  ([#30](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/30),
+  [AttackIQ#7](https://github.com/AttackIQ/pySigma-backend-secops/issues/7)). For example:
+  - `not filter`, where `filter` tests two fields, was written without any negation:
+    `principal.process.file.full_path = "a.exe" nocase AND target.port = 80`;
+  - `not (a and b)` was written as `a != ... AND b != ...`, and `not (a or b)` as `a != ... OR b != ...`, without
+    swapping AND and OR, so `not 1 of filter_*` excluded only events that every filter matched;
+  - `not (not a)` was written as `not a`;
+  - the negation was lost on numbers, `|cidr`, `|exists`, `null`, `|lt`, `|lte`, `|gt` and `|gte` values, lists of
+    `|re` or `|cidr` values, and `|contains|all`, so `not sel` with `DestinationPort: 80` gave `target.port = 80`;
+  - a negated `|windash` or `|base64offset` value was written as one `!=` per variant joined with OR, which matches
+    any event that lacks at least one of the variants.
+
+  The backend now negates by the structure of the condition. `not (a and b)` is written as `(not a) or (not b)` and
+  `not (a or b)` as `(not a) and (not b)` (De Morgan's laws), a double negation cancels, and a negated `|windash` or
+  `|base64offset` value becomes an AND of its negated values. Each negated condition is then written with the
+  opposite operator (`=` and `!=`, `<` and `>=`, `>` and `<=`; for `|exists` and `null`, `= ""` and `!= ""`), and a
+  negated `|cidr` value as `(NOT net.ip_in_range_cidr(field, "..."))`. A negated query expression (the text a
+  placeholder pipeline puts in for `|expand`) raises `NotImplementedError`, because the backend has no way to write
+  its opposite. A keyword (a value without a field name) of any value type other than a query expression, including
+  one with `|windash`, `|lt`, `|fieldref` or `null`, raises `NotImplementedError` with one message, negated or
+  not.
+  A condition that a pipeline removes (for example with pySigma's `DropDetectionItemTransformation`) is left out of
+  the query whether or not it is negated, as pySigma's base backend does, and so is an `and` or `or` whose
+  conditions were all removed. Negated value lists keep the text they had (one `!=` regular expression per value,
+  joined with AND). A SecOps tenant accepts `NOT` in front of `net.ip_in_range_cidr(...)` in UDM search and
+  YARA-L ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). On a field that holds
+  several values, UDM search reads `!=` as "no element matches", as Sigma does; whether a YARA-L rule does is
+  unchecked ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)).
 - `|re` values no longer have every backslash doubled, so `\d+` is written as `/\d+/` instead of `/\\d+/`
   ([#27](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/27)). Each backslash pair is kept as
   written, and a backslash is added only before a `/` or `"` that isn't already escaped. A pattern with `\Q...\E`
@@ -184,7 +214,8 @@ by AttackIQ as `pysigma-backend-secops`.
   break started a new line of the rule) or from a field set on a rule object after parsing.
   The `meta:` block of 594 of the 1,889 YARA-L rules converted from SigmaHQ's rules changes, mostly in
   `description`. Google documents these escapes for quoted strings in searches and YARA-L expressions, but not for
-  the `meta:` section, so they haven't been confirmed there on a SecOps tenant
+  the `meta:` section, but a SecOps tenant accepts `\"` and `\\` in `meta:` strings, reading them back as `"` and
+  `\`, and also accepts raw tab, NUL and ESC characters
   ([#44](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/44)).
 - YARA-L rule names were the title lower-cased with spaces replaced by `_`, so they kept the title's other
   punctuation, such as `(`, `/`, `-`, `"` and `{`: `Rename (svchost) via cmd/powershell - test` gave
@@ -195,8 +226,10 @@ by AttackIQ as `pysigma-backend-secops`.
   single word, which could be a YARA-L keyword: the title `Test` now gives `sigma_test`, not `test`. 821 of the
   1,889 YARA-L rules converted from SigmaHQ's rules get a different name. More titles now give the same
   name: `a/b`, `a b` and `A-B` all give `a_b`. No two SigmaHQ rules share a name. Google doesn't document which
-  characters a rule name may contain or how long it may be, or what happens to rules with the same name, so this
-  hasn't been confirmed on a SecOps tenant
+  characters a rule name may contain or how long it may be, or what happens to rules with the same name. A test on
+  a SecOps tenant accepted names made of `a-z`, `0-9` and `_`, up to 100 characters (SigmaHQ's longest is 97) and
+  also names that match function names such as `array_distinct`. A second rule with the same name fails to save, and
+  the backend doesn't make names unique
   ([#43](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/43)).
 - In YARA-L output, a number in a rule's `references` or `falsepositives` list raised `TypeError`; it is now written
   as text. When one of these fields isn't a list at all (pySigma keeps such a value when a rule is parsed with
