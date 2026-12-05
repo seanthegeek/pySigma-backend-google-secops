@@ -170,8 +170,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
 
 ## Behaviour worth knowing before changing anything
 
-- **Write `nocase` wherever Sigma's meaning is case-insensitive and SecOps allows it,** so a query doesn't depend on
-  UDM search's case-sensitivity toggle. Google's
+- **Write `nocase` wherever Sigma's meaning is case-insensitive and SecOps allows it,** so a case-insensitive
+  comparison doesn't depend on UDM search's case-sensitivity toggle. Google's
   [UDM search page](https://docs.cloud.google.com/chronicle/docs/investigation/udm-search) says a case-insensitive
   search is the default; the toggle itself was confirmed on a tenant
   ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). SecOps rejects `nocase` on enum
@@ -363,7 +363,7 @@ These apply to all Python code in the repository, including tests and `utils/`.
   the repository root, `ruff check .` and `ruff format --check .`: ruff also formats Python code blocks in Markdown
   files, so checking only `sigma/` misses them.
 - **Pyright** for type checking, at the latest version (pinned in the dev dependencies and updated with each new
-  release), over the package, the tests and `utils/` alike. The code has about 51 known errors, which a planned
+  release), over the package, the tests and `utils/` alike. The code has 51 known errors, which a planned
   typing change will fix before CI enforces pyright. New code adds no new errors. A targeted
   `# pyright: ignore[<rule>]` is acceptable only for a mistake in a third-party annotation, with the reason on the
   same line.
