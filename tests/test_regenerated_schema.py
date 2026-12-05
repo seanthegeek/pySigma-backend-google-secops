@@ -9,7 +9,6 @@ import pathlib
 import pytest
 
 from sigma.backends.secops import SecOpsBackend
-from sigma.backends.secops.secops import NOCASE_EXEMPT_FIELDS
 from sigma.collection import SigmaCollection
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.pipelines.secops.validators import is_valid_udm_field, is_valid_udm_field_value
@@ -110,14 +109,18 @@ def test_renamed_enum_values_are_accepted_in_both_spellings(field: str, value: s
     assert is_valid_udm_field_value(field, value, SCHEMA)
 
 
-# nocase: the regenerated schema has enumerated types named like these fields, which the
-# backend used to read as "this is an enum field". Their output must stay as before (#33).
-@pytest.mark.parametrize("field", ["network.connection_state", "metadata.product_log_level"])
-def test_fields_named_like_new_enum_types_keep_nocase(field: str) -> None:
+# The regenerated schema has enumerated types named like these fields, and the fields are typed
+# with them. The backend decides from a field's type, not its name, so they are enum fields: a value
+# is written as the enum's name, without nocase, which SecOps rejects on an enum field (#33).
+@pytest.mark.parametrize(
+    ("field", "value", "name"),
+    [("network.connection_state", "established", "ESTABLISHED"), ("metadata.product_log_level", "info", "INFO")],
+)
+def test_fields_named_like_new_enum_types_are_enum_fields(field: str, value: str, name: str) -> None:
     assert field in SCHEMA["Enums"]
 
-    assert convert(field, "x", "default") == f'{field} = "x" nocase'
-    assert convert(field, "x", "yara_l") == YARA_L.format(condition=f'$event1.{field} = "x" nocase')
+    assert convert(field, value, "default") == f'{field} = "{name}"'
+    assert convert(field, value, "yara_l") == YARA_L.format(condition=f'$event1.{field} = "{name}"')
 
 
 @pytest.mark.parametrize(
@@ -129,52 +132,6 @@ def test_fields_named_like_new_enum_types_keep_nocase(field: str) -> None:
 )
 def test_fields_named_like_old_enum_types_still_leave_out_nocase(output_format: str, expected: str) -> None:
     assert convert("network.ip_protocol", "TCP", output_format) == expected
-
-
-def test_nocase_exempt_fields_are_the_enum_names_before_regeneration() -> None:
-    # The 39 enumerated type names of udm_field_schema.json as shipped in 1.0.0 and up to PR #67.
-    assert sorted(NOCASE_EXEMPT_FIELDS) == [
-        "asset.asset_type",
-        "asset.deployment_status",
-        "authentication.auth_type",
-        "authentication.authentication_status",
-        "authentication.mechanism",
-        "cloud.cloud_environment",
-        "dhcp.message_type",
-        "dhcp.op_code",
-        "file.file_type",
-        "metadata.enrichment_state",
-        "metadata.event_type",
-        "network.application_protocol",
-        "network.direction",
-        "network.ip_protocol",
-        "noun.platform",
-        "permission.permission_type",
-        "priority",
-        "process.token_elevation_type",
-        "reason",
-        "reputation",
-        "resource.resource_type",
-        "role.type",
-        "security_result.action",
-        "security_result.alert_state",
-        "security_result.association.association_type",
-        "security_result.io_c_stats_type",
-        "security_result.product_confidence",
-        "security_result.product_priority",
-        "security_result.product_severity",
-        "security_result.security_category",
-        "security_result.threat_status",
-        "security_result.verdict_response",
-        "security_result.verdict_type",
-        "status",
-        "threat_verdict",
-        "user.account_type",
-        "user.role",
-        "verdict",
-        "vulnerability.severity",
-    ]
-    assert set(SCHEMA["Enums"]) >= NOCASE_EXEMPT_FIELDS
 
 
 # The "Types of grouped UDM fields" table in Google's search syntax reference

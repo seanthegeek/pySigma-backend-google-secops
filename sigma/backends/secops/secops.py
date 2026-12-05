@@ -17,8 +17,10 @@ from sigma.conversion.base import TextQueryBackend
 from sigma.conversion.deferred import DeferredQueryExpression
 from sigma.conversion.state import ConversionState
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaPlaceholderError, SigmaRuleLocation
+from sigma.pipelines.secops.field_types import UDMFieldType, strip_event_variable, udm_field_type
 from sigma.pipelines.secops.quoting import _check_no_line_break, quoted_string
 from sigma.pipelines.secops.yara_l import yara_l_pipeline
+from sigma.policy.regex_engine import RE2RegexEngine
 from sigma.processing.pipeline import ProcessingPipeline
 from sigma.rule import SigmaRule
 from sigma.types import (
@@ -45,59 +47,11 @@ from sigma.types import (
 # or escape a field name, so the backend rejects any other name instead of quoting it.
 FIELD_NAME_PATTERN = re.compile(r"(?:\$[A-Za-z_][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 
-# Fields whose quoted string values are written without "nocase". This is the list of enumerated
-# type names in udm_field_schema.json before it was regenerated in PR #67, and the backend
-# compares a field's name with it. That comparison is a known bug: it misses an enum field
-# whose name differs from its type's name, such as security_result.severity (type
-# security_result.product_severity). The fix, deciding from the field's type, is tracked in
-# issue #33. Until then this fixed list keeps every query the same as before the schema was
-# regenerated, which added type names such as network.connection_state that are also field names.
-NOCASE_EXEMPT_FIELDS = frozenset(
-    {
-        "asset.asset_type",
-        "asset.deployment_status",
-        "authentication.auth_type",
-        "authentication.authentication_status",
-        "authentication.mechanism",
-        "cloud.cloud_environment",
-        "dhcp.message_type",
-        "dhcp.op_code",
-        "file.file_type",
-        "metadata.enrichment_state",
-        "metadata.event_type",
-        "network.application_protocol",
-        "network.direction",
-        "network.ip_protocol",
-        "noun.platform",
-        "permission.permission_type",
-        "priority",
-        "process.token_elevation_type",
-        "reason",
-        "reputation",
-        "resource.resource_type",
-        "role.type",
-        "security_result.action",
-        "security_result.alert_state",
-        "security_result.association.association_type",
-        "security_result.io_c_stats_type",
-        "security_result.product_confidence",
-        "security_result.product_priority",
-        "security_result.product_severity",
-        "security_result.security_category",
-        "security_result.threat_status",
-        "security_result.verdict_response",
-        "security_result.verdict_type",
-        "status",
-        "threat_verdict",
-        "user.account_type",
-        "user.role",
-        "verdict",
-        "vulnerability.severity",
-    }
-)
-
 # Where text from a rule's values is written into the query, so that a value can't close its
-# quotes or its /.../ delimiters and add query syntax of its own:
+# quotes or its /.../ delimiters and add query syntax of its own. On a field whose type in the UDM
+# schema is an enum, none of the writers below is used: SecOpsBackend._enum_condition matches the
+# value against the field's names from udm_field_schema.json and writes only those names, through
+# quoted_string, or "" for null, an empty string and exists. Everywhere else:
 # - a string value without wildcards: _string_literal, which writes it through quoted_string
 #   (sigma/pipelines/secops/quoting.py);
 # - a string value with wildcards: _regex_body and _anchored;
@@ -111,8 +65,8 @@ NOCASE_EXEMPT_FIELDS = frozenset(
 # - a |cidr value: SecOpsBackend.convert_condition_field_eq_val_cidr, which writes the network
 #   in Python's notation and rejects an IPv6 scope ID.
 # For a single field condition (not a value list), _field_condition puts the written value into a
-# _Comparison or _FunctionCall, whose text() adds only the checked field name, a fixed operator,
-# "nocase" and, for a negated function call, "(NOT ...)".
+# _Comparison, _AnyOf or _FunctionCall, whose text() adds only the checked field name, fixed
+# operators, "nocase", and parentheses: around an _AnyOf, and "(NOT ...)" for a negated function call.
 # Every pattern reaches the query through _regex_literal, the only code that adds the /
 # delimiters, and quoted strings and patterns are checked for line breaks (LINE_BREAK_CHARS in
 # quoting.py).
@@ -138,6 +92,12 @@ NOCASE_EXEMPT_FIELDS = frozenset(
 # This is the set pySigma's SigmaString.to_regex() escapes (pySigma 2.2.0, sigma/types.py),
 # with "/" added.
 _REGEX_SPECIAL_CHARS = frozenset(".*+?^$[](){}\\|/")
+
+# The engine that matches a pattern from a rule against an enum field's names (see
+# SecOpsBackend._enum_condition). RE2 never backtracks, so no pattern can make the conversion hang;
+# Python's re can. This is pySigma's own RE2 wrapper (sigma/policy/regex_engine.py in pySigma 2.2.0),
+# which needs the google-re2 package that pySigma 2.2.0 depends on.
+_ENUM_PATTERN_ENGINE = RE2RegexEngine()
 
 
 def _string_literal(value: SigmaString, source: SigmaRuleLocation | None = None) -> str:
@@ -253,6 +213,26 @@ class _Comparison:
 
 
 @dataclass(frozen=True)
+class _AnyOf:
+    """A field equal to any one of several values: (field = "A" OR field = "B").
+
+    Positive, it is written in its own parentheses, so it stays one condition inside an AND. Negated,
+    it is field != "A" AND field != "B" without parentheses, like any other negated condition: the
+    callers put a negated condition in parentheses where it is one part of an OR (see
+    SecOpsBackend._grouped_in and convert_condition_or), and an AND needs none. The values are query
+    text that has already been quoted.
+    """
+
+    field: str
+    values: tuple[str, ...]
+
+    def text(self, negated: bool) -> str:
+        if negated:
+            return " AND ".join(f"{self.field} != {value}" for value in self.values)
+        return "(" + " OR ".join(f"{self.field} = {value}" for value in self.values) + ")"
+
+
+@dataclass(frozen=True)
 class _FunctionCall:
     """A function call that is true or false by itself, such as net.ip_in_range_cidr(...).
 
@@ -286,7 +266,13 @@ class SecOpsBackend(TextQueryBackend):
     """Google SecOps UDM backend.
 
     This backend converts Sigma rules into UDM queries with these considerations:
-    - UDM search does not support IN operator, so we use eq_token with regex.
+    - UDM search does not support IN operator, so we use eq_token with regex, except on enum fields.
+    - On a field whose type in the UDM schema is an enum (a fixed list of names), SecOps rejects a
+      regular expression and nocase (#79, #33). The backend matches the rule's value against the
+      field's names, with the RE2 engine for wildcards and |re, and writes the names it matches as
+      field = "NAME", or (field = "A" OR field = "B") for several. A value list on an enum field
+      becomes one such condition per value. A value that matches no name, or a value type other than
+      strings, regular expressions, null and exists, is rejected (see _enum_condition).
     - Forward slashes delimit regex in UDM, so values written inside a regex escape them.
     - The aim is to write nocase wherever Sigma's meaning is case-insensitive and SecOps allows it, so
       those comparisons don't depend on UDM search's case-sensitivity toggle (case-insensitive by default).
@@ -337,8 +323,8 @@ class SecOpsBackend(TextQueryBackend):
     eq_token: ClassVar[str] = "="
     ne_token: ClassVar[str] = "!="
 
-    # A field condition is written by _field_condition as a _Comparison or a _FunctionCall, not
-    # through pySigma's expression templates. This one writes each value of a negated value list:
+    # A field condition is written by _field_condition as a _Comparison, an _AnyOf or a _FunctionCall,
+    # not through pySigma's expression templates. This one writes each value of a negated value list:
     # {regex} is a whole /.../ literal from _regex_literal, delimiters included.
     re_not_expression: ClassVar[str] = "{field} != {regex} nocase"
     re_escape_char: ClassVar[str] = "\\"
@@ -431,10 +417,10 @@ class SecOpsBackend(TextQueryBackend):
         """Write one field condition, or, when negated is true, a condition with the opposite meaning.
 
         This is the only place a field condition is negated. _field_condition returns the condition as a
-        _Comparison or a _FunctionCall without knowing about the negation, and this method writes it with the
-        opposite operator, or with NOT in front of a function call. A value type whose writer returns plain
-        text can't be negated this way, so a negated one raises NotImplementedError instead of being written
-        without its negation.
+        _Comparison, an _AnyOf or a _FunctionCall without knowing about the negation, and this method writes it
+        with the opposite operator (for an _AnyOf, != joined with AND), or with NOT in front of a function call.
+        A value type whose writer returns plain text can't be negated this way, so a negated one raises
+        NotImplementedError instead of being written without its negation.
         """
         # pySigma's CIDR conversion (convert_condition_field_eq_val_cidr in pySigma 2.2.0)
         # writes cond.field without calling escape_and_quote_field, so check the field name
@@ -442,7 +428,7 @@ class SecOpsBackend(TextQueryBackend):
         # builds during conversion, such as one value of a windash expansion, has no "source" attribute.
         self._check_field_name(cond.field, source=getattr(cond, "source", None))
         condition = self._field_condition(cond, state)
-        if isinstance(condition, (_Comparison, _FunctionCall)):
+        if isinstance(condition, (_Comparison, _AnyOf, _FunctionCall)):
             return condition.text(negated)
         if negated:
             raise NotImplementedError(
@@ -452,15 +438,22 @@ class SecOpsBackend(TextQueryBackend):
 
     def _field_condition(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
-    ) -> _Comparison | _FunctionCall | Any:
+    ) -> _Comparison | _AnyOf | _FunctionCall | Any:
         """Write a field condition for each value type pySigma 2.2.0 has (see its convert_condition_field_eq_val).
 
-        Strings, numbers, regular expressions, comparisons, null and exists become a _Comparison, and CIDR
-        values a _FunctionCall. The other types keep pySigma's writers, which return plain text or raise:
-        a boolean or a field reference raises NotImplementedError, because the backend defines no template
-        for them, a query expression returns its text, and an expansion returns an OR of its values.
+        A field whose type in the UDM schema is an enum goes to _enum_condition first, for every value type except
+        an expansion and a query expression (see _enum_condition). For other fields: strings, numbers, regular
+        expressions, comparisons, null and exists become a _Comparison, and CIDR values a _FunctionCall. The other
+        types keep pySigma's writers, which return plain text or raise: a boolean or a field reference raises
+        NotImplementedError, because the backend defines no template for them, a query expression returns its
+        text, and an expansion returns an OR of its values.
         """
         value = cond.value
+        enum_type = self._enum_field_type(cond.field)
+        if enum_type is not None and not isinstance(value, (SigmaExpansion, SigmaQueryExpression)):
+            # An expansion (|windash, |base64offset) is written by pySigma as an OR of its values, each of which
+            # comes back here and takes this branch. A query expression is text the operator's pipeline supplies.
+            return self._enum_condition(cond, enum_type)
         if isinstance(value, SigmaCasedString):
             return self._convert_field_eq_str(cond, case_sensitive=True)
         if isinstance(value, SigmaString):
@@ -501,6 +494,156 @@ class SecOpsBackend(TextQueryBackend):
         raise NotImplementedError(
             f"A {type(value).__name__} value isn't supported by the SecOps backend (field {cond.field!r})"
         )
+
+    def _enum_field_type(self, field: str) -> UDMFieldType | None:
+        """The field's type when the UDM schema says it is an enum, else None.
+
+        The yara_l pipeline's "$event1." prefix isn't part of the UDM field name, so it is removed first. A field
+        the schema doesn't have (for example, one converted without the SecOps pipeline) isn't an enum field.
+        """
+        field_type = udm_field_type(strip_event_variable(field), self.udm_schema)
+        return field_type if field_type is not None and field_type.kind == "enum" else None
+
+    def decide_convert_condition_as_in_expression(
+        self, cond: ConditionOR | ConditionAND, state: ConversionState
+    ) -> bool:
+        """Decide whether to write an OR or AND of one field's values as one value list.
+
+        pySigma 2.2.0's version makes the decision for this backend's settings. On top of that, a list on an enum
+        field is never written as a value list, because the list writers write a regular expression, which SecOps
+        rejects on an enum field (#79). The OR or AND is written as its separate conditions instead, each through
+        _enum_condition. This method is the only way to the list writers: pySigma 2.2.0's convert_condition and this
+        backend's _negation_of call them only when it returns True (_positive also asks it, to tell how the text
+        was written).
+        """
+        if not super().decide_convert_condition_as_in_expression(cond, state):
+            return False
+        # pySigma's checks above make sure every argument is a condition on one and the same field.
+        first_arg = cast(ConditionFieldEqualsValueExpression, cond.args[0])
+        return self._enum_field_type(first_arg.field) is None
+
+    def _enum_condition(
+        self, cond: ConditionFieldEqualsValueExpression, enum_type: UDMFieldType
+    ) -> _Comparison | _AnyOf:
+        """Write a condition on an enum field as = comparisons of the enum's names, never a regex and never nocase.
+
+        SecOps rejects a regular expression on an enum field in UDM search and YARA-L (#79, confirmed on a tenant),
+        and Google's YARA-L expressions page says nocase can't be used on one (#33). So the rule's value is matched
+        here against the names the schema lists for the field, and the names it matches are written:
+
+        - a string without wildcards matches the name that equals it ignoring case, for ASCII text only, so a
+          value with any other character (such as the Kelvin sign, which lower-cases to "k") matches nothing;
+          with |cased it must equal the name exactly;
+        - a string with wildcards (including contains, startswith and endswith) is turned into an anchored
+          pattern, as for other fields, and matches every name the pattern matches, ignoring case for ASCII text
+          unless the value is |cased (a value with other characters matches nothing unless it is |cased);
+        - a |re pattern matches every name it finds a match in, as an unanchored search, case-sensitive unless
+          the rule gives the i flag; the m and s flags apply as they do in RE2.
+
+        Every pattern runs on the RE2 engine, which takes time in proportion to the length of the text and
+        never backtracks, so a pattern from a rule can't make the conversion hang. Python's re would, for example
+        on ([A-Z_]+)+! against the event type names.
+
+        One matching name is written as field = "NAME", several as an _AnyOf. Null, an empty string and exists
+        keep the comparison with "" that other fields get. Every other value type (numbers, comparisons, CIDR,
+        booleans, field references, and any type a later pySigma adds) is rejected, as is a value that matches
+        no name, with SigmaFeatureNotSupportedByBackendError. The error names the UDM field without the yara_l
+        prefix, so both output formats give the same message.
+        """
+        value = cond.value
+        source = getattr(cond, "source", None)
+        field = self.escape_and_quote_field(cond.field)
+        udm_field = strip_event_variable(cond.field)
+        if isinstance(value, SigmaNull):
+            return _Comparison(field, "=", '""')
+        if isinstance(value, SigmaExists):
+            return _Comparison(field, "!=" if value else "=", '""')
+        if isinstance(value, SigmaString) and not value.s:
+            return _Comparison(field, "=", '""')
+        names = enum_type.enum_names
+        if isinstance(value, SigmaRegularExpression):
+            pattern = str(value.regexp)
+            flags = 0
+            for flag in value.flags:
+                flags |= SigmaRegularExpression.sigma_to_python_flags[flag]
+            described = f"Regular expression {pattern!r}"
+            matching = self._enum_names_matching(pattern, flags, names, described, udm_field, source)
+        elif isinstance(value, SigmaString):
+            cased = isinstance(value, SigmaCasedString)
+            literal_text = "".join(part for part in value.s if isinstance(part, str))
+            if value.contains_special():
+                described = f"Value {str(value)!r}"
+                if not cased and not literal_text.isascii():
+                    raise self._enum_non_ascii_error(described, udm_field, source)
+                flags = 0 if cased else re.IGNORECASE
+                pattern = _anchored(*_regex_body(value))
+                matching = self._enum_names_matching(pattern, flags, names, described, udm_field, source)
+            else:
+                # convert() returns the text unchanged, and raises for a placeholder no pipeline replaced.
+                literal_text = value.convert(wildcard_multi=None, wildcard_single=None)
+                described = f"Value {literal_text!r}"
+                if cased:
+                    matching = [name for name in names if name == literal_text]
+                else:
+                    if not literal_text.isascii():
+                        raise self._enum_non_ascii_error(described, udm_field, source)
+                    # Both sides are ASCII here, so lower() changes only the letters A to Z.
+                    matching = [name for name in names if name.isascii() and name.lower() == literal_text.lower()]
+        else:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"A {type(value).__name__} value can't be used on the enum field {udm_field!r}: the SecOps backend "
+                "writes only strings, regular expressions, null and exists on a field that takes one of a fixed list "
+                "of names",
+                source=source,
+            )
+        if not matching:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"{described}{' (case-sensitive)' if isinstance(value, SigmaCasedString) else ''} matches none of the "
+                f"names of the enum field {udm_field!r}, so it can't be written in a SecOps query",
+                source=source,
+            )
+        quoted = tuple(quoted_string(name, source) for name in matching)
+        if len(quoted) == 1:
+            return _Comparison(field, "=", quoted[0])
+        return _AnyOf(field, quoted)
+
+    @staticmethod
+    def _enum_non_ascii_error(
+        described: str, udm_field: str, source: SigmaRuleLocation | None
+    ) -> SigmaFeatureNotSupportedByBackendError:
+        return SigmaFeatureNotSupportedByBackendError(
+            f"{described} has a character outside ASCII, so it matches none of the names of the enum field "
+            f"{udm_field!r} (a value is compared ignoring case only for ASCII text; use |cased to compare it exactly)",
+            source=source,
+        )
+
+    @staticmethod
+    def _enum_names_matching(
+        pattern: str,
+        flags: int,
+        names: tuple[str, ...],
+        described: str,
+        udm_field: str,
+        source: SigmaRuleLocation | None,
+    ) -> list[str]:
+        """The names a pattern from a rule finds a match in, using the RE2 engine (see _enum_condition).
+
+        flags are Python re flags (IGNORECASE, MULTILINE, DOTALL), which pySigma's RE2RegexEngine writes as an
+        inline (?ims) prefix. A pattern RE2 can't compile raises SigmaFeatureNotSupportedByBackendError.
+        """
+        try:
+            compiled = _ENUM_PATTERN_ENGINE.compile(pattern, flags)
+        except _ENUM_PATTERN_ENGINE.error as error:
+            # google-re2 gives its message as bytes.
+            detail = error.args[0]
+            if isinstance(detail, bytes):
+                detail = detail.decode("utf-8", "replace")
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"{described} on the enum field {udm_field!r} can't be compiled by the RE2 engine, which the SecOps "
+                f"backend uses to match it against the field's names: {detail}",
+                source=source,
+            ) from error
+        return [name for name in names if compiled.search(name) is not None]
 
     def convert_condition_or(self, cond: ConditionOR, state: ConversionState) -> str | DeferredQueryExpression | None:
         """Conversion of OR conditions.
@@ -663,26 +806,18 @@ class SecOpsBackend(TextQueryBackend):
         A value without wildcards is written as a quoted string. A value with wildcards is
         written as a regular expression anchored the way the Sigma value is (see _anchored),
         so startswith becomes /^abc/, endswith /abc$/, contains /abc/ and a*b /^a.*b$/.
-        Case-insensitive matching adds "nocase", except on a quoted string for a field in
-        NOCASE_EXEMPT_FIELDS. pySigma's own case-sensitive writer would put a quoted string
-        inside its regular expression templates, which this replaces.
+        Case-insensitive matching adds "nocase". Enum fields never get here: _field_condition sends
+        them to _enum_condition, which writes no nocase (#33). pySigma's own case-sensitive writer
+        would put a quoted string inside its regular expression templates, which this replaces.
         """
         value = cast(SigmaString, cond.value)
         source = getattr(cond, "source", None)
         field_text = self.escape_and_quote_field(cond.field)
         if value.contains_special():
             literal = _regex_literal(_anchored(*_regex_body(value)), source)
-            nocase = not case_sensitive
         else:
             literal = _string_literal(value, source)
-            # Leave out nocase on the fields in NOCASE_EXEMPT_FIELDS (meant to be the enum
-            # fields; see issue #33). The event variable prefix of YARA-L ("$event1.") isn't
-            # part of the UDM field name.
-            field = cond.field
-            if field.startswith("$"):
-                field = field.split(".", 1)[1]
-            nocase = not case_sensitive and field not in NOCASE_EXEMPT_FIELDS
-        return _Comparison(field_text, "=", literal, nocase)
+        return _Comparison(field_text, "=", literal, not case_sensitive)
 
     def convert_condition_field_eq_val_cidr(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState

@@ -631,7 +631,9 @@ TIMESTAMP_PART = SigmaTimestampPart
 # that the error came from that value's writer; the NotImplementedError type is what sigma-cli needs to report it
 # cleanly.
 REJECTED: dict[type, tuple[str, str]] = {
-    SigmaBool: ("Initiated: true", "Boolean value"),
+    # Initiated maps to network.direction, an enum field, which rejects a boolean with its own message
+    # (tests/test_enum_fields.py), so a string field is used here.
+    SigmaBool: ("Image: true", "Boolean value"),
     SigmaFieldReference: ("Image|fieldref: User", "Field reference"),
 }
 # A query expression is written positively and rejected when negated: test_negated_plain_text_condition_is_rejected.
