@@ -41,7 +41,7 @@ from sigma.types import (
     SigmaTimestampPart,
     SigmaType,
 )
-from tests.query_oracle import UnsupportedQuery, compile_query, disagreements, sample_events
+from tests.query_oracle import Event, UnsupportedQuery, compile_query, disagreements, sample_events
 
 # The UDM fields the network_connection mappings give for the Sigma fields below. The expected text uses the short
 # names, which _expected replaces.
@@ -87,7 +87,9 @@ SHAPES: dict[str, str] = {
     "enum re": "Protocol|re: 'ICMP|IGMP'",
     "enum any": "Protocol: '*'",
     "enum null": "Protocol: null",
+    "enum empty string": "Protocol: ''",
     "enum exists": "Protocol|exists: true",
+    "enum not exists": "Protocol|exists: false",
     "enum re or unset": "Protocol|re: '^(TCP)?$'",
 }
 
@@ -485,9 +487,9 @@ IP_PROTOCOLS = [
 
 # On an enum field SecOps rejects a regular expression and nocase (#79, #33), so the backend matches the rule's value
 # against the enum's names and writes the names it matches as = "NAME". The wrong-case value tcp becomes "TCP",
-# ic* matches ICMP and ICMP6, and * matches every name. The backend never writes "" on an enum field: an unset
-# enum field holds its first-listed name (#55), so null and exists compare with UNKNOWN_IP_PROTOCOL, and a pattern
-# that matches the empty string matches that name too.
+# ic* matches ICMP and ICMP6, and * matches every name. The backend never writes "" on an enum field: it treats an
+# unset enum field as holding its first name (only network.ip_protocol was checked on a tenant, #55), so null and
+# exists compare with UNKNOWN_IP_PROTOCOL, and a pattern that matches the empty string matches that name too.
 EXPECTED["enum value"] = {
     "sel": 'PROTO = "TCP"',
     "not sel": 'PROTO != "TCP"',
@@ -507,6 +509,8 @@ EXPECTED["enum re"] = _enum_expected(["ICMP", "ICMP6", "IGMP"])
 EXPECTED["enum any"] = _enum_expected(IP_PROTOCOLS)
 EXPECTED["enum null"] = _enum_texts('PROTO = "UNKNOWN_IP_PROTOCOL"', 'PROTO != "UNKNOWN_IP_PROTOCOL"')
 EXPECTED["enum exists"] = _enum_texts('PROTO != "UNKNOWN_IP_PROTOCOL"', 'PROTO = "UNKNOWN_IP_PROTOCOL"')
+EXPECTED["enum empty string"] = EXPECTED["enum null"]
+EXPECTED["enum not exists"] = EXPECTED["enum null"]
 EXPECTED["enum re or unset"] = _enum_expected(["UNKNOWN_IP_PROTOCOL", "TCP"])
 
 
@@ -671,6 +675,21 @@ def test_enum_query_matches_rule_on_sample_events_without_negation(shape: str, c
 def test_the_evaluator_rejects_query_syntax_it_doesnt_understand(query: str):
     with pytest.raises(UnsupportedQuery):
         compile_query(query)({"a.b": 5, "c.d": "y"})
+
+
+@pytest.mark.parametrize("operator", ["=", "!="])
+def test_the_evaluator_rejects_an_empty_string_on_an_enum_field(operator: str):
+    # The backend never writes "" on an enum field; the oracle says so by name if it ever does, rather than only
+    # disagreeing with the rule on some events. A string field still compares with "" as usual.
+    query = f'network.ip_protocol {operator} ""'
+    event: Event = {"network.ip_protocol": "TCP", "principal.user.userid": ""}
+    with pytest.raises(UnsupportedQuery) as error:
+        compile_query(query)(event)
+    assert str(error.value) == (
+        'A comparison with "" on an enum field, which didn\'t compile for network.ip_protocol on a SecOps tenant '
+        f"(#55): {query!r}"
+    )
+    assert compile_query(f'principal.user.userid {operator} ""')(event) is (operator == "=")
 
 
 def _not_covered(types: Iterable[type], covered: Iterable[type]) -> list[type]:

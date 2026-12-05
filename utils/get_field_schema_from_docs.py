@@ -16,7 +16,12 @@ The schema has these parts:
 
 - ``Nouns``: the event fields whose type is ``Noun`` (``principal``, ``target`` and so on).
   The validator looks up all of them in ``TopLevelFields["noun"]``.
-- ``Enums``: each enumerated type, by name, with its list of allowed values.
+- ``Enums``: each enumerated type, by name, with its list of allowed values in the page's order.
+  The first value is the one the page's "Enum Number" column numbers 0. The backend relies on
+  this: it treats an enum field's first value as the value of an unset field and writes it where a
+  rule asks for one (``SecOpsBackend._enum_condition``). So the script stops with
+  ``SchemaPageError`` when the first row of an enumerated type isn't numbered 0, or when any of its
+  numbers can't be read.
 - ``Subtypes``: each message type (a type that has fields of its own), by name, with its fields.
 - ``TopLevelFields``: each field of a UDM event (``metadata``, ``principal`` ...) with the
   fields of its type, plus each type from the page's "Event top level types" section
@@ -258,13 +263,40 @@ def _field_rows(section: Section) -> list[tuple[str, str]]:
     return rows
 
 
-def _enum_values(table: Table) -> list[str]:
-    values: list[str] = []
+def _enum_rows(table: Table) -> list[tuple[str, Cell | None]]:
+    """The (value, Enum Number cell) pairs of one enumerated type's table, in page order."""
+    rows: list[tuple[str, Cell | None]] = []
     for record in table.records():
         cell = _column(record, "Enum Value") or _column(record, "Value")
         if cell is not None and cell.text:
-            values.append(cell.text)
-    return values
+            rows.append((cell.text, _column(record, "Enum Number")))
+    return rows
+
+
+def _check_zero_value_first(title: str, rows: list[tuple[str, Cell | None]]) -> None:
+    """Check that the first value of an enumerated type is the one numbered 0 (see the module docstring).
+
+    Raises ``SchemaPageError`` naming the type when a number is missing or isn't a whole number, when no value is
+    numbered 0, or when the value numbered 0 isn't the first. An enumerated type with no values is left to the
+    caller, which reports every empty type together.
+    """
+    numbers: list[int] = []
+    for value, cell in rows:
+        text = "" if cell is None else cell.text.strip()
+        try:
+            numbers.append(int(text))
+        except ValueError:
+            raise SchemaPageError(
+                f"The enumerated type {title!r} has no readable Enum Number for its value {value!r} (found {text!r})"
+            ) from None
+    if not numbers or numbers[0] == 0:
+        return
+    if 0 not in numbers:
+        raise SchemaPageError(f"The enumerated type {title!r} has no value with Enum Number 0")
+    raise SchemaPageError(
+        f"The enumerated type {title!r} lists {rows[0][0]!r} (Enum Number {numbers[0]}) before "
+        f"{rows[numbers.index(0)][0]!r}, its value with Enum Number 0, which must come first"
+    )
 
 
 def _required_section(sections: list[Section], title: str) -> Section:
@@ -290,7 +322,9 @@ def extract_udm_schema(html: str) -> UdmSchema:
         name = camel_to_snake(section.title)
         if name in enums:
             raise SchemaPageError(f"The page defines the enumerated type {section.title!r} more than once")
-        enums[name] = [value for table in section.tables for value in _enum_values(table)]
+        rows = [row for table in section.tables for row in _enum_rows(table)]
+        _check_zero_value_first(section.title, rows)
+        enums[name] = [value for value, _number in rows]
     empty_enums = sorted(name for name, values in enums.items() if not values)
     for name, kept in KEPT_ENUM_VALUES.items():
         if name not in enums:

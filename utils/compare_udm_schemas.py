@@ -24,10 +24,11 @@ for the same type. This script compares what matters to the pipeline instead:
   becomes or stops being an enumerated type is written differently.
 - **Enumerated types.** Names added or removed, and values added or removed in each. These can
   change the generated queries too: a rule's value on an enum field is matched against its
-  type's values, and a value that matches none is rejected. The backend also writes null, an
-  empty string and ``exists`` on an enum field with the type's first value, but this report
-  lists only values added or removed, not a change in their order, so a new first value shows
-  up only if it was added.
+  type's values, and a value that matches none is rejected.
+- **First values.** Each enumerated type in both schemas whose first value differs. The backend
+  writes null, an empty string and ``exists`` on an enum field with the type's first value,
+  which ``utils/get_field_schema_from_docs.py`` requires to be the one numbered 0, so a change
+  here changes those queries. Other changes in the order of values aren't reported.
 - **Enumerated type names that are also field names.** Many enumerated types are named like a
   field (``network.ip_protocol``), and this lists the type names that are also valid field
   names. The backend decides which fields are enum fields from each field's type, not from
@@ -75,6 +76,12 @@ class TypeChange(TypedDict):
     new: str
 
 
+class FirstValueChange(TypedDict):
+    enum: str
+    old: str
+    new: str
+
+
 class EnumChange(TypedDict):
     removed: list[str]
     added: list[str]
@@ -101,6 +108,7 @@ class SchemaComparison(TypedDict):
     removed_enums: list[str]
     added_enums: list[str]
     changed_enums: dict[str, EnumChange]
+    changed_first_values: list[FirstValueChange]
     enum_field_names: EnumChange
     grouped_fields: GroupedChange
 
@@ -224,6 +232,11 @@ def compare_schemas(old: dict[str, Any], new: dict[str, Any]) -> SchemaCompariso
         change = _diff_names(old["Enums"][name], new["Enums"][name])
         if change["removed"] or change["added"]:
             changed_enums[name] = change
+    changed_first_values: list[FirstValueChange] = [
+        {"enum": name, "old": old["Enums"][name][0], "new": new["Enums"][name][0]}
+        for name in sorted(set(old["Enums"]) & set(new["Enums"]))
+        if old["Enums"][name] and new["Enums"][name] and old["Enums"][name][0] != new["Enums"][name][0]
+    ]
 
     def enum_field_names(schema: dict[str, Any]) -> list[str]:
         return sorted(name for name in schema["Enums"] if is_valid_udm_field(name, schema))
@@ -236,6 +249,7 @@ def compare_schemas(old: dict[str, Any], new: dict[str, Any]) -> SchemaCompariso
         "removed_enums": sorted(set(old["Enums"]) - set(new["Enums"])),
         "added_enums": sorted(set(new["Enums"]) - set(old["Enums"])),
         "changed_enums": changed_enums,
+        "changed_first_values": changed_first_values,
         "enum_field_names": _diff_names(enum_field_names(old), enum_field_names(new)),
         "grouped_fields": _grouped_changes(old["GroupedFields"], new["GroupedFields"]),
     }

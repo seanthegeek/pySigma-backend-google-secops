@@ -148,7 +148,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
   - `errors.py`: the package's error type.
 - `udm_field_schema.json`: the UDM field schema. `utils/get_field_schema_from_docs.py` generates it from Google's
   UDM field list page (`--html FILE` reads a saved copy, `--output FILE` writes elsewhere). It stops without
-  writing anything when the page lacks the sections or tables it expects.
+  writing anything when the page lacks the sections or tables it expects, and when an enumerated type's first row
+  isn't numbered 0 in the page's "Enum Number" column (or a number can't be read), because `_enum_condition` treats
+  each type's first value as the value of an unset field.
   - `utils/docs_tables.py` reads the page: each heading, with the tables that follow it up to the next heading,
     however the tables are nested, and the visible text just before each table (`Table.lead`). It reads the page
     as a stream of tags rather than an element tree, because the page wraps each table in a paragraph that is never
@@ -157,8 +159,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
     its old and current layouts.
   - Before committing a regenerated schema, compare it with the bundled one:
     `utils/compare_udm_schemas.py OLD NEW` lists every field name, enumerated type or value that one accepts and the
-    other doesn't. It exits with 1 when the new schema rejects anything the old one accepted; explain each such
-    removal in the PR.
+    other doesn't, and each enumerated type whose first value changed. It exits with 1 when the new schema rejects
+    anything the old one accepted; explain each such removal in the PR.
   - Two things in the schema don't come from the field list page. `KEPT_ENUM_VALUES` in the generator keeps the old
     spellings of three enumerated values, in two types, that the page renamed (`DECOMMISSIONED`,
     `PENDING_DECOMMISSION`, `Google Cloud`) until a tenant shows which spelling SecOps stores

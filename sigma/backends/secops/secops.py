@@ -608,7 +608,12 @@ class SecOpsBackend(TextQueryBackend):
                     raise self._enum_non_ascii_error(described, udm_field, source)
                 flags = 0 if cased else re.IGNORECASE
                 pattern = _anchored(*_regex_body(value))
-                matching = self._enum_names_matching(pattern, flags, names, described, udm_field, source)
+                # Ignoring case is for ASCII text only, on the names' side too: RE2's case-insensitive matching
+                # follows Unicode case folding, so an ASCII pattern could match a name with, for example, the
+                # Kelvin sign. Every name in the bundled schema is ASCII; this keeps that rule if one isn't.
+                matching = self._enum_names_matching(
+                    pattern, flags, names, described, udm_field, source, ascii_names_only=not cased
+                )
             else:
                 # convert() returns the text unchanged, and raises for a placeholder no pipeline replaced.
                 literal_text = value.convert(wildcard_multi=None, wildcard_single=None)
@@ -656,12 +661,14 @@ class SecOpsBackend(TextQueryBackend):
         described: str,
         udm_field: str,
         source: SigmaRuleLocation | None,
+        ascii_names_only: bool = False,
     ) -> list[str]:
         """The names a pattern from a rule finds a match in, using the RE2 engine (see _enum_condition).
 
         A pattern that also matches the empty string matches the first name too, because the backend treats an
         unset enum field as holding its first name (see _enum_condition). The result keeps the schema's order,
-        each name once.
+        each name once. With ascii_names_only, the pattern is tried only on names that are all ASCII; the first
+        name is still added for a pattern that matches the empty string.
 
         flags are Python re flags (IGNORECASE, MULTILINE, DOTALL), which pySigma's RE2RegexEngine writes as an
         inline (?ims) prefix. A pattern RE2 can't compile raises SigmaFeatureNotSupportedByBackendError,
@@ -692,7 +699,8 @@ class SecOpsBackend(TextQueryBackend):
         return [
             name
             for position, name in enumerate(names)
-            if compiled.search(name) is not None or (position == 0 and matches_empty)
+            if (position == 0 and matches_empty)
+            or ((not ascii_names_only or name.isascii()) and compiled.search(name) is not None)
         ]
 
     def convert_condition_or(self, cond: ConditionOR, state: ConversionState) -> str | DeferredQueryExpression | None:

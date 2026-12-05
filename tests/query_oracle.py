@@ -64,8 +64,8 @@ SAMPLES: dict[str, list[str | int]] = {
     "target.port": [80, 443, 1000, 1023, 1024, 1025, 2000],
     "target.ip": ["10.1.1.1", "192.168.1.1", "8.8.8.8"],
     "principal.user.userid": ["alice", "bob", "carol"],
-    # Every name of the network.ip_protocol enum (udm_field_schema.json). There is no "" sample: an unset enum field
-    # holds its first-listed name (see UNSET_ENUM_NAMES), so the first name stands for an unset field too.
+    # Every name of the network.ip_protocol enum (udm_field_schema.json). There is no "" sample: in this oracle's
+    # model the first name also stands for an unset field (see UNSET_ENUM_NAMES).
     "network.ip_protocol": [
         "UNKNOWN_IP_PROTOCOL",
         "EIGRP",
@@ -84,12 +84,14 @@ SAMPLES: dict[str, list[str | int]] = {
     ],
 }
 
-# The enum fields in SAMPLES and the first name their enum lists, which an unset field holds. On a SecOps tenant,
-# network.ip_protocol = "" doesn't compile and network.ip_protocol = "UNKNOWN_IP_PROTOCOL" finds events that have no
-# protocol (#55). SecOps can't tell an unset field from one set to its first name, so the Sigma side treats an event
-# with the first name as possibly unset: null, an empty string and exists: false match it, exists: true doesn't, and
-# a string or regular expression matches it when it matches either the name or the empty string. The query side
-# rejects a comparison with "" on these fields (_compare), which SecOps doesn't compile.
+# The enum fields in SAMPLES and the first name their enum lists. This oracle models an unset enum field as holding
+# that first name, as the backend does. That model rests on what was observed for network.ip_protocol on a SecOps
+# tenant (#55): network.ip_protocol = "" doesn't compile, and network.ip_protocol = "UNKNOWN_IP_PROTOCOL" finds events
+# that have no protocol. In the model a query can't tell an unset field from one set to its first name, so the Sigma
+# side treats an event with the first name as possibly unset: null, an empty string and exists: false match it,
+# exists: true doesn't, and a string or regular expression matches it when it matches either the name or the empty
+# string. The query side rejects a comparison with "" on these fields (_compare), as the tenant did for
+# network.ip_protocol.
 UNSET_ENUM_NAMES: dict[str, str] = {"network.ip_protocol": "UNKNOWN_IP_PROTOCOL"}
 
 
@@ -196,7 +198,10 @@ def _compare(match: re.Match[str], event: Event) -> bool:
         return ipaddress.ip_address(str(event[match["cf"]])) in ipaddress.ip_network(match["cv"])
     actual, operator, literal, nocase = event[match["f"]], match["op"], match["v"], bool(match["nc"])
     if literal == '""' and match["f"] in UNSET_ENUM_NAMES:
-        raise UnsupportedQuery(f'SecOps doesn\'t compile a comparison with "" on an enum field: {match[0]!r}')
+        raise UnsupportedQuery(
+            f'A comparison with "" on an enum field, which didn\'t compile for network.ip_protocol on a SecOps tenant '
+            f"(#55): {match[0]!r}"
+        )
     if literal.startswith('"'):
         text = re.sub(r"\\(.)", r"\1", literal[1:-1])
         left, right = (str(actual).casefold(), text.casefold()) if nocase else (str(actual), text)

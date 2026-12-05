@@ -121,9 +121,9 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
     "contains": ("Protocol|contains: p", _one_of(PROTOCOL, *(name for name in ALL_PROTOCOLS if name != "GRE"))),
     "single-character wildcard": ("Protocol: 'icmp?'", _one_of(PROTOCOL, "ICMP6")),
     "cased wildcard": ("Protocol|cased|startswith: IC", _one_of(PROTOCOL, "ICMP", "ICMP6")),
-    # A pattern that matches every name is accepted (decision D3). The backend never writes "" on an enum field:
-    # an unset enum field holds its first-listed name (#55), so a pattern that matches the empty string matches
-    # the first name too, added in the schema's order and only once.
+    # A pattern that matches every name is accepted (decision D3). The backend never writes "" on an enum field: it
+    # treats an unset enum field as holding its first name (only network.ip_protocol was checked on a tenant, #55),
+    # so a pattern that matches the empty string matches the first name too, in the schema's order and only once.
     "wildcard matching everything": ("Protocol: '*'", _one_of(PROTOCOL, *ALL_PROTOCOLS)),
     "contains empty string": ("Protocol|contains: ''", _one_of(PROTOCOL, *ALL_PROTOCOLS)),
     "re matching everything": ("Protocol|re: '.*'", _one_of(PROTOCOL, *ALL_PROTOCOLS)),
@@ -164,8 +164,9 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
     ),
     # The one enum name with a space, written through the quoted-string writer.
     "name with a space": ("principal.platform: 'google cloud'", _one_of("principal.platform", "Google Cloud")),
-    # Null, an empty string and exists compare with the field's first-listed name, which an unset enum field
-    # holds (#55); SecOps doesn't compile = "" on an enum field.
+    # Null, an empty string and exists compare with the field's first name: the backend treats an unset enum field
+    # as holding its first name. Only network.ip_protocol was checked on a tenant, where network.ip_protocol = ""
+    # doesn't compile (#55).
     "null": ("Protocol: null", _one_of(PROTOCOL, "UNKNOWN_IP_PROTOCOL")),
     "empty string": ("Protocol: ''", _one_of(PROTOCOL, "UNKNOWN_IP_PROTOCOL")),
     "cased empty string": ("Protocol|cased: ''", _one_of(PROTOCOL, "UNKNOWN_IP_PROTOCOL")),
@@ -340,3 +341,22 @@ def test_enum_without_names_is_rejected() -> None:
     message = f"The enum field {PROTOCOL!r} has no names in the UDM schema, so no condition on it can be written"
     with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="^" + re.escape(message) + "$"):
         Backend(secops_udm_pipeline()).convert(rule)
+
+
+@FORMATS
+def test_uncased_wildcard_skips_names_that_arent_ascii(output_format: str) -> None:
+    # Every name in the bundled schema is ASCII, but the rule that case is ignored only for ASCII text holds on the
+    # names' side too: RE2's case-insensitive matching would let ki* match a name spelled with the Kelvin sign.
+    schema = copy.deepcopy(SecOpsBackend.udm_schema)
+    schema["Enums"]["network.ip_protocol"] = ["UNKNOWN_IP_PROTOCOL", "\u212aILO", "KILO"]
+
+    class Backend(SecOpsBackend):
+        udm_schema = schema
+
+    def convert(sel: str) -> str:
+        rule = SigmaCollection.from_yaml(RULE.format(sel=sel, condition="sel"))
+        return Backend(secops_udm_pipeline()).convert(rule, output_format)[0]
+
+    assert convert("Protocol|startswith: ki") == _expected(f'{PROTOCOL} = "KILO"', output_format)
+    # With |cased the name must match exactly, so the Kelvin-sign name can still be chosen.
+    assert convert("Protocol|cased|startswith: '\u212a'") == _expected(f'{PROTOCOL} = "\u212aILO"', output_format)

@@ -1,4 +1,4 @@
-<!-- Trimmed excerpt of https://cloud.google.com/chronicle/docs/reference/udm-field-list as archived by the Wayback Machine on 2024-10-07 (https://web.archive.org/web/20241007030838/https://cloud.google.com/chronicle/docs/reference/udm-field-list), the layout the original generator was written for. Markup is copied as it is; only sections and table rows were left out. Used by tests/test_docs_tables.py and tests/test_udm_schema_generator.py. -->
+<!-- Trimmed excerpt of https://cloud.google.com/chronicle/docs/reference/udm-field-list as archived by the Wayback Machine on 2024-10-07 (https://web.archive.org/web/20241007030838/https://cloud.google.com/chronicle/docs/reference/udm-field-list), the layout the original generator was written for. Markup is copied as it is; only sections and table rows were left out. The first row of each enumerated type's table, the value numbered 0, was added by hand with the name sigma/pipelines/secops/udm_field_schema.json gives it and an empty description, because the excerpt had left it out and the generator requires it. Used by tests/test_docs_tables.py and tests/test_udm_schema_generator.py. -->
 <h1 id="unified-data-model-field-list" data-text="Unified Data Model field list" tabindex="-1">Unified Data Model field list</h1>
 
 <h2 id="udm_entity_data_model" data-text="UDM Entity data model" tabindex="-1">UDM Entity data model</h2>
@@ -404,6 +404,11 @@ Deployment status states.</p>
 </thead>
 <tbody class="list">
   <tr>
+    <td>DEPLOYMENT_STATUS_UNSPECIFIED</td>
+    <td>0</td>
+    <td></td>
+  </tr>
+  <tr>
     <td>ACTIVE </td>
     <td>1</td>
     <td>Asset is active, functional and deployed.</td>
@@ -451,6 +456,11 @@ required fields and banned fields due to its status as an HTTP_PROXY event.</p>
 </thead>
 <tbody class="list">
   <tr>
+    <td>EVENTTYPE_UNSPECIFIED</td>
+    <td>0</td>
+    <td></td>
+  </tr>
+  <tr>
     <td>PROCESS_LAUNCH </td>
     <td>10001</td>
     <td>Process launch.</td>
@@ -478,6 +488,11 @@ Operating system platform.</p>
   </tr>
 </thead>
 <tbody class="list">
+  <tr>
+    <td>UNKNOWN_PLATFORM</td>
+    <td>0</td>
+    <td></td>
+  </tr>
   <tr>
     <td>LINUX </td>
     <td>3</td>
@@ -511,6 +526,11 @@ Defined by the product</p>
   </tr>
 </thead>
 <tbody class="list">
+  <tr>
+    <td>UNKNOWN_SEVERITY</td>
+    <td>0</td>
+    <td></td>
+  </tr>
   <tr>
     <td>LOW </td>
     <td>200</td>

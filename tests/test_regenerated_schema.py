@@ -134,6 +134,14 @@ def test_fields_named_like_old_enum_types_still_leave_out_nocase(output_format: 
     assert convert("network.ip_protocol", "TCP", output_format) == expected
 
 
+def test_every_enum_has_names_and_no_name_is_empty() -> None:
+    # The backend writes an enum field's first name for an unset field and never writes "" on an enum field
+    # (SecOpsBackend._enum_condition), which needs every enumerated type to have a first name that isn't empty.
+    assert len(SCHEMA["Enums"]) == 63
+    assert [name for name, values in SCHEMA["Enums"].items() if not values] == []
+    assert [(name, value) for name, values in SCHEMA["Enums"].items() for value in values if not value.strip()] == []
+
+
 # The "Types of grouped UDM fields" table in Google's search syntax reference
 # (https://docs.cloud.google.com/chronicle/docs/investigation/search-syntax-reference#search-grouped-fields),
 # as of 2026-12-01. The UDM search page's "Use grouped fields in the Aggregations panel of the

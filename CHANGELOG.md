@@ -89,9 +89,10 @@ by AttackIQ as `pysigma-backend-secops`.
   The backend now negates by the structure of the condition. `not (a and b)` is written as `(not a) or (not b)` and
   `not (a or b)` as `(not a) and (not b)` (De Morgan's laws), a double negation cancels, and a negated `|windash` or
   `|base64offset` value becomes an AND of its negated values. Each negated condition is then written with the
-  opposite operator (`=` and `!=`, `<` and `>=`, `>` and `<=`; for `|exists` and `null`, `= ""` and `!= ""`), and a
-  negated `|cidr` value as `(NOT net.ip_in_range_cidr(field, "..."))`. A negated query expression (the text a
-  placeholder pipeline puts in for `|expand`) raises `NotImplementedError`, because the backend has no way to write
+  opposite operator (`=` and `!=`, `<` and `>=`, `>` and `<=`; for `|exists` and `null`, `= ""` and `!= ""`, or on an
+  enum field `=` and `!=` of its first name), and a negated `|cidr` value as
+  `(NOT net.ip_in_range_cidr(field, "..."))`. A negated query expression (the text a placeholder pipeline puts in for
+  `|expand`) raises `NotImplementedError`, because the backend has no way to write
   its opposite. A keyword (a value without a field name) of any value type other than a query expression, including
   one with `|windash`, `|lt`, `|fieldref` or `null`, raises `NotImplementedError` with one message, negated or
   not.
@@ -113,7 +114,7 @@ by AttackIQ as `pysigma-backend-secops`.
   `|re|i`, which also keeps its inline `(?i)`. On SigmaHQ's `rules/` directory 106 conversions change (53 rules in
   each output format), each only by losing the word `nocase` after a regular expression.
 - Conditions on enum fields, the fields that hold one name from a fixed list such as `network.ip_protocol`
-  (Sigma's `Protocol`), were written in ways SecOps rejects, or with the wrong spelling. Google SecOps rejects a
+  (Sigma's `Protocol`), were written in ways SecOps rejects, or not in the schema's spelling. Google SecOps rejects a
   regular expression ([#79](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/79)) and `nocase`
   ([#33](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/33)) on an enum field, in UDM search and
   YARA-L, as a SecOps tenant showed
@@ -434,7 +435,9 @@ by AttackIQ as `pysigma-backend-secops`.
   almost empty schema ([#50](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/50)). It now reads
   the tables however they are nested, stops without writing anything when the page lacks the tables it needs, and
   sends its progress messages to a logger. `--html FILE` reads a saved copy of the page and `--output FILE` writes
-  the schema elsewhere.
+  the schema elsewhere. It also stops when an enumerated type's first row on the page isn't the one the page's "Enum
+  Number" column numbers 0, or when a number can't be read, because the backend writes an enum field's first value
+  where a rule asks for an unset field (`null`, an empty string or `|exists`).
 - Field mappings from one rule carried over to the next rule converted by the same pipeline, so a rule's output
   depended on what was converted before it, and a field with no mapping for a rule could be accepted
   ([#32](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/32)). Each rule now gets only its own
@@ -445,7 +448,7 @@ by AttackIQ as `pysigma-backend-secops`.
 - `SECURITY.md`, `CHANGELOG.md` and `AGENTS.md`.
 - `utils/compare_conversions.py`, for checking that a change doesn't alter the generated queries.
 - `utils/compare_udm_schemas.py`, for reviewing a regenerated UDM schema: it lists every field name, enumerated type
-  and value that one schema accepts and the other doesn't.
+  and value that one schema accepts and the other doesn't, and each enumerated type whose first value changed.
 - `utils/docs_tables.py`, which reads the headings and tables of Google's documentation pages for the generator.
 
 ## 1.0.0 (2025-11-28)
