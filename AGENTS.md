@@ -198,9 +198,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
     matches", which is Sigma's meaning, and `all` is rejected. In a rule, `all $event1.field != value` compiles. The
     schema doesn't record which fields repeat, so the backend can't write the stricter form
     ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)).
-  - Two related bugs are filed separately: `|re` values always get `nocase`
-    ([#76](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/76)), and `Protocol: tcp` is written
-    in lower case although the enum value is `TCP`
+  - A related bug is filed separately: `Protocol: tcp` is written in lower case although the enum value is `TCP`
     ([#77](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/77)).
   - Confirmed on a SecOps tenant (listed in
     [#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55) under "Negation (#78, for #30)"):

@@ -98,8 +98,11 @@ def _leaf_matches(cond: ConditionFieldEqualsValueExpression, event: Event) -> bo
     if isinstance(value, SigmaNumber):
         return actual == value.number
     if isinstance(value, SigmaRegularExpression):
-        # The backend writes every regular expression with nocase (#76), so this side does too.
-        return re.search(str(value.regexp), str(actual), re.I) is not None
+        # A regular expression is case-sensitive unless the rule has the i flag (|re|i), as the backend writes it (#76).
+        flags = 0
+        for flag in value.flags:
+            flags |= SigmaRegularExpression.sigma_to_python_flags[flag]
+        return re.search(str(value.regexp), str(actual), flags) is not None
     if isinstance(value, SigmaCIDRExpression):
         return ipaddress.ip_address(str(actual)) in value.network
     # Null and exists both mean a comparison with the empty string, on both sides: here null and exists: false are

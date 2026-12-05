@@ -189,46 +189,46 @@ CASES = [
     # #27: |re values keep their backslashes. A / or " is escaped only when no backslash already escapes it.
     pytest.param(
         {"sel": {"CommandLine|re": r"\d+"}},
-        r"target.process.command_line = /\d+/ nocase",
-        r"target.process.command_line != /\d+/ nocase",
+        r"target.process.command_line = /\d+/",
+        r"target.process.command_line != /\d+/",
         id="27-regex-class",
     ),
     pytest.param(
         {"sel": {"CommandLine|re": 'foo/bar"baz'}},
-        r"target.process.command_line = /foo\/bar\"baz/ nocase",
-        r"target.process.command_line != /foo\/bar\"baz/ nocase",
+        r"target.process.command_line = /foo\/bar\"baz/",
+        r"target.process.command_line != /foo\/bar\"baz/",
         id="27-regex-bare-slash-and-quote",
     ),
     pytest.param(
         {"sel": {"CommandLine|re": r"a\/b\\c"}},
-        r"target.process.command_line = /a\/b\\c/ nocase",
-        r"target.process.command_line != /a\/b\\c/ nocase",
+        r"target.process.command_line = /a\/b\\c/",
+        r"target.process.command_line != /a\/b\\c/",
         id="27-regex-existing-escapes",
     ),
     # An even run of backslashes (escaped backslashes) leaves the / bare, so it gets one more backslash;
     # an odd run already escapes the /.
     pytest.param(
         {"sel": {"CommandLine|re": r"a\\/b"}},
-        r"target.process.command_line = /a\\\/b/ nocase",
-        r"target.process.command_line != /a\\\/b/ nocase",
+        r"target.process.command_line = /a\\\/b/",
+        r"target.process.command_line != /a\\\/b/",
         id="27-regex-even-backslashes-before-slash",
     ),
     pytest.param(
         {"sel": {"CommandLine|re": r"a\\\/b"}},
-        r"target.process.command_line = /a\\\/b/ nocase",
-        r"target.process.command_line != /a\\\/b/ nocase",
+        r"target.process.command_line = /a\\\/b/",
+        r"target.process.command_line != /a\\\/b/",
         id="27-regex-odd-backslashes-before-slash",
     ),
     pytest.param(
         {"sel": {"CommandLine|re": r'a\\"b'}},
-        r"target.process.command_line = /a\\\"b/ nocase",
-        r"target.process.command_line != /a\\\"b/ nocase",
+        r"target.process.command_line = /a\\\"b/",
+        r"target.process.command_line != /a\\\"b/",
         id="27-regex-even-backslashes-before-quote",
     ),
     pytest.param(
         {"sel": {"CommandLine|re": r"a\\\"b"}},
-        r"target.process.command_line = /a\\\"b/ nocase",
-        r"target.process.command_line != /a\\\"b/ nocase",
+        r"target.process.command_line = /a\\\"b/",
+        r"target.process.command_line != /a\\\"b/",
         id="27-regex-odd-backslashes-before-quote",
     ),
     pytest.param(
@@ -239,14 +239,14 @@ CASES = [
     ),
     pytest.param(
         {"sel": {"CommandLine|re|m": "a/b"}},
-        r"target.process.command_line = /(?m)a\/b/ nocase",
-        r"target.process.command_line != /(?m)a\/b/ nocase",
+        r"target.process.command_line = /(?m)a\/b/",
+        r"target.process.command_line != /(?m)a\/b/",
         id="27-regex-flag-m",
     ),
     pytest.param(
         {"sel": {"CommandLine|re|s": "a/b"}},
-        r"target.process.command_line = /(?s)a\/b/ nocase",
-        r"target.process.command_line != /(?s)a\/b/ nocase",
+        r"target.process.command_line = /(?s)a\/b/",
+        r"target.process.command_line != /(?s)a\/b/",
         id="27-regex-flag-s",
     ),
     pytest.param(
@@ -272,8 +272,8 @@ def test_regex_list_writes_each_value_as_its_own_literal(output_format):
     assert _convert(detection, "sel", output_format) == [
         _expected(
             output_format,
-            r"(target.process.command_line = /\d+/ nocase OR target.process.command_line = /b\/c/ nocase"
-            r" OR target.process.command_line = /d\\\/e/ nocase)",
+            r"(target.process.command_line = /\d+/ OR target.process.command_line = /b\/c/"
+            r" OR target.process.command_line = /d\\\/e/)",
         )
     ]
 

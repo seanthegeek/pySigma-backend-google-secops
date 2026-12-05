@@ -33,6 +33,7 @@ from sigma.types import (
     SigmaNumber,
     SigmaQueryExpression,
     SigmaRegularExpression,
+    SigmaRegularExpressionFlag,
     SigmaString,
     SpecialChars,
 )
@@ -470,8 +471,13 @@ class SecOpsBackend(TextQueryBackend):
             return _Comparison(field, "=", str(value))
         if isinstance(value, SigmaRegularExpression):
             # _regex_literal adds the / delimiters and rejects the patterns it can't write: see its docstring.
+            # A regular expression is case-sensitive unless the rule gave the i flag (|re|i), so nocase follows
+            # that flag (#76). convert_value_re also writes the flag inline as (?i).
             return _Comparison(
-                field, "=", _regex_literal(self.convert_value_re(value, state), getattr(cond, "source", None)), True
+                field,
+                "=",
+                _regex_literal(self.convert_value_re(value, state), getattr(cond, "source", None)),
+                SigmaRegularExpressionFlag.IGNORECASE in value.flags,
             )
         if isinstance(value, SigmaCIDRExpression):
             return _FunctionCall(self.convert_condition_field_eq_val_cidr(cond, state), self.not_token)

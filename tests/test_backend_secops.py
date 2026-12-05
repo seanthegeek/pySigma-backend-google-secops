@@ -160,7 +160,7 @@ def test_secops_regex_query(secops_backend: SecOpsBackend):
                 condition: sel
         """
         )
-    ) == ['target.process.command_line = /foo.*bar/ nocase AND target.process.pid = "pid:1234" nocase']
+    ) == ['target.process.command_line = /foo.*bar/ AND target.process.pid = "pid:1234" nocase']
 
 
 def test_secops_cidr_query(secops_backend: SecOpsBackend):
