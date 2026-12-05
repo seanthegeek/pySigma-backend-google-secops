@@ -86,6 +86,9 @@ SHAPES: dict[str, str] = {
     "enum startswith": "Protocol|startswith: ic",
     "enum re": "Protocol|re: 'ICMP|IGMP'",
     "enum any": "Protocol: '*'",
+    "enum null": "Protocol: null",
+    "enum exists": "Protocol|exists: true",
+    "enum re or unset": "Protocol|re: '^(TCP)?$'",
 }
 
 CONDITIONS = [
@@ -454,6 +457,11 @@ def _enum_expected(names: list[str], *, double_parens: bool = False) -> dict[str
     """
     pos = "(" + " OR ".join(f'PROTO = "{name}"' for name in names) + ")"
     neg = " AND ".join(f'PROTO != "{name}"' for name in names)
+    return _enum_texts(pos, neg, double_parens=double_parens)
+
+
+def _enum_texts(pos: str, neg: str, *, double_parens: bool = False) -> dict[str, str]:
+    """The expected text under each condition, given the text for sel (pos) and for not sel (neg)."""
     return {
         "sel": pos,
         "not sel": neg,
@@ -469,7 +477,7 @@ def _enum_expected(names: list[str], *, double_parens: bool = False) -> dict[str
     }
 
 
-# The names of the network.ip_protocol enum, in the schema's order, and "" for an empty field.
+# The names of the network.ip_protocol enum, in the schema's order.
 IP_PROTOCOLS = [
     "UNKNOWN_IP_PROTOCOL", "EIGRP", "ESP", "ETHERIP", "GRE", "ICMP", "ICMP6", "IGMP", "IP6IN4", "PIM", "SCTP",
     "TCP", "UDP", "VRRP",
@@ -477,7 +485,9 @@ IP_PROTOCOLS = [
 
 # On an enum field SecOps rejects a regular expression and nocase (#79, #33), so the backend matches the rule's value
 # against the enum's names and writes the names it matches as = "NAME". The wrong-case value tcp becomes "TCP",
-# ic* matches ICMP and ICMP6, and * matches every name and the empty field.
+# ic* matches ICMP and ICMP6, and * matches every name. The backend never writes "" on an enum field: an unset
+# enum field holds its first-listed name (#55), so null and exists compare with UNKNOWN_IP_PROTOCOL, and a pattern
+# that matches the empty string matches that name too.
 EXPECTED["enum value"] = {
     "sel": 'PROTO = "TCP"',
     "not sel": 'PROTO != "TCP"',
@@ -494,7 +504,10 @@ EXPECTED["enum value"] = {
 EXPECTED["enum list"] = _enum_expected(["TCP", "UDP"], double_parens=True)
 EXPECTED["enum startswith"] = _enum_expected(["ICMP", "ICMP6"])
 EXPECTED["enum re"] = _enum_expected(["ICMP", "ICMP6", "IGMP"])
-EXPECTED["enum any"] = _enum_expected([*IP_PROTOCOLS, ""])
+EXPECTED["enum any"] = _enum_expected(IP_PROTOCOLS)
+EXPECTED["enum null"] = _enum_texts('PROTO = "UNKNOWN_IP_PROTOCOL"', 'PROTO != "UNKNOWN_IP_PROTOCOL"')
+EXPECTED["enum exists"] = _enum_texts('PROTO != "UNKNOWN_IP_PROTOCOL"', 'PROTO = "UNKNOWN_IP_PROTOCOL"')
+EXPECTED["enum re or unset"] = _enum_expected(["UNKNOWN_IP_PROTOCOL", "TCP"])
 
 
 def _rule(sel: str, condition: str, sel3: str | None = None) -> str:
@@ -631,6 +644,15 @@ def test_query_matches_rule_on_sample_events(shape: str, condition: str):
     # The conversion has mapped the field names, so the tree uses the same names as the query.
     tree = _parsed_tree(collection)
     assert list(disagreements(tree, query, EVENTS)) == []
+
+
+# The positive conditions, checked for the enum shapes, whose positive text the backend writes in a way of its own.
+@pytest.mark.parametrize("condition", ["sel", "other and sel", "sel or other"])
+@pytest.mark.parametrize("shape", [shape for shape in SHAPES if shape.startswith("enum ")])
+def test_enum_query_matches_rule_on_sample_events_without_negation(shape: str, condition: str):
+    collection = SigmaCollection.from_yaml(_rule(SHAPES[shape], condition))
+    query = SecOpsBackend(secops_udm_pipeline()).convert(collection)[0]
+    assert list(disagreements(_parsed_tree(collection), query, EVENTS)) == []
 
 
 @pytest.mark.parametrize(

@@ -76,17 +76,24 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
     (De Morgan's laws), cancels a double negation, and turns a negated expansion (`|windash`, `|base64offset`) into
     an AND of negated values, until each negation applies to one field condition or one value list.
     `convert_condition_field_eq_val(cond, state, negated)` is the only place a field condition is negated: the value
-    writers in `_field_condition` return a `_Comparison`, written with the opposite operator when negated, or a
-    `_FunctionCall` (`|cidr`), written as `(NOT ...)`. A value whose writer returns plain text (a query expression)
-    raises `NotImplementedError` when negated. A negated value list goes through
-    `convert_condition_as_in_not_expression`. A condition a pipeline removed (`None` in the tree) is left out,
+    writers in `_field_condition` return a `_Comparison`, written with the opposite operator when negated, an
+    `_AnyOf` (several names on an enum field), written as `(field = "A" OR field = "B")` and when negated as
+    `field != "A" AND field != "B"`, or a `_FunctionCall` (`|cidr`), written as `(NOT ...)`. A value whose writer
+    returns plain text (a query expression) raises `NotImplementedError` when negated. A negated value list goes
+    through `convert_condition_as_in_not_expression`. A condition a pipeline removed (`None` in the tree) is left out,
     negated or not, as pySigma's base backend does.
   - Enum fields: `_field_condition` sends a condition on a field whose type in the UDM schema is an enum (looked up
     with `udm_field_type`) to `_enum_condition`, which never writes a regular expression or `nocase`. It matches the
     rule's value against the field's enum names and writes each matching name as `field = "NAME"`, in the schema's
     order, in parentheses joined with OR when there are several. A value list on an enum field is kept off the list
     writers by the `decide_convert_condition_as_in_expression` override, so each value comes back through
-    `_enum_condition`. An expansion (`|windash`, `|base64offset`) and a query expression skip it.
+    `_enum_condition`. An expansion (`|windash`, `|base64offset`) isn't sent there itself: pySigma writes it as an OR
+    of its values, and each value comes back through `_enum_condition`. A query expression keeps pySigma's writer.
+    `""` is never written on an enum field: `null`, an empty string and `|exists` compare with the field's first name
+    in the schema, and a pattern that also matches the empty string matches that first name too, because the backend
+    treats an unset enum field as holding its first name. That rests on a tenant check of `network.ip_protocol` only
+    (#55: `= ""` doesn't compile, and `= "UNKNOWN_IP_PROTOCOL"` finds events with no protocol) and on Google's pages,
+    quoted in `_enum_condition`'s docstring.
   - `output_format_processing_pipeline` adds the YARA-L pipeline when the `yara_l` format is requested.
   - It does not add the SecOps pipeline by itself (`requires_pipeline = True`). Callers pass
     `secops_udm_pipeline()`, or `-p secops_udm` in sigma-cli.
@@ -546,8 +553,10 @@ These rules come from bugs that reviews found in this package.
   would backtrack heavily in other engines; those pass through to the query unchanged. The one place this package
   runs a pattern from a rule is `SecOpsBackend._enum_names_matching`: on an enum field, a wildcard value or a `|re`
   pattern is matched against the schema's enum names (and the empty string) with pySigma's `RE2RegexEngine`, not
-  Python's `re`. A pattern that engine can't compile raises `SigmaFeatureNotSupportedByBackendError`. Elsewhere the
-  package's own regexes have fixed patterns, such as the detection-name check in `transformations.py`.
+  Python's `re`. A pattern that engine can't compile, or that can't be encoded as UTF-8 (a lone surrogate), raises
+  `SigmaFeatureNotSupportedByBackendError`. Elsewhere the package's own regexes have fixed patterns:
+  `FIELD_NAME_PATTERN` in `sigma/backends/secops/secops.py`, and `_EVENT_TYPE_NAME`, `_EVENT_TYPE_CONDITION`,
+  `_RULE_NAME_OTHER_CHARS` and `_ATTACK_TECHNIQUE` in `sigma/pipelines/secops/postprocessing.py`.
 - **Escaping:** the code that writes text from a rule's values into the query, all in
   `sigma/backends/secops/secops.py` unless noted (the same list is in a comment above the helpers there):
   - a string value without wildcards: `_string_literal`, a double-quoted string escaping `\` and `"`, written by
@@ -559,7 +568,7 @@ These rules come from bugs that reviews found in this package.
   - a `|re` pattern: `SecOpsBackend.convert_value_re`, which keeps each existing backslash pair as written and puts a
     backslash before a `"` or `/` that isn't already escaped; it rejects `\Q...\E`;
   - a value on an enum field: `SecOpsBackend._enum_condition`, which writes only names from the field's list in
-    `udm_field_schema.json` (and `""`), through `quoted_string`;
+    `udm_field_schema.json`, through `quoted_string`, and never `""`;
   - a number: `str()` of the number;
   - a `|cidr` value: `SecOpsBackend.convert_condition_field_eq_val_cidr`, which writes the network in Python's
     notation and rejects an IPv6 scope ID.

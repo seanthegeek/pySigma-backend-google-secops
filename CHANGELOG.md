@@ -124,15 +124,23 @@ by AttackIQ as `pysigma-backend-secops`.
     ([#77](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/77));
   - a list of values, a wildcard value (`contains`, `startswith`, `endswith`, `*`, `?`) and a `|re` pattern are
     written as `(field = "A" OR field = "B")` for the names they match, or as `field != "A" AND field != "B"` when
-    negated, instead of one regular expression such as `/A|B/ nocase`. A pattern that also matches the empty string
-    adds `field = ""`;
-  - no `nocase` is written on an enum field. 1.0.0 skipped `nocase` only for a fixed list of field names that
-    were compared with the field's name, which missed enum fields whose name differs from their type's name, such as
-    `security_result.severity`;
+    negated, instead of one regular expression such as `/A|B/ nocase`;
+  - no `nocase` is written on an enum field. 1.0.0 left `nocase` out only of a quoted value without wildcards, and
+    only when the field's name was the name of one of the schema's enumerated types, which missed enum fields whose
+    type has a different name, such as `security_result.severity`; its regular expressions, `contains`,
+    `startswith`, `endswith` and value lists always had `nocase`;
+  - `""` is never written on an enum field. On a SecOps tenant `network.ip_protocol = ""` doesn't compile, and
+    `network.ip_protocol = "UNKNOWN_IP_PROTOCOL"` finds events that have no protocol (#55); Google documents that
+    "When fields are omitted, they default to their zero values"
+    ([yara-l-best-practices](https://docs.cloud.google.com/chronicle/docs/detection/yara-l-best-practices)) and
+    that an enumerated type's zero value is "the value in position `0`"
+    ([match-syntax](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax)). So `null`, an empty string
+    and `|exists` compare with the field's first name in the schema, and a wildcard or `|re` pattern that also matches
+    the empty string matches that first name too. Only `network.ip_protocol` was checked on a tenant; the backend
+    uses each enum field's first name the same way;
   - a value that matches none of the field's names, a value with a non-ASCII character that isn't `|cased`, and a
     number, comparison, boolean, `|cidr` or field reference value on an enum field raise
-    `SigmaFeatureNotSupportedByBackendError`. `null`, an empty string and `|exists` still write a comparison with
-    `""`, which hasn't been checked on a tenant for enum fields (#55).
+    `SigmaFeatureNotSupportedByBackendError`.
 
   On SigmaHQ's `rules/` directory, two rules change: `net_connection_win_office_outbound_non_local_ip.yml` and
   `net_connection_win_rdp_outbound_over_non_standard_tools.yml`, where `network.ip_protocol != "tcp"` or `"udp"`

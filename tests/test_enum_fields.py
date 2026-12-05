@@ -9,6 +9,7 @@ other than strings, regular expressions, null and exists, is rejected.
 Every expected query below is compared whole, in both output formats and under four conditions.
 """
 
+import copy
 import re
 
 import pytest
@@ -120,15 +121,24 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
     "contains": ("Protocol|contains: p", _one_of(PROTOCOL, *(name for name in ALL_PROTOCOLS if name != "GRE"))),
     "single-character wildcard": ("Protocol: 'icmp?'", _one_of(PROTOCOL, "ICMP6")),
     "cased wildcard": ("Protocol|cased|startswith: IC", _one_of(PROTOCOL, "ICMP", "ICMP6")),
-    # A pattern that matches every name is accepted (decision D3). It also matches the empty string, so it
-    # matches an empty field too: "" comes after the names.
-    "wildcard matching everything": ("Protocol: '*'", _one_of(PROTOCOL, *ALL_PROTOCOLS, "")),
-    "contains empty string": ("Protocol|contains: ''", _one_of(PROTOCOL, *ALL_PROTOCOLS, "")),
-    "re matching everything": ("Protocol|re: '.*'", _one_of(PROTOCOL, *ALL_PROTOCOLS, "")),
-    # A pattern that matches only the empty string writes the comparison with "" alone.
-    "re matching only the empty string": ("Protocol|re: '^$'", _one_of(PROTOCOL, "")),
-    "re matching a name or the empty string": ("Protocol|re: '^(TCP)?$'", _one_of(PROTOCOL, "TCP", "")),
-    "cased wildcard matching everything": ("Protocol|cased: '*'", _one_of(PROTOCOL, *ALL_PROTOCOLS, "")),
+    # A pattern that matches every name is accepted (decision D3). The backend never writes "" on an enum field:
+    # an unset enum field holds its first-listed name (#55), so a pattern that matches the empty string matches
+    # the first name too, added in the schema's order and only once.
+    "wildcard matching everything": ("Protocol: '*'", _one_of(PROTOCOL, *ALL_PROTOCOLS)),
+    "contains empty string": ("Protocol|contains: ''", _one_of(PROTOCOL, *ALL_PROTOCOLS)),
+    "re matching everything": ("Protocol|re: '.*'", _one_of(PROTOCOL, *ALL_PROTOCOLS)),
+    "cased wildcard matching everything": ("Protocol|cased: '*'", _one_of(PROTOCOL, *ALL_PROTOCOLS)),
+    # A pattern that matches only the empty string writes the first name alone.
+    "re matching only the empty string": ("Protocol|re: '^$'", _one_of(PROTOCOL, "UNKNOWN_IP_PROTOCOL")),
+    # The first name comes first, in the schema's order, though the pattern names TCP first.
+    "re matching a name or the empty string": (
+        "Protocol|re: '^(TCP)?$'",
+        _one_of(PROTOCOL, "UNKNOWN_IP_PROTOCOL", "TCP"),
+    ),
+    "re matching the empty string on another enum field": (
+        "Initiated|re: '^(OUT)?$'",
+        _one_of(DIRECTION, "UNKNOWN_DIRECTION"),
+    ),
     # |re is an unanchored search, case-sensitive unless the rule gives the i flag.
     "re unanchored": ("Protocol|re: 'IP'", _one_of(PROTOCOL, "UNKNOWN_IP_PROTOCOL", "ETHERIP", "IP6IN4")),
     "re anchored": ("Protocol|re: '^IP'", _one_of(PROTOCOL, "IP6IN4")),
@@ -154,11 +164,17 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
     ),
     # The one enum name with a space, written through the quoted-string writer.
     "name with a space": ("principal.platform: 'google cloud'", _one_of("principal.platform", "Google Cloud")),
-    # Null, an empty string and exists keep the comparison with "" (decision D1).
-    "null": ("Protocol: null", (f'{PROTOCOL} = ""', f'{PROTOCOL} != ""')),
-    "empty string": ("Protocol: ''", (f'{PROTOCOL} = ""', f'{PROTOCOL} != ""')),
-    "exists true": ("Protocol|exists: true", (f'{PROTOCOL} != ""', f'{PROTOCOL} = ""')),
-    "exists false": ("Protocol|exists: false", (f'{PROTOCOL} = ""', f'{PROTOCOL} != ""')),
+    # Null, an empty string and exists compare with the field's first-listed name, which an unset enum field
+    # holds (#55); SecOps doesn't compile = "" on an enum field.
+    "null": ("Protocol: null", _one_of(PROTOCOL, "UNKNOWN_IP_PROTOCOL")),
+    "empty string": ("Protocol: ''", _one_of(PROTOCOL, "UNKNOWN_IP_PROTOCOL")),
+    "cased empty string": ("Protocol|cased: ''", _one_of(PROTOCOL, "UNKNOWN_IP_PROTOCOL")),
+    "exists true": (
+        "Protocol|exists: true",
+        (f'{PROTOCOL} != "UNKNOWN_IP_PROTOCOL"', f'{PROTOCOL} = "UNKNOWN_IP_PROTOCOL"'),
+    ),
+    "exists false": ("Protocol|exists: false", _one_of(PROTOCOL, "UNKNOWN_IP_PROTOCOL")),
+    "null on another enum field": ("Initiated: null", _one_of(DIRECTION, "UNKNOWN_DIRECTION")),
 }
 
 
@@ -221,7 +237,7 @@ def _no_match(described: str, field: str = PROTOCOL) -> str:
 def _non_ascii(described: str) -> str:
     return (
         f"{described} has a character outside ASCII, so it matches none of the names of the enum field "
-        f"{PROTOCOL!r} (a value is compared ignoring case only for ASCII text; use |cased to compare it exactly)"
+        f"{PROTOCOL!r} (a value is compared with the names ignoring case only for ASCII text)"
     )
 
 
@@ -247,6 +263,13 @@ REJECTED: dict[str, tuple[str, str]] = {
     "long s": ("Protocol: '\u017fctp'", _non_ascii("Value '\u017fctp'")),
     # RE2's case-insensitive matching would match the long s with S; the ASCII check comes first.
     "long s wildcard": ("Protocol|startswith: '\u017f'", _non_ascii("Value '\u017f*'")),
+    # A lone surrogate can't be encoded as UTF-8 for RE2, which would raise UnicodeEncodeError. Without |cased
+    # the ASCII check rejects it first, so only a cased wildcard reaches the engine.
+    "lone surrogate in a cased wildcard": (
+        'Protocol|cased|contains: "\\uD800"',
+        f"Value '*\\ud800*' on the enum field {PROTOCOL!r} contains a character that can't be encoded as UTF-8 "
+        "(a lone surrogate, '\\ud800'), so it can't be matched against the field's names",
+    ),
     # One bad value in a list rejects the rule, and the message names that value.
     "list with one bad value": ("Protocol: [tcp, nope, udp]", _no_match("Value 'nope'")),
     # Each value a |windash expansion gives goes through the same matching.
@@ -291,6 +314,7 @@ def test_regex_re2_cannot_compile_is_rejected_with_a_clean_error(output_format: 
         ("Protocol: tcpx", None),
         ("Protocol: [tcp, nope]", None),
         ("Protocol: 6", None),
+        ('Protocol|cased|contains: "\\uD800"', None),
         ("Protocol|re: '(?=T)TCP'", TrustedPolicy),
     ],
 )
@@ -301,3 +325,18 @@ def test_rejection_names_the_rule_file(tmp_path, sel: str, policy: SigmaPolicy |
         SecOpsBackend(secops_udm_pipeline()).convert(rule)
     assert error.value.source == source
     assert str(error.value).endswith(f" in {tmp_path / 'rule.yml'}")
+
+
+def test_enum_without_names_is_rejected() -> None:
+    # Every enum in the bundled schema has names, but the schema is a class attribute an operator can replace.
+    # With no names there is no first name to stand for an unset field, so even null is rejected.
+    schema = copy.deepcopy(SecOpsBackend.udm_schema)
+    schema["Enums"]["network.ip_protocol"] = []
+
+    class Backend(SecOpsBackend):
+        udm_schema = schema
+
+    rule = SigmaCollection.from_yaml(RULE.format(sel="Protocol: null", condition="sel"))
+    message = f"The enum field {PROTOCOL!r} has no names in the UDM schema, so no condition on it can be written"
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="^" + re.escape(message) + "$"):
+        Backend(secops_udm_pipeline()).convert(rule)

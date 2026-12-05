@@ -64,7 +64,8 @@ SAMPLES: dict[str, list[str | int]] = {
     "target.port": [80, 443, 1000, 1023, 1024, 1025, 2000],
     "target.ip": ["10.1.1.1", "192.168.1.1", "8.8.8.8"],
     "principal.user.userid": ["alice", "bob", "carol"],
-    # Every name of the network.ip_protocol enum (udm_field_schema.json), and an empty (unset) field.
+    # Every name of the network.ip_protocol enum (udm_field_schema.json). There is no "" sample: an unset enum field
+    # holds its first-listed name (see UNSET_ENUM_NAMES), so the first name stands for an unset field too.
     "network.ip_protocol": [
         "UNKNOWN_IP_PROTOCOL",
         "EIGRP",
@@ -80,9 +81,16 @@ SAMPLES: dict[str, list[str | int]] = {
         "TCP",
         "UDP",
         "VRRP",
-        "",
     ],
 }
+
+# The enum fields in SAMPLES and the first name their enum lists, which an unset field holds. On a SecOps tenant,
+# network.ip_protocol = "" doesn't compile and network.ip_protocol = "UNKNOWN_IP_PROTOCOL" finds events that have no
+# protocol (#55). SecOps can't tell an unset field from one set to its first name, so the Sigma side treats an event
+# with the first name as possibly unset: null, an empty string and exists: false match it, exists: true doesn't, and
+# a string or regular expression matches it when it matches either the name or the empty string. The query side
+# rejects a comparison with "" on these fields (_compare), which SecOps doesn't compile.
+UNSET_ENUM_NAMES: dict[str, str] = {"network.ip_protocol": "UNKNOWN_IP_PROTOCOL"}
 
 
 def sample_events() -> list[Event]:
@@ -103,6 +111,17 @@ def _leaf_matches(cond: ConditionFieldEqualsValueExpression, event: Event) -> bo
     value, actual = cond.value, event[cond.field]
     if isinstance(value, SigmaExpansion):
         return any(_leaf_matches(ConditionFieldEqualsValueExpression(cond.field, v), event) for v in value.values)
+    if UNSET_ENUM_NAMES.get(cond.field) == actual:
+        # The field may be unset (see UNSET_ENUM_NAMES).
+        if isinstance(value, SigmaNull):
+            return True
+        if isinstance(value, SigmaExists):
+            return not value
+        return _value_matches(value, actual) or _value_matches(value, "")
+    return _value_matches(value, actual)
+
+
+def _value_matches(value: object, actual: str | int) -> bool:
     if isinstance(value, SigmaCasedString):
         return _sigma_string_matches(value, str(actual), cased=True)
     if isinstance(value, SigmaString):
@@ -126,6 +145,7 @@ def _leaf_matches(cond: ConditionFieldEqualsValueExpression, event: Event) -> bo
     # Null and exists both mean a comparison with the empty string, on both sides: here null and exists: false are
     # == "" and exists: true is != "", and the query side reads the backend's = "" and != "" as the same tests
     # (_compare). The sample events have no missing fields, so neither side tells a missing field from an empty one.
+    # An enum field is different: see UNSET_ENUM_NAMES and _leaf_matches.
     if isinstance(value, SigmaNull):
         return actual == ""
     if isinstance(value, SigmaExists):
@@ -175,6 +195,8 @@ def _compare(match: re.Match[str], event: Event) -> bool:
     if match["cf"]:
         return ipaddress.ip_address(str(event[match["cf"]])) in ipaddress.ip_network(match["cv"])
     actual, operator, literal, nocase = event[match["f"]], match["op"], match["v"], bool(match["nc"])
+    if literal == '""' and match["f"] in UNSET_ENUM_NAMES:
+        raise UnsupportedQuery(f'SecOps doesn\'t compile a comparison with "" on an enum field: {match[0]!r}')
     if literal.startswith('"'):
         text = re.sub(r"\\(.)", r"\1", literal[1:-1])
         left, right = (str(actual).casefold(), text.casefold()) if nocase else (str(actual), text)

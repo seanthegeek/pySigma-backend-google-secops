@@ -51,7 +51,8 @@ FIELD_NAME_PATTERN = re.compile(r"(?:\$[A-Za-z_][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-
 # quotes or its /.../ delimiters and add query syntax of its own. On a field whose type in the UDM
 # schema is an enum, none of the writers below is used: SecOpsBackend._enum_condition matches the
 # value against the field's names from udm_field_schema.json and writes only those names, through
-# quoted_string, or "" for null, an empty string and exists. Everywhere else:
+# quoted_string; it never writes "" there (null, an empty string and exists use the field's first
+# name). Everywhere else:
 # - a string value without wildcards: _string_literal, which writes it through quoted_string
 #   (sigma/pipelines/secops/quoting.py);
 # - a string value with wildcards: _regex_body and _anchored;
@@ -272,7 +273,9 @@ class SecOpsBackend(TextQueryBackend):
       field's names, with the RE2 engine for wildcards and |re, and writes the names it matches as
       field = "NAME", or (field = "A" OR field = "B") for several. A value list on an enum field
       becomes one such condition per value. A value that matches no name, or a value type other than
-      strings, regular expressions, null and exists, is rejected (see _enum_condition).
+      strings, regular expressions, null and exists, is rejected. "" is never written on an enum
+      field: the backend treats an unset one as holding its first-listed name, which null, an
+      empty string and exists compare with (see _enum_condition).
     - Forward slashes delimit regex in UDM, so values written inside a regex escape them.
     - The aim is to write nocase wherever Sigma's meaning is case-insensitive and SecOps allows it, so
       those comparisons don't depend on UDM search's case-sensitivity toggle (case-insensitive by default).
@@ -281,8 +284,9 @@ class SecOpsBackend(TextQueryBackend):
       b) is (NOT a) AND (NOT b)), a double negation cancels, and a negated expansion such as
       |windash becomes an AND of its negated values. Each negated field condition is then
       written with the opposite operator (= and !=, < and >=, > and <=; exists and null swap
-      = "" and != ""), a negated |cidr value as (NOT net.ip_in_range_cidr(...)), and a negated
-      value list as one != regex per value, joined with AND. A condition with no opposite form
+      = "" and != "", or on an enum field = and != of its first name), a negated |cidr value as
+      (NOT net.ip_in_range_cidr(...)), and a negated value list as one != regex per value, joined
+      with AND. A condition with no opposite form
       raises NotImplementedError.
     - The notes inherited from AttackIQ say that UDM search matches only the first condition
       under a NOT and gives inconsistent results for NOT compared with !=. That is why the
@@ -536,24 +540,35 @@ class SecOpsBackend(TextQueryBackend):
           with |cased it must equal the name exactly;
         - a string with wildcards (including contains, startswith and endswith) is turned into an anchored
           pattern, as for other fields, and matches every name the pattern matches, ignoring case for ASCII text
-          unless the value is |cased (a value with other characters matches nothing unless it is |cased);
+          unless the value is |cased (without |cased, a value with any other character matches no name);
         - a |re pattern matches every name it finds a match in, as an unanchored search, case-sensitive unless
           the rule gives the i flag. Here the ASCII-only rule doesn't apply: the i, m and s flags mean what they
           mean in RE2, whose case-insensitive matching follows Unicode case folding (so |re|i with a long s,
           U+017F, matches names containing S).
 
         Plain values and wildcards are matched ignoring case for ASCII text only; |re follows RE2's semantics.
-        A wildcard or |re pattern that also matches the empty string matches an empty field too, so "" is
-        added after the names it matches (field = "" in the OR; negated, field != "" in the AND). It is decided
-        the same way as the names, by running the compiled pattern on "". A pattern that matches only "" writes
-        field = "" alone. A plain value matches "" only when it is the empty string itself (see below).
+
+        The backend treats an enum field that isn't set as holding its first-listed name, never "": on a tenant,
+        network.ip_protocol = "" doesn't compile, and network.ip_protocol = "UNKNOWN_IP_PROTOCOL" finds events that
+        have no protocol (#55). Google documents that "When fields are omitted, they default to their zero values"
+        (https://docs.cloud.google.com/chronicle/docs/detection/yara-l-best-practices) and that an enumerated
+        type's zero value is "the value in position `0`"
+        (https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax). Only network.ip_protocol was checked
+        on a tenant; the backend applies the same rule to every enum field, using the first name the schema lists
+        for it. So:
+
+        - null and an empty string are written as field = "FIRST", and exists as field != "FIRST" (exists: false
+          as field = "FIRST"), where FIRST is the field's first name in the schema;
+        - a wildcard or |re pattern that also matches the empty string, found by running the compiled pattern on
+          "", matches the first name too, which is added unless the pattern already matched it. A pattern that
+          matches only "" writes field = "FIRST" alone.
 
         Every pattern runs on the RE2 engine, which takes time in proportion to the length of the text and
         never backtracks, so a pattern from a rule can't make the conversion hang. Python's re would, for example
         on ([A-Z_]+)+! against the event type names.
 
-        One matching name (or "") is written as field = "NAME", several as an _AnyOf, in the schema's order.
-        Null, an empty string and exists keep the comparison with "" that other fields get. Every other value
+        One matching name is written as field = "NAME", several as an _AnyOf, in the schema's order and each
+        name once. The backend never writes "" on an enum field. Every other value
         type (numbers, comparisons, CIDR, booleans, field references, and any type a later pySigma adds) is
         rejected, as is a value that matches no name, with SigmaFeatureNotSupportedByBackendError. The error
         names the UDM field without the yara_l prefix, so both output formats give the same message.
@@ -562,13 +577,21 @@ class SecOpsBackend(TextQueryBackend):
         source = getattr(cond, "source", None)
         field = self.escape_and_quote_field(cond.field)
         udm_field = strip_event_variable(cond.field)
-        if isinstance(value, SigmaNull):
-            return _Comparison(field, "=", '""')
-        if isinstance(value, SigmaExists):
-            return _Comparison(field, "!=" if value else "=", '""')
-        if isinstance(value, SigmaString) and not value.s:
-            return _Comparison(field, "=", '""')
         names = enum_type.enum_names
+        if not names:
+            # Every enum in the bundled schema has names; this keeps a schema without them from writing "".
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"The enum field {udm_field!r} has no names in the UDM schema, so no condition on it can be written",
+                source=source,
+            )
+        # The backend treats an unset enum field as holding its first-listed name (see the docstring).
+        unset = quoted_string(names[0], source)
+        if isinstance(value, SigmaNull):
+            return _Comparison(field, "=", unset)
+        if isinstance(value, SigmaExists):
+            return _Comparison(field, "!=" if value else "=", unset)
+        if isinstance(value, SigmaString) and not value.s:
+            return _Comparison(field, "=", unset)
         if isinstance(value, SigmaRegularExpression):
             pattern = str(value.regexp)
             flags = 0
@@ -621,7 +644,7 @@ class SecOpsBackend(TextQueryBackend):
     ) -> SigmaFeatureNotSupportedByBackendError:
         return SigmaFeatureNotSupportedByBackendError(
             f"{described} has a character outside ASCII, so it matches none of the names of the enum field "
-            f"{udm_field!r} (a value is compared ignoring case only for ASCII text; use |cased to compare it exactly)",
+            f"{udm_field!r} (a value is compared with the names ignoring case only for ASCII text)",
             source=source,
         )
 
@@ -636,11 +659,23 @@ class SecOpsBackend(TextQueryBackend):
     ) -> list[str]:
         """The names a pattern from a rule finds a match in, using the RE2 engine (see _enum_condition).
 
-        "" comes last when the pattern also matches the empty string, which stands for an empty field.
+        A pattern that also matches the empty string matches the first name too, because the backend treats an
+        unset enum field as holding its first name (see _enum_condition). The result keeps the schema's order,
+        each name once.
 
         flags are Python re flags (IGNORECASE, MULTILINE, DOTALL), which pySigma's RE2RegexEngine writes as an
-        inline (?ims) prefix. A pattern RE2 can't compile raises SigmaFeatureNotSupportedByBackendError.
+        inline (?ims) prefix. A pattern RE2 can't compile raises SigmaFeatureNotSupportedByBackendError,
+        and so does one that can't be encoded as UTF-8 (a lone surrogate, which the google-re2 binding would
+        reject with UnicodeEncodeError).
         """
+        try:
+            pattern.encode("utf-8")
+        except UnicodeEncodeError as error:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"{described} on the enum field {udm_field!r} contains a character that can't be encoded as UTF-8 "
+                f"(a lone surrogate, {pattern[error.start]!r}), so it can't be matched against the field's names",
+                source=source,
+            ) from error
         try:
             compiled = _ENUM_PATTERN_ENGINE.compile(pattern, flags)
         except _ENUM_PATTERN_ENGINE.error as error:
@@ -653,10 +688,12 @@ class SecOpsBackend(TextQueryBackend):
                 f"backend uses to match it against the field's names: {detail}",
                 source=source,
             ) from error
-        matching = [name for name in names if compiled.search(name) is not None]
-        if compiled.search("") is not None:
-            matching.append("")
-        return matching
+        matches_empty = compiled.search("") is not None
+        return [
+            name
+            for position, name in enumerate(names)
+            if compiled.search(name) is not None or (position == 0 and matches_empty)
+        ]
 
     def convert_condition_or(self, cond: ConditionOR, state: ConversionState) -> str | DeferredQueryExpression | None:
         """Conversion of OR conditions.

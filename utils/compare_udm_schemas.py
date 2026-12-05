@@ -17,14 +17,21 @@ for the same type. This script compares what matters to the pipeline instead:
   Noun type, for example, under the first noun in alphabetical order (``about``). The script
   checks every name it lists with ``is_valid_udm_field`` against both schemas.
 - **Field types.** A field both schemas accept whose type differs, for example a ``string``
-  that became an enumerated type.
-- **Enumerated types.** Names added or removed, and values added or removed in each.
-- **Enumerated type names that are also field names.** The backend used to leave out ``nocase``
-  for a field whose name was also the name of an enumerated type in the schema. It now checks a
-  fixed list instead (``NOCASE_EXEMPT_FIELDS`` in ``sigma/backends/secops/secops.py``), so a
-  change here no longer changes the generated queries. It still matters to issue #33, whose fix
-  will decide ``nocase`` from the schema: each name listed here is a field that fix will treat
-  as an enum field.
+  that became an enumerated type. Such a change can change the generated queries: the backend
+  writes a condition on a field whose type is an enumerated type as comparisons with that
+  type's values, without ``nocase`` and never as a regular expression
+  (``SecOpsBackend._enum_condition`` in ``sigma/backends/secops/secops.py``), so a field that
+  becomes or stops being an enumerated type is written differently.
+- **Enumerated types.** Names added or removed, and values added or removed in each. These can
+  change the generated queries too: a rule's value on an enum field is matched against its
+  type's values, and a value that matches none is rejected. The backend also writes null, an
+  empty string and ``exists`` on an enum field with the type's first value, but this report
+  lists only values added or removed, not a change in their order, so a new first value shows
+  up only if it was added.
+- **Enumerated type names that are also field names.** Many enumerated types are named like a
+  field (``network.ip_protocol``), and this lists the type names that are also valid field
+  names. The backend decides which fields are enum fields from each field's type, not from
+  these names, so a change here doesn't change the generated queries by itself.
 - **Grouped fields:** aliases added or removed, and the fields added to or removed from each
   alias both schemas have. The validator checks only alias names, so the fields covered don't
   change which names are accepted.

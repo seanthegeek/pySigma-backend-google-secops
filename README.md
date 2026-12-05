@@ -632,21 +632,30 @@ matches as `field = "NAME"`, in the schema's order, in parentheses joined with `
 | `Protocol: tcp` | `network.ip_protocol = "TCP"` |
 | `Protocol: [tcp, udp]` | `(network.ip_protocol = "TCP" OR network.ip_protocol = "UDP")` |
 | `Protocol\|startswith: ic` | `(network.ip_protocol = "ICMP" OR network.ip_protocol = "ICMP6")` |
-| `Protocol\|re: 'TCP\|^$'` | `(network.ip_protocol = "TCP" OR network.ip_protocol = "")` |
+| `Protocol\|re: 'TCP\|^$'` | `(network.ip_protocol = "UNKNOWN_IP_PROTOCOL" OR network.ip_protocol = "TCP")` |
+| `Protocol: null` | `network.ip_protocol = "UNKNOWN_IP_PROTOCOL"` |
 | `Protocol: [tcp, udp]` under `not` | `network.ip_protocol != "TCP" AND network.ip_protocol != "UDP"` |
 
 - A value is compared with the names ignoring case, so `tcp` is written as `"TCP"`. With the `cased` modifier it must
-  equal a name exactly. Without `cased`, only ASCII letters are compared ignoring case, and a value with any other
-  character is an error.
+  equal a name exactly. Without `cased`, a value that contains a character outside ASCII is an error: case is
+  ignored only for ASCII text, so look-alikes such as the Kelvin sign (which lower-cases to `k`) match no name.
 - Wildcards and `contains`, `startswith` and `endswith` match every name the pattern matches, in the same way.
 - A `|re` pattern matches every name it finds a match in anywhere in the name, case-sensitively unless it has the `i`
-  flag. The pattern runs on pySigma's RE2 engine, the same one pySigma uses to check rule patterns by default.
-- A pattern that also matches the empty string (a wildcard `*`, or `|re` patterns such as `^$` or `.*`) adds
-  `field = ""` after the names it matches, for an event where the field is empty. Whether SecOps accepts `= ""` on an
-  enum field hasn't been checked on a tenant
-  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)), and neither has whether it matches
-  an event where the field isn't set.
-- `null` and an empty string write `field = ""`, and `|exists` writes `field != ""` or `field = ""`.
+  flag. The pattern runs on pySigma's RE2 engine, the same one pySigma uses to check rule patterns by default, and its
+  flags mean what they mean in RE2: `i` follows RE2's Unicode case folding, so the ASCII-only rule above doesn't apply.
+- The backend never writes `""` on an enum field. It treats an enum field that isn't set as holding the first name
+  its list gives, such as `UNKNOWN_IP_PROTOCOL`: on a SecOps tenant, `network.ip_protocol = ""` doesn't compile, and
+  `network.ip_protocol = "UNKNOWN_IP_PROTOCOL"` finds events that have no protocol
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). Google's YARA-L documentation says
+  "When fields are omitted, they default to their zero values"
+  ([yara-l-best-practices](https://docs.cloud.google.com/chronicle/docs/detection/yara-l-best-practices)), and gives an
+  enumerated type's zero value as "the value in position `0`"
+  ([match-syntax](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax)). Only `network.ip_protocol` was
+  checked on a tenant; the backend uses each enum field's first name in the bundled schema the same way. So:
+  - `null` and an empty string write `field = "FIRST"`, and `|exists: true` writes `field != "FIRST"` (`false` writes
+    `field = "FIRST"`), where `FIRST` is the field's first name;
+  - a wildcard or `|re` pattern that also matches the empty string (such as `*`, `|contains: ''`, `.*` or `^$`)
+    matches the first name too, so `*` writes every name once, and `^$` writes only `field = "FIRST"`.
 - These are errors (`SigmaFeatureNotSupportedByBackendError`): a value that
   matches none of the field's names, and a number, comparison (`|lt`, `|gt` and so on), boolean, `|cidr` or field
   reference value.
