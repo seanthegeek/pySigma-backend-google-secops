@@ -617,6 +617,41 @@ first type wins.
   tracked in [#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55).
 - Set `prepend_metadata=False` (see [Pipeline Args](#-pipeline-args)) to write no filter at all.
 
+### Enum fields
+
+Some UDM fields hold one name from a fixed list, such as `network.ip_protocol` (Sigma's `Protocol`), which holds `TCP`,
+`UDP`, `ICMP` and so on. The backend finds these fields from the type the bundled UDM schema gives them. On a Google
+SecOps tenant, a regular expression on one of them is rejected in UDM search and YARA-L
+([#79](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/79)), and so is `nocase`
+([#33](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/33)). So on an enum field the backend
+doesn't write either. It compares the rule's value with the field's names in the schema and writes each name that
+matches as `field = "NAME"`, in the schema's order, in parentheses joined with `OR` when several match.
+
+| Rule | Query (`prepend_metadata=False`) |
+| --- | --- |
+| `Protocol: tcp` | `network.ip_protocol = "TCP"` |
+| `Protocol: [tcp, udp]` | `(network.ip_protocol = "TCP" OR network.ip_protocol = "UDP")` |
+| `Protocol\|startswith: ic` | `(network.ip_protocol = "ICMP" OR network.ip_protocol = "ICMP6")` |
+| `Protocol\|re: 'TCP\|^$'` | `(network.ip_protocol = "TCP" OR network.ip_protocol = "")` |
+| `Protocol: [tcp, udp]` under `not` | `network.ip_protocol != "TCP" AND network.ip_protocol != "UDP"` |
+
+- A value is compared with the names ignoring case, so `tcp` is written as `"TCP"`. With the `cased` modifier it must
+  equal a name exactly. Without `cased`, only ASCII letters are compared ignoring case, and a value with any other
+  character is an error.
+- Wildcards and `contains`, `startswith` and `endswith` match every name the pattern matches, in the same way.
+- A `|re` pattern matches every name it finds a match in anywhere in the name, case-sensitively unless it has the `i`
+  flag. The pattern runs on pySigma's RE2 engine, the same one pySigma uses to check rule patterns by default.
+- A pattern that also matches the empty string (a wildcard `*`, or `|re` patterns such as `^$` or `.*`) adds
+  `field = ""` after the names it matches, for an event where the field is empty. Whether SecOps accepts `= ""` on an
+  enum field hasn't been checked on a tenant
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)), and neither has whether it matches
+  an event where the field isn't set.
+- `null` and an empty string write `field = ""`, and `|exists` writes `field != ""` or `field = ""`.
+- These are errors (`SigmaFeatureNotSupportedByBackendError`): a value that
+  matches none of the field's names, and a number, comparison (`|lt`, `|gt` and so on), boolean, `|cidr` or field
+  reference value.
+- A list of values on an enum field is written as separate conditions, not as one regular expression.
+
 ## Google SecOps limitations
 
 These come from how Google SecOps stores and searches events, not from this backend, so a converted query can't work

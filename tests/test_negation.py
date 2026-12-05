@@ -50,6 +50,7 @@ FIELDS = {
     "USER": "principal.user.userid",  # User
     "PORT": "target.port",  # DestinationPort
     "IP": "target.ip",  # DestinationIp
+    "PROTO": "network.ip_protocol",  # Protocol, an enum field
 }
 
 # The value shapes under test, each the body of the "sel" section. |neq negates the section itself.
@@ -80,6 +81,11 @@ SHAPES: dict[str, str] = {
     "windash": "Image|windash|contains: ' -c '",
     "number list": "DestinationPort: [80, 443]",
     "string list": "Image: ['a.exe', 'b.exe']",
+    "enum value": "Protocol: tcp",
+    "enum list": "Protocol: [tcp, udp]",
+    "enum startswith": "Protocol|startswith: ic",
+    "enum re": "Protocol|re: 'ICMP|IGMP'",
+    "enum any": "Protocol: '*'",
 }
 
 CONDITIONS = [
@@ -440,6 +446,57 @@ EXPECTED: dict[str, dict[str, str]] = {
 }
 
 
+def _enum_expected(names: list[str], *, double_parens: bool = False) -> dict[str, str]:
+    """The expected text for a shape that matches several enum names: an OR of = comparisons, one AND of != if negated.
+
+    The positive OR is written in parentheses. A rule that lists several values (double_parens) is an OR of separate
+    conditions, so under "other and not (not sel)" it gets a second pair of parentheses.
+    """
+    pos = "(" + " OR ".join(f'PROTO = "{name}"' for name in names) + ")"
+    neg = " AND ".join(f'PROTO != "{name}"' for name in names)
+    return {
+        "sel": pos,
+        "not sel": neg,
+        "other and not sel": f'USER = "alice" nocase AND {neg}',
+        "other or not sel": f'USER = "alice" nocase OR ({neg})',
+        "not (sel and other)": f'({neg}) OR (USER != "alice" nocase)',
+        "not (sel or other)": f'{neg} AND USER != "alice" nocase',
+        "not 1 of sel*": f'{neg} AND USER != "bob" nocase',
+        "not all of sel*": f'({neg}) OR (USER != "bob" nocase)',
+        "not (not sel)": pos,
+        "not (other and not sel)": f'(USER != "alice" nocase) OR {pos}',
+        "other and not (not sel)": f'USER = "alice" nocase AND {"(" + pos + ")" if double_parens else pos}',
+    }
+
+
+# The names of the network.ip_protocol enum, in the schema's order, and "" for an empty field.
+IP_PROTOCOLS = [
+    "UNKNOWN_IP_PROTOCOL", "EIGRP", "ESP", "ETHERIP", "GRE", "ICMP", "ICMP6", "IGMP", "IP6IN4", "PIM", "SCTP",
+    "TCP", "UDP", "VRRP",
+]  # fmt: skip
+
+# On an enum field SecOps rejects a regular expression and nocase (#79, #33), so the backend matches the rule's value
+# against the enum's names and writes the names it matches as = "NAME". The wrong-case value tcp becomes "TCP",
+# ic* matches ICMP and ICMP6, and * matches every name and the empty field.
+EXPECTED["enum value"] = {
+    "sel": 'PROTO = "TCP"',
+    "not sel": 'PROTO != "TCP"',
+    "other and not sel": 'USER = "alice" nocase AND PROTO != "TCP"',
+    "other or not sel": 'USER = "alice" nocase OR (PROTO != "TCP")',
+    "not (sel and other)": '(PROTO != "TCP") OR (USER != "alice" nocase)',
+    "not (sel or other)": 'PROTO != "TCP" AND USER != "alice" nocase',
+    "not 1 of sel*": 'PROTO != "TCP" AND USER != "bob" nocase',
+    "not all of sel*": '(PROTO != "TCP") OR (USER != "bob" nocase)',
+    "not (not sel)": 'PROTO = "TCP"',
+    "not (other and not sel)": '(USER != "alice" nocase) OR PROTO = "TCP"',
+    "other and not (not sel)": 'USER = "alice" nocase AND PROTO = "TCP"',
+}
+EXPECTED["enum list"] = _enum_expected(["TCP", "UDP"], double_parens=True)
+EXPECTED["enum startswith"] = _enum_expected(["ICMP", "ICMP6"])
+EXPECTED["enum re"] = _enum_expected(["ICMP", "ICMP6", "IGMP"])
+EXPECTED["enum any"] = _enum_expected([*IP_PROTOCOLS, ""])
+
+
 def _rule(sel: str, condition: str, sel3: str | None = None) -> str:
     """A rule with the sections sel, sel2 and other, and sel3 only when it is given (so "1 of sel*" is unchanged)."""
     extra = "" if sel3 is None else f"\n    sel3:\n        {sel3}"
@@ -466,7 +523,7 @@ def _convert(rule: str, output_format: str, pipeline: ProcessingPipeline | None 
 
 
 def _fields(query: str, prefix: str) -> str:
-    return re.sub(r"\b(IMG|USER|PORT|IP)\b", lambda match: prefix + FIELDS[match[1]], query)
+    return re.sub(r"\b(IMG|USER|PORT|IP|PROTO)\b", lambda match: prefix + FIELDS[match[1]], query)
 
 
 def _template(events: str) -> str:

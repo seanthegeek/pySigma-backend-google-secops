@@ -62,9 +62,8 @@ by AttackIQ as `pysigma-backend-secops`.
   also lists `target.process.file.sha256`, as Google's search syntax reference does. The validator checks only
   grouped-field names, so this changes no output.
 
-  Which fields get `nocase` is unchanged: the backend now checks a fixed list of the 39 enumerated type names 1.0.0
-  had, instead of the schema's list, which now has field names such as `network.connection_state` among its type
-  names ([#33](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/33)).
+  Which fields get `nocase` is decided from each field's type in this schema, as the "Fixed" entry on enum fields
+  below describes ([#33](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/33)).
 - Development: the `beautifulsoup4` dev dependency is removed, since the schema generator no longer uses it. With it
   goes the `soupsieve` dependency that needed Python 3.11.5, so a development environment works on any Python 3.11.
 - README: Quick Start installs sigma-cli and this package together in a new virtual environment, which works whatever
@@ -113,6 +112,34 @@ by AttackIQ as `pysigma-backend-secops`.
   ([#76](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/76)). `nocase` is now written only for
   `|re|i`, which also keeps its inline `(?i)`. On SigmaHQ's `rules/` directory 106 conversions change (53 rules in
   each output format), each only by losing the word `nocase` after a regular expression.
+- Conditions on enum fields, the fields that hold one name from a fixed list such as `network.ip_protocol`
+  (Sigma's `Protocol`), were written in ways SecOps rejects, or with the wrong spelling. Google SecOps rejects a
+  regular expression ([#79](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/79)) and `nocase`
+  ([#33](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/33)) on an enum field, in UDM search and
+  YARA-L, as a SecOps tenant showed
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). The backend now finds an enum field
+  from its type in the UDM schema and matches the rule's value against the field's names itself:
+  - a value is written as `field = "NAME"` in the schema's spelling, so `Protocol: tcp` is written
+    `network.ip_protocol = "TCP"` where it was `"tcp"`
+    ([#77](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/77));
+  - a list of values, a wildcard value (`contains`, `startswith`, `endswith`, `*`, `?`) and a `|re` pattern are
+    written as `(field = "A" OR field = "B")` for the names they match, or as `field != "A" AND field != "B"` when
+    negated, instead of one regular expression such as `/A|B/ nocase`. A pattern that also matches the empty string
+    adds `field = ""`;
+  - no `nocase` is written on an enum field. 1.0.0 skipped `nocase` only for a fixed list of field names that
+    were compared with the field's name, which missed enum fields whose name differs from their type's name, such as
+    `security_result.severity`;
+  - a value that matches none of the field's names, a value with a non-ASCII character that isn't `|cased`, and a
+    number, comparison, boolean, `|cidr` or field reference value on an enum field raise
+    `SigmaFeatureNotSupportedByBackendError`. `null`, an empty string and `|exists` still write a comparison with
+    `""`, which hasn't been checked on a tenant for enum fields (#55).
+
+  On SigmaHQ's `rules/` directory, two rules change: `net_connection_win_office_outbound_non_local_ip.yml` and
+  `net_connection_win_rdp_outbound_over_non_standard_tools.yml`, where `network.ip_protocol != "tcp"` or `"udp"`
+  becomes `"TCP"` or `"UDP"`, in both output formats. `net_connection_win_adws_unusual_connection.yml` failed before
+  and still fails, now with `SigmaFeatureNotSupportedByBackendError` instead of `NotImplementedError` (a boolean value
+  on `network.direction`; its cause is
+  [#89](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/89)).
 - The `default` output format wrote `() AND (query)`, which isn't valid UDM search, for a rule with no event type, such
   as one with an unmapped log source. 1.0.0 did the same. Now the query is written without a prefix, the same as
   with `prepend_metadata=False`

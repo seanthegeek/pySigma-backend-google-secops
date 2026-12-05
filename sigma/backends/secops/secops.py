@@ -527,9 +527,9 @@ class SecOpsBackend(TextQueryBackend):
     ) -> _Comparison | _AnyOf:
         """Write a condition on an enum field as = comparisons of the enum's names, never a regex and never nocase.
 
-        SecOps rejects a regular expression on an enum field in UDM search and YARA-L (#79, confirmed on a tenant),
-        and Google's YARA-L expressions page says nocase can't be used on one (#33). So the rule's value is matched
-        here against the names the schema lists for the field, and the names it matches are written:
+        SecOps rejects a regular expression (#79) and nocase (#33) on an enum field, in UDM search and YARA-L; both
+        were confirmed on a tenant (#55). So the rule's value is matched here against the names the schema lists for
+        the field, and the names it matches are written:
 
         - a string without wildcards matches the name that equals it ignoring case, for ASCII text only, so a
           value with any other character (such as the Kelvin sign, which lower-cases to "k") matches nothing;

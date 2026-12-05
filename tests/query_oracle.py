@@ -64,6 +64,24 @@ SAMPLES: dict[str, list[str | int]] = {
     "target.port": [80, 443, 1000, 1023, 1024, 1025, 2000],
     "target.ip": ["10.1.1.1", "192.168.1.1", "8.8.8.8"],
     "principal.user.userid": ["alice", "bob", "carol"],
+    # Every name of the network.ip_protocol enum (udm_field_schema.json), and an empty (unset) field.
+    "network.ip_protocol": [
+        "UNKNOWN_IP_PROTOCOL",
+        "EIGRP",
+        "ESP",
+        "ETHERIP",
+        "GRE",
+        "ICMP",
+        "ICMP6",
+        "IGMP",
+        "IP6IN4",
+        "PIM",
+        "SCTP",
+        "TCP",
+        "UDP",
+        "VRRP",
+        "",
+    ],
 }
 
 
