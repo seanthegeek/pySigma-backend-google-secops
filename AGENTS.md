@@ -128,6 +128,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
     decision never removes field mappings; `tests/test_event_sources_1_0_0.py` enforces that. A rule's own top-level
     `event_types` value replaces both; `SetRuleEventSourceTransformation` in `transformations.py` handles that value;
   - `utils.py`: `get_rule_detection_fields`;
+  - `field_types.py`: `udm_field_type()`, which finds a UDM field's type (string, number, enum, and so on) in the
+    schema, and the `$event1.` prefix helper; `validators.py` uses it to check field names;
   - `validators.py`: UDM field-name checks;
   - `errors.py`: the package's error type.
 - `udm_field_schema.json`: the UDM field schema. `utils/get_field_schema_from_docs.py` generates it from Google's

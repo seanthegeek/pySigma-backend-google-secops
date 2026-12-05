@@ -1,3 +1,6 @@
+from .field_types import udm_field_type
+
+
 def is_valid_udm_field(field_path: str, udm_schema: dict) -> bool:
     """
     Check if a field path is valid according to the UDM schema.
@@ -10,47 +13,7 @@ def is_valid_udm_field(field_path: str, udm_schema: dict) -> bool:
         bool: True if the field path is valid, False otherwise.
     """
 
-    parts = field_path.split(".")
-    if not parts:
-        return False
-
-    # Start traversal
-    current_level = None
-
-    # Check if part[0] in GroupedFields
-    if len(parts) == 1 and parts[0] in udm_schema["GroupedFields"]:
-        return True
-    # Check if the first part is a noun
-    if parts[0] in udm_schema["Nouns"]:
-        current_level = udm_schema["TopLevelFields"]["noun"]
-        parts = parts[1:]
-    elif parts[0] in udm_schema["TopLevelFields"]:
-        current_level = udm_schema["TopLevelFields"][parts[0]]
-        parts = parts[1:]
-    else:
-        return False
-
-    # Every remaining part must name a field at the current level. A field whose type
-    # has no fields of its own (a string, a number, an enum, a timestamp) ends the
-    # path: any part after it makes the whole name invalid. The whole name must be
-    # checked, because the backend writes field names into the query as they are.
-    for part in parts:
-        if current_level is None or part not in current_level:
-            return False
-        field_type = current_level[part]
-        if isinstance(field_type, dict):
-            # Fields listed inline in the schema.
-            current_level = field_type
-        elif isinstance(field_type, str):
-            if field_type.startswith("@enum:"):
-                current_level = None
-            else:
-                # A message type, written "@name" or "name", has its fields in
-                # "Subtypes". Primitive types such as "string" have no entry there.
-                current_level = udm_schema["Subtypes"].get(field_type.removeprefix("@"))
-        else:
-            return False
-    return True
+    return udm_field_type(field_path, udm_schema) is not None
 
 
 def is_valid_udm_field_value(field_path: str, value, udm_schema) -> bool:
