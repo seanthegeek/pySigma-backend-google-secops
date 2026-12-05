@@ -108,6 +108,11 @@ by AttackIQ as `pysigma-backend-secops`.
   written, and a backslash is added only before a `/` or `"` that isn't already escaped. A pattern with `\Q...\E`
   is rejected, because the text between them isn't escaped the same way. On SigmaHQ's `rules/` directory 108 of
   6,328 conversions change, all inside `/regex/` literals.
+- `|re` values were all written with `nocase`, so a pattern matched without regard to case even though Sigma regular
+  expressions are case-sensitive unless the rule has the `i` flag
+  ([#76](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/76)). `nocase` is now written only for
+  `|re|i`, which also keeps its inline `(?i)`. On SigmaHQ's `rules/` directory 106 conversions change (53 rules in
+  each output format), each only by losing the word `nocase` after a regular expression.
 - The `default` output format wrote `() AND (query)`, which isn't valid UDM search, for a rule with no event type, such
   as one with an unmapped log source. 1.0.0 did the same. Now the query is written without a prefix, the same as
   with `prepend_metadata=False`

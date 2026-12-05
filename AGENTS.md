@@ -170,6 +170,12 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
 
 ## Behaviour worth knowing before changing anything
 
+- **Write `nocase` wherever Sigma's meaning is case-insensitive and SecOps allows it,** so a case-insensitive
+  comparison doesn't depend on UDM search's case-sensitivity toggle. Google's
+  [UDM search page](https://docs.cloud.google.com/chronicle/docs/investigation/udm-search) says a case-insensitive
+  search is the default; the toggle itself was confirmed on a tenant
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). SecOps rejects `nocase` on enum
+  fields ([#33](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/33)).
 - **`nocase` is left out of a quoted value for the fields in `NOCASE_EXEMPT_FIELDS`**
   (`sigma/backends/secops/secops.py`): the 39 enumerated type names the schema had before it was regenerated,
   compared with the field's name. That misses
@@ -198,9 +204,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
     matches", which is Sigma's meaning, and `all` is rejected. In a rule, `all $event1.field != value` compiles. The
     schema doesn't record which fields repeat, so the backend can't write the stricter form
     ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)).
-  - Two related bugs are filed separately: `|re` values always get `nocase`
-    ([#76](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/76)), and `Protocol: tcp` is written
-    in lower case although the enum value is `TCP`
+  - A related bug is filed separately: `Protocol: tcp` is written in lower case although the enum value is `TCP`
     ([#77](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/77)).
   - Confirmed on a SecOps tenant (listed in
     [#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55) under "Negation (#78, for #30)"):
@@ -236,8 +240,9 @@ third. Read the detail page, not only an overview, because overviews leave out e
     characters a rule name may contain beyond the lower-case ASCII letters, digits and `_` the backend writes
     (Google's examples are `rule failed_logins_from_new_location {` on the meta section page and
     `rule DailyFailedLoginAttempts` on the getting-started page; whether SecOps requires exactly that is untested),
-    and what `!=` means on a repeated field in a YARA-L rule
-    ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)).
+    what `!=` means on a repeated field in a YARA-L rule
+    ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)), and whether UDM search's
+    case-sensitivity toggle applies to a `/regex/` literal (#55).
   - Settled on a SecOps tenant (#55): `!=` with a `/regex/` literal works in UDM search and YARA-L; an unanchored
     regular expression matches anywhere in the value (a substring match); `\/` inside a `/regex/` literal is read as
     a plain `/`; `//` inside a double-quoted string doesn't start a comment; and rule names made of lower-case ASCII
@@ -358,7 +363,7 @@ These apply to all Python code in the repository, including tests and `utils/`.
   the repository root, `ruff check .` and `ruff format --check .`: ruff also formats Python code blocks in Markdown
   files, so checking only `sigma/` misses them.
 - **Pyright** for type checking, at the latest version (pinned in the dev dependencies and updated with each new
-  release), over the package, the tests and `utils/` alike. The code has about 110 known errors, which a planned
+  release), over the package, the tests and `utils/` alike. The code has 51 known errors, which a planned
   typing change will fix before CI enforces pyright. New code adds no new errors. A targeted
   `# pyright: ignore[<rule>]` is acceptable only for a mistake in a third-party annotation, with the reason on the
   same line.
