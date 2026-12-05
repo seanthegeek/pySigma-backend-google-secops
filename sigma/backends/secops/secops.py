@@ -288,7 +288,8 @@ class SecOpsBackend(TextQueryBackend):
     This backend converts Sigma rules into UDM queries with these considerations:
     - UDM search does not support IN operator, so we use eq_token with regex.
     - Forward slashes delimit regex in UDM, so values written inside a regex escape them.
-    - UDM search is case-sensitive, so we add nocase operator when necessary.
+    - The aim is to write nocase wherever Sigma's meaning is case-insensitive and SecOps allows it, so
+      the query doesn't depend on UDM search's case-sensitivity toggle (case-insensitive by default).
     - Negation is written without NOT in front of a group (convert_condition_not). A negated AND
       or OR is rewritten by De Morgan's laws (NOT (a AND b) is (NOT a) OR (NOT b), and NOT (a OR
       b) is (NOT a) AND (NOT b)), a double negation cancels, and a negated expansion such as
