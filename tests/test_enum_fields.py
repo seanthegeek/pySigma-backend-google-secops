@@ -120,12 +120,21 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
     "contains": ("Protocol|contains: p", _one_of(PROTOCOL, *(name for name in ALL_PROTOCOLS if name != "GRE"))),
     "single-character wildcard": ("Protocol: 'icmp?'", _one_of(PROTOCOL, "ICMP6")),
     "cased wildcard": ("Protocol|cased|startswith: IC", _one_of(PROTOCOL, "ICMP", "ICMP6")),
-    # A pattern that matches every name is accepted (decision D3).
-    "wildcard matching every name": ("Protocol: '*'", _one_of(PROTOCOL, *ALL_PROTOCOLS)),
+    # A pattern that matches every name is accepted (decision D3). It also matches the empty string, so it
+    # matches an empty field too: "" comes after the names.
+    "wildcard matching everything": ("Protocol: '*'", _one_of(PROTOCOL, *ALL_PROTOCOLS, "")),
+    "contains empty string": ("Protocol|contains: ''", _one_of(PROTOCOL, *ALL_PROTOCOLS, "")),
+    "re matching everything": ("Protocol|re: '.*'", _one_of(PROTOCOL, *ALL_PROTOCOLS, "")),
+    # A pattern that matches only the empty string writes the comparison with "" alone.
+    "re matching only the empty string": ("Protocol|re: '^$'", _one_of(PROTOCOL, "")),
+    "re matching a name or the empty string": ("Protocol|re: '^(TCP)?$'", _one_of(PROTOCOL, "TCP", "")),
+    "cased wildcard matching everything": ("Protocol|cased: '*'", _one_of(PROTOCOL, *ALL_PROTOCOLS, "")),
     # |re is an unanchored search, case-sensitive unless the rule gives the i flag.
     "re unanchored": ("Protocol|re: 'IP'", _one_of(PROTOCOL, "UNKNOWN_IP_PROTOCOL", "ETHERIP", "IP6IN4")),
     "re anchored": ("Protocol|re: '^IP'", _one_of(PROTOCOL, "IP6IN4")),
     "re i flag": ("Protocol|re|i: 'tcp'", _one_of(PROTOCOL, "TCP")),
+    # |re|i follows RE2's Unicode case folding, unlike plain values and wildcards: the long s (U+017F) matches S.
+    "re i flag with a long s": ("Protocol|re|i: '\u017f'", _one_of(PROTOCOL, "ESP", "SCTP")),
     "re inline i flag": ("Protocol|re: '(?i)^tcp$'", _one_of(PROTOCOL, "TCP")),
     "re m and s flags": ("Protocol|re|m|s: '^U.P$'", _one_of(PROTOCOL, "UDP")),
     # A list gives one condition per value, joined with OR (De Morgan when negated).

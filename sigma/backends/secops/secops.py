@@ -538,17 +538,25 @@ class SecOpsBackend(TextQueryBackend):
           pattern, as for other fields, and matches every name the pattern matches, ignoring case for ASCII text
           unless the value is |cased (a value with other characters matches nothing unless it is |cased);
         - a |re pattern matches every name it finds a match in, as an unanchored search, case-sensitive unless
-          the rule gives the i flag; the m and s flags apply as they do in RE2.
+          the rule gives the i flag. Here the ASCII-only rule doesn't apply: the i, m and s flags mean what they
+          mean in RE2, whose case-insensitive matching follows Unicode case folding (so |re|i with a long s,
+          U+017F, matches names containing S).
+
+        Plain values and wildcards are matched ignoring case for ASCII text only; |re follows RE2's semantics.
+        A wildcard or |re pattern that also matches the empty string matches an empty field too, so "" is
+        added after the names it matches (field = "" in the OR; negated, field != "" in the AND). It is decided
+        the same way as the names, by running the compiled pattern on "". A pattern that matches only "" writes
+        field = "" alone. A plain value matches "" only when it is the empty string itself (see below).
 
         Every pattern runs on the RE2 engine, which takes time in proportion to the length of the text and
         never backtracks, so a pattern from a rule can't make the conversion hang. Python's re would, for example
         on ([A-Z_]+)+! against the event type names.
 
-        One matching name is written as field = "NAME", several as an _AnyOf. Null, an empty string and exists
-        keep the comparison with "" that other fields get. Every other value type (numbers, comparisons, CIDR,
-        booleans, field references, and any type a later pySigma adds) is rejected, as is a value that matches
-        no name, with SigmaFeatureNotSupportedByBackendError. The error names the UDM field without the yara_l
-        prefix, so both output formats give the same message.
+        One matching name (or "") is written as field = "NAME", several as an _AnyOf, in the schema's order.
+        Null, an empty string and exists keep the comparison with "" that other fields get. Every other value
+        type (numbers, comparisons, CIDR, booleans, field references, and any type a later pySigma adds) is
+        rejected, as is a value that matches no name, with SigmaFeatureNotSupportedByBackendError. The error
+        names the UDM field without the yara_l prefix, so both output formats give the same message.
         """
         value = cond.value
         source = getattr(cond, "source", None)
@@ -628,6 +636,8 @@ class SecOpsBackend(TextQueryBackend):
     ) -> list[str]:
         """The names a pattern from a rule finds a match in, using the RE2 engine (see _enum_condition).
 
+        "" comes last when the pattern also matches the empty string, which stands for an empty field.
+
         flags are Python re flags (IGNORECASE, MULTILINE, DOTALL), which pySigma's RE2RegexEngine writes as an
         inline (?ims) prefix. A pattern RE2 can't compile raises SigmaFeatureNotSupportedByBackendError.
         """
@@ -643,7 +653,10 @@ class SecOpsBackend(TextQueryBackend):
                 f"backend uses to match it against the field's names: {detail}",
                 source=source,
             ) from error
-        return [name for name in names if compiled.search(name) is not None]
+        matching = [name for name in names if compiled.search(name) is not None]
+        if compiled.search("") is not None:
+            matching.append("")
+        return matching
 
     def convert_condition_or(self, cond: ConditionOR, state: ConversionState) -> str | DeferredQueryExpression | None:
         """Conversion of OR conditions.
