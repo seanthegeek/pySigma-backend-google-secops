@@ -165,8 +165,11 @@ by AttackIQ as `pysigma-backend-secops`.
     #55), while a Sigma comparison doesn't match a missing field. So `|lt: 1024` is written
     `(target.port < 1024 AND target.port != 0)` (negated, `(target.port >= 1024 OR target.port = 0)`), `|lte` the
     same way, and `|gte: 0` as `target.port != 0`. A field that holds a real 0 is treated as unset by these
-    comparisons. `|lt: 0`, which can never match, and `|lte: 0`, which could match only a real 0, raise
-    `SigmaFeatureNotSupportedByBackendError`;
+    comparisons. A comparison that could match only 0, or nothing, among the values the field's type can hold
+    raises `SigmaFeatureNotSupportedByBackendError`: on an unsigned field (`uint32`, `uint64`) `|lt: 0`, `|lt: 1`
+    and `|lte: 0`, and on any numeric field `|gt` of the type's largest value. A signed field (`int32`, `int64`,
+    `float`, `double`) can hold negative values, so `|lt: 0` there is written `target.port < 0` and `|lte: 0` as
+    `(target.port <= 0 AND target.port != 0)`;
   - a list of numbers is written `(target.port = 80 OR target.port = 443)`, and
     `target.port != 80 AND target.port != 443` when negated. 1.0.0's `/80|443/ nocase` also matched 8080
     ([AttackIQ#10](https://github.com/AttackIQ/pySigma-backend-secops/issues/10));
@@ -181,7 +184,9 @@ by AttackIQ as `pysigma-backend-secops`.
     documentation lists only "non-negative integers and floats"
     ([expressions](https://docs.cloud.google.com/chronicle/docs/yara-l/expressions)). An unquoted whole number above
     2^53 that pySigma reads as an inexact float (`9007199254740993` becomes `9007199254740992.0`) is rejected on
-    every numeric field with a message that suggests quoting it;
+    every numeric field with a message that suggests quoting it. An unquoted number with a decimal point and no
+    fraction, such as `12345678901234567890.0`, reaches the backend as pySigma's whole number
+    (12345678901234567168) and isn't rejected; the README says to quote it;
   - a wildcard (including `contains`, `startswith` and `endswith`), `|re`, `|cidr`, boolean or field reference value
     on a numeric field raises `SigmaFeatureNotSupportedByBackendError`.
 
@@ -200,12 +205,13 @@ by AttackIQ as `pysigma-backend-secops`.
   `process_id = "4" nocase`. A timestamp part such as `EventID|hour: 1` is a number to pySigma, so it is quoted too
   and is still compared with the whole field
   ([#64](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/64)). A comparison (`|lt`, `|lte`,
-  `|gt`, `|gte`) on a string field, a number that Python writes in exponent form (`0.0000001`, which pySigma
+  `|gt`, `|gte`) on a string field, a single number that Python writes in exponent form (`0.0000001`, which pySigma
   reads as `1e-07`), and a whole number above 2^53 that pySigma reads as an inexact float (`9007199254740993`, read
   as `9007199254740992.0`) raise `SigmaFeatureNotSupportedByBackendError`: quote the value for the last two. Some
   spellings are changed before the backend sees them, so quote them too: pySigma reads `10.0` as 10, and the YAML
   loader reads `0443` as 291, `0x10` as 16 and `1_000` as 1000. A list of numbers on a string field is unchanged
-  (#28, #18). On SigmaHQ's `rules/` directory at commit 9688134, the text changes in 67 rules:
+  (#28, #18), and its numbers aren't checked: `EventID: [9007199254740993, 1]` gives `/9007199254740992.0|1/ nocase`.
+  On SigmaHQ's `rules/` directory at commit 9688134, the text changes in 67 rules:
   66 test `EventID` (one of them also tests `ProcessId`) and one tests a registry value's data.
 - Conditions on boolean fields, the fields whose type in the UDM schema is `bool`, such as `network.is_proxy`, are
   written as `field = true` or `field = false`, never quoted, never with `!=`, never as a regular expression and never

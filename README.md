@@ -682,6 +682,8 @@ writes every condition as `field <operator> <number>`, never quoted, never a reg
 | `DestinationPort\|lt: 1024` under `not` | `(target.port >= 1024 OR target.port = 0)` |
 | `DestinationPort\|lte: 1024` | `(target.port <= 1024 AND target.port != 0)` |
 | `DestinationPort\|gte: 0` | `target.port != 0` |
+| `DestinationPort\|lt: 0` (`target.port` is a signed `int32`) | `target.port < 0` |
+| `network.dns.id\|lt: 1` (`network.dns.id` is an unsigned `uint32`) | error: only 0 is in the range |
 | `DestinationPort\|gte: 0` under `not` | `target.port = 0` |
 | `DestinationPort\|gt: 1024` or `DestinationPort\|gte: 1024` | `target.port > 1024` or `target.port >= 1024` |
 | `DestinationPort: null`, `DestinationPort: ''` or `DestinationPort\|exists: false` | `target.port = 0` |
@@ -699,7 +701,10 @@ writes every condition as `field <operator> <number>`, never quoted, never a reg
   `9007199254740992.0`, and `18446744073709551615` becomes `1.8446744073709552e+19`), so the backend rejects it on every
   numeric field and suggests quoting it. A quoted number, such as `'18446744073709551615'`, keeps every digit. Very
   small unquoted floats, which pySigma holds in exponent form (`0.0000001` becomes `1e-07`), are rejected the same way;
-  write them quoted in decimal digits (`'0.0000001'`).
+  write them quoted in decimal digits (`'0.0000001'`). **An unquoted number with a decimal point and no fraction loses
+  its digits without an error:** YAML reads `12345678901234567890.0` as a floating-point number, and pySigma turns
+  it into the whole number 12345678901234567168, which the backend can't tell from one the rule wrote. Quote it, or
+  leave out the `.0`.
 - `null`, an empty string and `|exists` compare with 0, the zero value Google's YARA-L documentation gives for
   numbers ("`0` for numbers", [match-syntax](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax)). On
   a SecOps tenant, `target.port = 0` finds events that have no `target.port` value and `target.port != 0` finds
@@ -711,12 +716,20 @@ writes every condition as `field <operator> <number>`, never quoted, never a reg
 - **A comparison treats an unset numeric field as 0** in SecOps: on a SecOps tenant `target.port < 1` returns events
   that have no `target.port` value
   ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). In Sigma a comparison doesn't
-  match an event that doesn't have the field. So a comparison whose range includes 0 also requires `field != 0`:
-  `|lt` and `|lte` add `AND field != 0`, and `|gte: 0` is written `field != 0`; under `not` they include
-  `field = 0`. **A field that holds a real 0 is treated as unset** by these comparisons, because a query can't tell
-  the two apart. `|gt`, and `|gte` with a number above 0, are written as they are. `|lt: 0` (no value is below 0)
-  and `|lte: 0` (which could match only a real 0) are errors; write `DestinationPort: 0` to match a field that is 0
-  or unset.
+  match an event that doesn't have the field. So the backend treats 0 as "not set" in a comparison:
+  - A comparison whose range includes 0 also requires `field != 0`: `|lt` with a number above 0 and `|lte` add
+    `AND field != 0`, and `|gte: 0` is written `field != 0`; under `not` they include `field = 0`.
+  - **A field that holds a real 0 is treated as unset** by these comparisons, because a query can't tell the two
+    apart. On a field where 0 is an ordinary value this matters: `target.resource.scheduled_task.hour|lt: 6`
+    becomes `(target.resource.scheduled_task.hour < 6 AND target.resource.scheduled_task.hour != 0)`, which leaves
+    out midnight.
+  - A comparison that could match only 0, or nothing, among the values the field's type can hold is an error. On an
+    unsigned field (`uint32`, `uint64`), that is `|lt: 0` (nothing is below 0), and `|lt: 1` and `|lte: 0` (only 0).
+    On any numeric field, it is `|gt` of the type's largest value. Write `field: 0` to match a field that is 0 or
+    unset.
+  - A signed field (`int32`, `int64`, `float`, `double`) can hold negative values, even though a rule can't write a
+    negative number: `|lt: 0` is written `field < 0`, and `|lte: 0` is `(field <= 0 AND field != 0)`.
+  - `|gt`, and `|gte` with a number above 0, are written as they are.
 - These are errors (`SigmaFeatureNotSupportedByBackendError`): a value with wildcards (including `contains`,
   `startswith` and `endswith`), and a `|re`, `|cidr`, boolean or field reference value.
 - A list of values on a numeric field is written as separate `=` conditions, not as one regular expression: a
@@ -741,13 +754,15 @@ the number's digits as a quoted string with `nocase`, the same as those digits q
 - A comparison (`|lt`, `|lte`, `|gt`, `|gte`) on a string field is an error
   (`SigmaFeatureNotSupportedByBackendError`), because it would compare text, not size.
 - **Quote version-like values.** pySigma reads an unquoted `10.0` as the whole number 10, so `EventID: 10.0` is
-  written `"10"`. Write `'10.0'` to keep the text. A float that Python writes in exponent form (`0.0000001`, which
-  pySigma holds as `1e-07`), and a whole number above 2^53 that pySigma reads as an inexact floating-point number
-  (`9007199254740993`), are errors that tell you to quote the value.
+  written `"10"`. Write `'10.0'` to keep the text. A single number that Python writes in exponent form (`0.0000001`,
+  which pySigma holds as `1e-07`), and a single whole number above 2^53 that pySigma reads as an inexact
+  floating-point number (`9007199254740993`), are errors that tell you to quote the value.
 - A list of numbers on a string field is still written as one regular expression (`/4624|4625/ nocase`), which also
   matches `14624`
   ([#28](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/28),
-  [#18](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/18)).
+  [#18](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/18)). The checks on a single number
+  don't apply in a list: `EventID: [9007199254740993, 1]` is written `/9007199254740992.0|1/ nocase`, so quote the
+  values.
 - A timestamp part such as `EventID|hour: 1` is a number to pySigma, so it is written `= "1" nocase` and compared with
   the whole field, not the hour (the known bug
   [#64](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/64)).

@@ -36,6 +36,15 @@ INTEGER_MAXIMUMS: dict[str, int] = {
 because Google's YARA-L expressions page documents only non-negative number literals
 (https://docs.cloud.google.com/chronicle/docs/yara-l/expressions)."""
 
+INTEGER_MINIMUMS: dict[str, int] = {
+    "int32": -(2**31),
+    "int64": -(2**63),
+    "uint32": 0,
+    "uint64": 0,
+}
+"""The smallest value each integer type in the schema can hold. A field can hold a negative value even though the
+backend never writes a negative literal: what the backend writes doesn't limit what an event holds."""
+
 FLOAT_MAXIMUMS: dict[str, Decimal] = {
     # The largest finite IEEE 754 single-precision number, (2 - 2**-23) * 2**127, built from integers so it
     # stays exact (Decimal arithmetic rounds to 28 digits).

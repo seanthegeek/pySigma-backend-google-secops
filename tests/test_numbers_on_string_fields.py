@@ -115,6 +115,14 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
         "EventID: [4624, 4625]",
         (f"{EVENT_TYPE} = /4624|4625/ nocase", f"({EVENT_TYPE} != /4624/ nocase AND {EVENT_TYPE} != /4625/ nocase)"),
     ),
+    # The checks on a single number don't reach a list: pySigma's inexact float keeps its wrong digits there.
+    "number list above 2**53": (
+        "EventID: [9007199254740993, 1]",
+        (
+            f"{EVENT_TYPE} = /9007199254740992.0|1/ nocase",
+            f"({EVENT_TYPE} != /9007199254740992.0/ nocase AND {EVENT_TYPE} != /1/ nocase)",
+        ),
+    ),
     # Everything that isn't a number is written as before.
     "null": ("EventID: null", (f'{EVENT_TYPE} = ""', f'{EVENT_TYPE} != ""')),
     "exists true": ("EventID|exists: true", (f'{EVENT_TYPE} != ""', f'{EVENT_TYPE} = ""')),

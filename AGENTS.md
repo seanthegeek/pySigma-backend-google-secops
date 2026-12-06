@@ -106,10 +106,12 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
     value Google documents for numbers; a tenant check of `target.port` (#55) confirmed that `= 0` finds events
     without the field and `!= 0` every event with it, in UDM search and YARA-L. The same tenant check showed that a
     comparison treats an unset field as 0 (`target.port < 1` returns events without a port), while a Sigma
-    comparison doesn't match a missing field. So `_number_comparison` gives a comparison whose range includes 0 an
-    extra `field != 0`: `|lt: N` and `|lte: N` become an `_AllOf`, `|gte: 0` becomes `field != 0`, and `|lt: 0` and
-    `|lte: 0` are rejected. `|gt` and `|gte: N` above 0 are written as they are. Value lists and expansions go value
-    by value, as on enum fields.
+    comparison doesn't match a missing field. So `_number_comparison` treats 0 as "not set", using the values the
+    field's type can hold (`INTEGER_MINIMUMS` and `INTEGER_MAXIMUMS`, or plus and minus `FLOAT_MAXIMUMS`): a
+    comparison whose range includes 0 gets an extra `field != 0` (an `_AllOf`, or `field != 0` alone for
+    `|gte: 0`), and one whose range holds only 0, or nothing, is rejected (on an unsigned field `|lt: 0`, `|lt: 1`
+    and `|lte: 0`; on any field `|gt` of the type's largest value). Signed fields can hold negative values, so
+    `|lt: 0` there is `field < 0`. Value lists and expansions go value by value, as on enum fields.
   - Boolean fields (#93): `_field_condition` sends a condition on a `bool` field to `_bool_condition`, which returns
     a `_BoolComparison` (`field = true` or `field = false`). Negation flips the literal, because `!=` is never written
     with a bool; `convert_condition_field_eq_val` is still the only place that negates. `true` and the strings
@@ -618,7 +620,9 @@ These rules come from bugs that reviews found in this package.
   - a value on a bool field: `SecOpsBackend._bool_condition`, which writes only the fixed text `true` or `false`;
   - a number on a string field (including a grouped one): `SecOpsBackend._number_on_string_field`, which writes the
     number's text through `_string_literal` and rejects a float in exponent form and an inexact whole number;
-  - a number on any other field that isn't numeric (a timestamp, bytes and so on, #94): `str()` of the number;
+  - a number on any other field with no typed writer (a timestamp, bytes and so on, #94, or a field the schema
+    doesn't have), and a number in a value list on such a field or a string field: `str()` of the number. A list on
+    an enum, numeric or bool field goes value by value to that field's typed writer;
   - a `|cidr` value: `SecOpsBackend.convert_condition_field_eq_val_cidr`, which writes the network in Python's
     notation and rejects an IPv6 scope ID.
 

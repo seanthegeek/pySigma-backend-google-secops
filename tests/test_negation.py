@@ -777,6 +777,17 @@ def test_the_evaluator_rejects_a_quoted_value_or_regex_on_a_numeric_field(litera
     assert compile_query("target.port = 80")({"target.port": 80}) is True
 
 
+# Lists of comparisons on target.port, each value of which is written by itself, some with the extra "!= 0".
+@pytest.mark.parametrize("condition", CONDITIONS)
+@pytest.mark.parametrize(
+    "sel", ["DestinationPort|lt: [5, 1024]", "DestinationPort|lt|all: [1024, 2000]", "DestinationPort|gte: [0, 1024]"]
+)
+def test_a_list_of_comparisons_matches_rule_on_sample_events(sel: str, condition: str):
+    collection = SigmaCollection.from_yaml(_rule(sel, condition))
+    query = SecOpsBackend(secops_udm_pipeline()).convert(collection)[0]
+    assert list(disagreements(_parsed_tree(collection), query, EVENTS)) == []
+
+
 def test_the_evaluator_rejects_a_negative_number_by_name():
     # The backend never writes a negative number; the message says so rather than calling it a quoted value.
     query = "target.port = -1"

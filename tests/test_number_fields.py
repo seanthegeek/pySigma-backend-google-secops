@@ -52,8 +52,12 @@ INT64 = "network.received_packets"
 UINT32 = "network.dns.id"
 UINT64 = "network.sent_bytes"
 FLOAT = "security_result.risk_score"
+# A float field whose values are often negative.
+LATITUDE = "principal.location.region_latitude"
+# An int32 field where 0 is an ordinary value (midnight).
+HOUR = "target.resource.scheduled_task.hour"
 DOUBLE = "security_result.verdict_info.ml_priority_score"
-NUMERIC_FIELDS = (INT32, INT64, UINT32, UINT64, FLOAT, DOUBLE)
+NUMERIC_FIELDS = (INT32, INT64, UINT32, UINT64, FLOAT, DOUBLE, LATITUDE, HOUR)
 # A grouped field, whose members are all strings, so it keeps the writers for strings.
 PROCESS_ID = "process_id"
 USER = 'principal.user.userid = "alice" nocase'
@@ -128,6 +132,42 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
         (f"({FLOAT} < 0.5 AND {FLOAT} != 0)", f"({FLOAT} >= 0.5 OR {FLOAT} = 0)"),
     ),
     "gte 0 on a double field": (f"{DOUBLE}|gte: 0", (f"{DOUBLE} != 0", f"{DOUBLE} = 0")),
+    "gte 0 on an unsigned field": (f"{UINT32}|gte: 0", (f"{UINT32} != 0", f"{UINT32} = 0")),
+    "lt 2 on an unsigned field": (
+        f"{UINT32}|lt: 2",
+        (f"({UINT32} < 2 AND {UINT32} != 0)", f"({UINT32} >= 2 OR {UINT32} = 0)"),
+    ),
+    "lte 1 on an unsigned field": (
+        f"{UINT64}|lte: 1",
+        (f"({UINT64} <= 1 AND {UINT64} != 0)", f"({UINT64} > 1 OR {UINT64} = 0)"),
+    ),
+    # A signed field can hold negative values, though the backend never writes a negative literal. |lt: 0 doesn't
+    # include 0, so it gets no "!= 0"; |lt: 1 and |lte: 0 on an integer field are the negative values.
+    "lt 0 on a signed field": ("DestinationPort|lt: 0", (f"{INT32} < 0", f"{INT32} >= 0")),
+    "lt 0 on an int64 field": (f"{INT64}|lt: 0", (f"{INT64} < 0", f"{INT64} >= 0")),
+    "lte 0 on a signed field": (
+        "DestinationPort|lte: 0",
+        (f"({INT32} <= 0 AND {INT32} != 0)", f"({INT32} > 0 OR {INT32} = 0)"),
+    ),
+    "lt 0 on a float field": (f"{LATITUDE}|lt: 0", (f"{LATITUDE} < 0", f"{LATITUDE} >= 0")),
+    "lte 0 on a float field": (
+        f"{LATITUDE}|lte: 0",
+        (f"({LATITUDE} <= 0 AND {LATITUDE} != 0)", f"({LATITUDE} > 0 OR {LATITUDE} = 0)"),
+    ),
+    # pySigma reads 0.0 as the whole number 0.
+    "lt 0.0 on a float field": (f"{LATITUDE}|lt: 0.0", (f"{LATITUDE} < 0", f"{LATITUDE} >= 0")),
+    "lt 0.5 on a float field": (
+        f"{LATITUDE}|lt: 0.5",
+        (f"({LATITUDE} < 0.5 AND {LATITUDE} != 0)", f"({LATITUDE} >= 0.5 OR {LATITUDE} = 0)"),
+    ),
+    # A real 0 is treated as unset, so this leaves out midnight (the README's example).
+    "lt on an hour field": (f"{HOUR}|lt: 6", (f"({HOUR} < 6 AND {HOUR} != 0)", f"({HOUR} >= 6 OR {HOUR} = 0)")),
+    # A |gt one below the type's largest value still has a value to match.
+    "gt one below the largest value": (
+        f"{UINT32}|gt: 4294967294",
+        (f"{UINT32} > 4294967294", f"{UINT32} <= 4294967294"),
+    ),
+    "gte the largest value": (f"{UINT32}|gte: 4294967295", (f"{UINT32} >= 4294967295", f"{UINT32} < 4294967295")),
     # null, an empty string and exists compare with 0, a number's zero value.
     "null": ("DestinationPort: null", _is(INT32, "0")),
     "empty string": ("DestinationPort: ''", _is(INT32, "0")),
@@ -144,6 +184,12 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
     "int64 maximum": (f"{INT64}: '9223372036854775807'", _is(INT64, "9223372036854775807")),
     "uint32 maximum": (f"{UINT32}: 4294967295", _is(UINT32, "4294967295")),
     "uint64 maximum": (f"{UINT64}: '18446744073709551615'", _is(UINT64, "18446744073709551615")),
+    # YAML reads a number with a decimal point as a float, and pySigma turns one with no fraction into a whole
+    # number, so this one loses its last digits without an error (documented in the README; quote it instead).
+    "whole-number float literal above 2**53": (
+        f"{UINT64}: 12345678901234567890.0",
+        _is(UINT64, "12345678901234567168"),
+    ),
     # A uint64 above 2**53, quoted, keeps every digit.
     "uint64 above 2**53 quoted": (f"{UINT64}: '9007199254740993'", _is(UINT64, "9007199254740993")),
     # Floats keep their decimal text; a whole number is written without a fraction.
@@ -261,18 +307,18 @@ def _exponent(text: str, field: str = FLOAT, schema_type: str = "float") -> str:
     )
 
 
-def _never_below_zero(field: str = INT32, schema_type: str = "int32") -> str:
+def _no_value(comparison: str, field: str = UINT32, schema_type: str = "uint32") -> str:
     return (
-        f"The comparison |lt: 0 can't be used on the numeric field {field!r} ({schema_type}): no value of the field "
-        "is below 0, so the condition could never match"
+        f"The comparison |{comparison} can't be used on the numeric field {field!r} ({schema_type}): no value the "
+        "field's type can hold is in that range, so the condition could never match"
     )
 
 
-def _only_a_real_zero(field: str = INT32, schema_type: str = "int32") -> str:
+def _only_zero(comparison: str, field: str = UINT32, schema_type: str = "uint32") -> str:
     return (
-        f"The comparison |lte: 0 can't be used on the numeric field {field!r} ({schema_type}): it matches only a "
-        "field set to 0, and SecOps compares a numeric field that isn't set as 0, so a query can't tell the two "
-        "apart; use the value 0 to match a field that is 0 or not set"
+        f"The comparison |{comparison} can't be used on the numeric field {field!r} ({schema_type}): the only value "
+        "the field's type can hold in that range is 0, and SecOps compares a numeric field that isn't set as 0, so a "
+        "query can't tell the two apart; use the value 0 to match a field that is 0 or not set"
     )
 
 
@@ -286,7 +332,8 @@ def _wildcards(text: str) -> str:
 def _rejected_type(type_name: str) -> str:
     return (
         f"A {type_name} value can't be used on the numeric field {INT32!r} (int32): the SecOps backend writes only "
-        "numbers, comparisons with a number, null and exists on a numeric field"
+        "numbers, strings of decimal digits, comparisons with a number, null, an empty string and exists on a "
+        "numeric field"
     )
 
 
@@ -358,12 +405,22 @@ REJECTED: dict[str, tuple[str, str]] = {
         f"{DOUBLE}: 9007199254740993",
         _inexact("9007199254740992.0", DOUBLE, "double"),
     ),
-    # |lt: 0 can never match, and |lte: 0 only a real 0, which SecOps can't tell from an unset field (#55).
-    "lt 0": ("DestinationPort|lt: 0", _never_below_zero()),
-    "lte 0": ("DestinationPort|lte: 0", _only_a_real_zero()),
-    # pySigma reads 0.0 as the whole number 0.
-    "lt 0.0 on a float field": (f"{FLOAT}|lt: 0.0", _never_below_zero(FLOAT, "float")),
-    "lte 0 on a float field": (f"{FLOAT}|lte: 0", _only_a_real_zero(FLOAT, "float")),
+    # An unsigned field holds nothing below 0, and SecOps can't tell a real 0 from an unset field (#55), so these
+    # comparisons could never match. On an integer field |lt: 1 and |lte: 0 are the same set.
+    "lt 0 on an unsigned field": (f"{UINT32}|lt: 0", _no_value("lt: 0")),
+    "lt 0 on a uint64 field": (f"{UINT64}|lt: 0", _no_value("lt: 0", UINT64, "uint64")),
+    "lt 1 on an unsigned field": (f"{UINT32}|lt: 1", _only_zero("lt: 1")),
+    "lte 0 on an unsigned field": (f"{UINT64}|lte: 0", _only_zero("lte: 0", UINT64, "uint64")),
+    # Nothing is above the type's largest value, signed or unsigned.
+    "gt the largest value": (f"{UINT32}|gt: 4294967295", _no_value("gt: 4294967295")),
+    "gt the int32 largest value": (
+        "DestinationPort|gt: 2147483647",
+        _no_value("gt: 2147483647", INT32, "int32"),
+    ),
+    "gt the float largest value": (
+        f"{FLOAT}|gt: 340282346638528859811704183484516925440",
+        _no_value("gt: 340282346638528859811704183484516925440", FLOAT, "float"),
+    ),
     # Wildcards, including contains, startswith and endswith.
     "wildcard": ("DestinationPort: '44*'", _wildcards("44*")),
     "single-character wildcard": ("DestinationPort: '44?'", _wildcards("44?")),
@@ -402,6 +459,9 @@ def test_number_value_is_rejected_with_a_clean_error(row: str, condition: str, o
         f"{UINT64}: 18446744073709551615",
         f"{FLOAT}: 0.0000001",
         f"{UINT64}: '18446744073709551616'",
+        f"{UINT32}|lt: 0",
+        f"{UINT32}|lte: 0",
+        f"{UINT32}|gt: 4294967295",
     ],
 )
 def test_rejection_names_the_rule_file(tmp_path, sel: str) -> None:
@@ -411,3 +471,40 @@ def test_rejection_names_the_rule_file(tmp_path, sel: str) -> None:
         SecOpsBackend(secops_udm_pipeline()).convert(rule)
     assert error.value.source == source
     assert str(error.value).endswith(f" in {tmp_path / 'rule.yml'}")
+
+
+def _lt(n: int) -> tuple[str, str]:
+    """The positive and negated text for |lt: n on target.port."""
+    return f"({INT32} < {n} AND {INT32} != 0)", f"({INT32} >= {n} OR {INT32} = 0)"
+
+
+# A list of comparisons is one comparison per value; each comparison whose range includes 0 is its own parenthesised
+# pair. The positive OR of a list is in parentheses of its own, and a negated AND of separate conditions puts each
+# negated pair in a second pair of parentheses when they are joined with OR.
+COMPARISON_LISTS: dict[str, dict[str, str]] = {
+    "DestinationPort|lt: [5, 10]": {
+        "sel": f"({_lt(5)[0]} OR {_lt(10)[0]})",
+        "not sel": f"{_lt(5)[1]} AND {_lt(10)[1]}",
+        "other and sel": f"{USER} AND ({_lt(5)[0]} OR {_lt(10)[0]})",
+        "other or not sel": f"{USER} OR ({_lt(5)[1]} AND {_lt(10)[1]})",
+    },
+    "DestinationPort|lt|all: [5, 10]": {
+        "sel": f"{_lt(5)[0]} AND {_lt(10)[0]}",
+        "not sel": f"({_lt(5)[1]}) OR ({_lt(10)[1]})",
+        "other and sel": f"{USER} AND {_lt(5)[0]} AND {_lt(10)[0]}",
+        "other or not sel": f"{USER} OR (({_lt(5)[1]}) OR ({_lt(10)[1]}))",
+    },
+    "DestinationPort|gte: [0, 10]": {
+        "sel": f"({INT32} != 0 OR {INT32} >= 10)",
+        "not sel": f"{INT32} = 0 AND {INT32} < 10",
+        "other and sel": f"{USER} AND ({INT32} != 0 OR {INT32} >= 10)",
+        "other or not sel": f"{USER} OR ({INT32} = 0 AND {INT32} < 10)",
+    },
+}
+
+
+@FORMATS
+@pytest.mark.parametrize("condition", CONDITIONS)
+@pytest.mark.parametrize("sel", COMPARISON_LISTS)
+def test_a_list_of_comparisons_guards_each_value(sel: str, condition: str, output_format: str) -> None:
+    assert _convert(sel, condition, output_format) == _expected(COMPARISON_LISTS[sel][condition], output_format)

@@ -22,6 +22,7 @@ from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaPlaceh
 from sigma.pipelines.secops.field_types import (
     FLOAT_MAXIMUMS,
     INTEGER_MAXIMUMS,
+    INTEGER_MINIMUMS,
     FieldKind,
     UDMFieldType,
     strip_event_variable,
@@ -81,10 +82,12 @@ FIELD_NAME_PATTERN = re.compile(r"(?:\$[A-Za-z_][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-
 # - a single number on a string field, or a grouped field whose members are all strings:
 #   SecOpsBackend._number_on_string_field, which writes the number's text through _string_literal; a |lt,
 #   |lte, |gt or |gte comparison there is rejected;
-# - a number on a field of another type (a timestamp, bytes and so on, #94), including the number of a
-#   comparison: str() of the number, in SecOpsBackend._field_condition;
-# - a number in a value list on a field that isn't numeric: str() of the number, as regex text, in
-#   convert_value_for_in_expression;
+# - a single number on any other field with no typed writer (a timestamp, bytes and so on, #94, or a field the
+#   schema doesn't have), including the number of a comparison: str() of the number, in
+#   SecOpsBackend._field_condition;
+# - a number in a value list on a field with no typed writer (or one the schema doesn't have), string fields
+#   included: str() of the number, as regex text, in convert_value_for_in_expression. A list on an enum, numeric
+#   or bool field never gets there: each value goes to that field's typed writer;
 # - a |cidr value: SecOpsBackend.convert_condition_field_eq_val_cidr, which writes the network
 #   in Python's notation and rejects an IPv6 scope ID.
 # For a single field condition (not a value list), _field_condition puts the written value into a
@@ -549,7 +552,8 @@ class SecOpsBackend(TextQueryBackend):
         ):
             return self._number_on_string_field(cond, field)
         if isinstance(value, SigmaNumber):
-            # A number on a field that isn't numeric. SigmaTimestampPart is a SigmaNumber, so a timestamp part
+            # A number on a field with no typed writer that isn't a string field (a timestamp, bytes and so on, #94,
+            # or a field the schema doesn't have). SigmaTimestampPart is a SigmaNumber, so a timestamp part
             # (|hour, |day, ...) is written as a plain number and compared with the whole field, a known bug (#64).
             return _Comparison(field, "=", str(value))
         if isinstance(value, SigmaRegularExpression):
@@ -600,11 +604,13 @@ class SecOpsBackend(TextQueryBackend):
         branch too. Negation stays in convert_condition_field_eq_val, which writes the opposite operator.
 
         The digits written are the number's digits as pySigma read it, which match the rule's text for a plain
-        decimal number. Where they can't, the value is rejected with a message that says to quote it: a whole number
-        that pySigma read as an inexact float (9007199254740993, read as 9007199254740992.0; see
+        decimal number. Where they can't, a single number is rejected with a message that says to quote it: a whole
+        number that pySigma read as an inexact float (9007199254740993, read as 9007199254740992.0; see
         _sigma_number_text), and a float that Python writes in exponent form (1e-07). Other spellings are changed
         before the backend sees them, and the backend can't tell: pySigma reads 10.0 as the whole number 10, and the
         YAML loader reads 0443 as 291, 0x10 as 16, 1_000 as 1000 and 1.0e+30 as all its digits. Quote such values.
+        These checks don't reach a list of numbers, which keeps the list writers (#28): EventID: [9007199254740993, 1]
+        is still written /9007199254740992.0|1/ nocase.
         """
         value = cond.value
         source = getattr(cond, "source", None)
@@ -854,8 +860,9 @@ class SecOpsBackend(TextQueryBackend):
         - a number, or a string of digits such as '443', is written as field = 443 (negated, field != 443);
         - a |lt, |lte, |gt or |gte comparison is written with its operator and number (negated, the opposite
           operator), except where its range includes 0 (see _number_comparison): SecOps compares an unset numeric
-          field as 0, and Sigma's comparison doesn't match a missing field, so |lt and |lte also require
-          field != 0, and |gte: 0 is written as field != 0;
+          field as 0, and Sigma's comparison doesn't match a missing field, so such a comparison also requires
+          field != 0, and one that could match only 0, or nothing, among the values the field's type can hold is
+          rejected;
         - null, an empty string and exists: false are written as field = 0, and exists: true as field != 0. The
           match-syntax page gives "0 for numbers" as a number's zero value
           (https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax). On a SecOps tenant, target.port = 0
@@ -895,10 +902,11 @@ class SecOpsBackend(TextQueryBackend):
             return _Comparison(field, "=", self._sigma_number_text(value, field_type, described_field, source))
         if isinstance(value, SigmaCompareExpression):
             number = self._sigma_number_text(value.number, field_type, described_field, source)
-            return self._number_comparison(field, value.op, number, described_field, source)
+            return self._number_comparison(field, value.op, number, field_type, described_field, source)
         raise SigmaFeatureNotSupportedByBackendError(
             f"A {type(value).__name__} value can't be used on {described_field}: the SecOps backend writes only "
-            "numbers, comparisons with a number, null and exists on a numeric field",
+            "numbers, strings of decimal digits, comparisons with a number, null, an empty string and exists on a "
+            "numeric field",
             source=source,
         )
 
@@ -907,6 +915,7 @@ class SecOpsBackend(TextQueryBackend):
         field: str,
         op: CompareOperators,
         number: str,
+        field_type: UDMFieldType,
         described_field: str,
         source: SigmaRuleLocation | None,
     ) -> _Comparison | _AllOf:
@@ -914,39 +923,75 @@ class SecOpsBackend(TextQueryBackend):
 
         On a SecOps tenant, target.port < 1 returns events that have no port, and target.port = 0 finds them too
         (#55): a comparison treats an unset numeric field as 0. In Sigma a comparison doesn't match an event that
-        doesn't have the field. So a comparison whose range includes 0 is also given field != 0, and its negation
-        (written by _AllOf.text, by De Morgan's law) then includes field = 0:
+        doesn't have the field. So the backend treats 0 as "not set" in a comparison, with one rule applied to the
+        values the field's type can hold (from INTEGER_MINIMUMS and INTEGER_MAXIMUMS, or minus and plus the
+        FLOAT_MAXIMUMS value for a float or double):
 
-        - |lt: N (N above 0) is (field < N AND field != 0); negated, (field >= N OR field = 0);
-        - |lte: N (N above 0) is (field <= N AND field != 0); negated, (field > N OR field = 0);
-        - |gte: 0 is field != 0; negated, field = 0;
-        - |gt: N, and |gte: N with N above 0, are written as they are: their range doesn't include 0.
+        - when the comparison's range includes 0, it is also given field != 0, so its negation (written by
+          _AllOf.text, by De Morgan's law) includes field = 0. |lt: 1024 is (field < 1024 AND field != 0), negated
+          (field >= 1024 OR field = 0); |gte: 0 is field != 0 alone, because every other value of its range is
+          above 0;
+        - when the only value the type can hold in the range is 0, or there is none, the comparison is rejected
+          with SigmaFeatureNotSupportedByBackendError: with 0 treated as "not set" it could never match. On an
+          unsigned field (uint32, uint64) that is |lt: 0 (nothing), |lt: 1 and |lte: 0 (only 0); on any field, a
+          |gt of the type's largest value (nothing);
+        - otherwise the comparison is written as it is.
 
-        A field that holds a real 0 can't be told apart from an unset one, so these comparisons treat it as unset.
-        |lt: 0 can't match any value a numeric field holds, since the backend writes only non-negative numbers, and
-        |lte: 0 can match only a real 0, which SecOps can't tell from an unset field; both are rejected with
-        SigmaFeatureNotSupportedByBackendError.
+        Signed fields (int32, int64, float, double) can hold negative values, even though the backend never writes
+        a negative literal: |lt: 0 there is field < 0, and |lte: 0 is (field <= 0 AND field != 0). On an integer
+        field the range is taken as whole numbers, so |lt: 1 and |lte: 0 are the same set. A field that holds a
+        real 0 can't be told apart from an unset one, so these comparisons treat it as unset.
         """
         operator = self.compare_operators[op]
-        is_zero = Decimal(number) == 0
-        if is_zero and op == CompareOperators.LT:
+        integer_maximum = INTEGER_MAXIMUMS.get(field_type.schema_type)
+        if integer_maximum is not None:
+            # On an integer field the text fully matches _INTEGER_TEXT, so int() reads it exactly. The range is
+            # the whole numbers from low to high, both included, clipped to what the type can hold: a strict limit
+            # becomes the next whole number.
+            value = int(number)
+            lowest_held, highest_held = INTEGER_MINIMUMS[field_type.schema_type], integer_maximum
+            low, high = {
+                CompareOperators.LT: (lowest_held, value - 1),
+                CompareOperators.LTE: (lowest_held, value),
+                CompareOperators.GT: (value + 1, highest_held),
+                CompareOperators.GTE: (value, highest_held),
+            }[op]
+            low, high = max(low, lowest_held), min(high, highest_held)
+            includes_zero = low <= 0 <= high
+            # Nothing, or only 0.
+            unmatchable = low > high or low == high == 0
+        else:
+            # Decimal compares the text's value exactly.
+            value = Decimal(number)
+            largest = FLOAT_MAXIMUMS[field_type.schema_type]
+            # The range is an interval of real numbers within [-largest, largest]. The limit is non-negative and no
+            # larger than largest (see _number_text), so only |gt: largest is empty, and every non-empty range
+            # holds values other than 0.
+            includes_zero = {
+                CompareOperators.LT: value > 0,
+                CompareOperators.LTE: True,
+                CompareOperators.GT: False,
+                CompareOperators.GTE: value == 0,
+            }[op]
+            unmatchable = op == CompareOperators.GT and value >= largest
+        if unmatchable:
+            reason = (
+                "the only value the field's type can hold in that range is 0, and SecOps compares a numeric field "
+                "that isn't set as 0, so a query can't tell the two apart; use the value 0 to match a field that is "
+                "0 or not set"
+                if includes_zero
+                else "no value the field's type can hold is in that range, so the condition could never match"
+            )
             raise SigmaFeatureNotSupportedByBackendError(
-                f"The comparison |lt: {number} can't be used on {described_field}: no value of the field is below 0, "
-                "so the condition could never match",
+                f"The comparison |{op.name.lower()}: {number} can't be used on {described_field}: {reason}",
                 source=source,
             )
-        if is_zero and op == CompareOperators.LTE:
-            raise SigmaFeatureNotSupportedByBackendError(
-                f"The comparison |lte: {number} can't be used on {described_field}: it matches only a field set to 0, "
-                "and SecOps compares a numeric field that isn't set as 0, so a query can't tell the two apart; use "
-                "the value 0 to match a field that is 0 or not set",
-                source=source,
-            )
-        if op in (CompareOperators.LT, CompareOperators.LTE):
-            return _AllOf((_Comparison(field, operator, number), _Comparison(field, "!=", "0")))
-        if is_zero and op == CompareOperators.GTE:
+        if not includes_zero:
+            return _Comparison(field, operator, number)
+        if op == CompareOperators.GTE:
+            # |gte: 0: every value of the range but 0 is above it.
             return _Comparison(field, "!=", "0")
-        return _Comparison(field, operator, number)
+        return _AllOf((_Comparison(field, operator, number), _Comparison(field, "!=", "0")))
 
     def _bool_condition(self, cond: ConditionFieldEqualsValueExpression, field_type: UDMFieldType) -> _BoolComparison:
         """Write a condition on a bool field as field = true or field = false: never quoted, !=, a regex or nocase.
