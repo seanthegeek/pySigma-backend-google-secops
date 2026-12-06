@@ -54,7 +54,7 @@ Output:
 
 ```text
 UDM query:
-(metadata.event_type = "PROCESS_LAUNCH") AND (target.process.command_line = /mimikatz\.exe/ nocase)
+metadata.event_type = "PROCESS_LAUNCH" AND target.process.command_line = /mimikatz\.exe/ nocase
 
 YARA-L 2.0 rule:
 
@@ -64,13 +64,52 @@ rule mimikatz_commandline {
     status = "test"
 
   events:
-    ($event1.metadata.event_type = "PROCESS_LAUNCH")
-    ($event1.target.process.command_line = /mimikatz\.exe/ nocase)
+    $event1.metadata.event_type = "PROCESS_LAUNCH"
+    $event1.target.process.command_line = /mimikatz\.exe/ nocase
 
   condition:
     $event1
 }
 ```
+
+## YARA-L rule layout
+
+The `meta:` block has one line per key, and a key never repeats. A key is left out when the rule has no value for
+it, except `rule_name`, which is always written. The keys come in this order:
+
+1. `rule_name`: the rule's title.
+2. `id`: the rule's UUID.
+3. `related`: the related rules as `<id> (<type>)` pairs.
+4. `name`: the rule's `name`.
+5. `taxonomy`: the rule's `taxonomy`, left out when it is the default, `sigma`.
+6. `status`: the rule's status, in lower case as Sigma writes it (`test`).
+7. `description`: the rule's description.
+8. `license`: the rule's license.
+9. `author`: the rule's author.
+10. `reference`: the rule's references.
+11. `date`: the creation date, as `YYYY-MM-DD`.
+12. `modified`: the last modified date, as `YYYY-MM-DD`.
+13. `tags`: the rule's tags.
+14. `severity`: the rule's level, with a capital first letter.
+15. `tactic`: the MITRE ATT&CK tactic IDs found in the `attack.` tags.
+16. `technique`: the MITRE ATT&CK technique IDs found in the `attack.` tags.
+17. `fields`: the field names the rule lists in `fields`, as UDM names after field mapping (in the `yara_l` format
+    with the `$event1.` prefix).
+18. `false_positives`: the rule's false positives.
+19. `scope`: the rule's scope.
+
+A key that holds several values (`reference`, `tags`, `tactic`, `technique`, `fields`, `false_positives` and `scope`)
+writes them in one line, joined with a comma and a space.
+
+Each line of `events:` is the event type, then the query. A line is put in parentheses unless it can't have an `OR`
+outside them:
+
+- The event type line has no parentheses when the rule has a single event type. With several, they are joined with
+  `OR` and kept in parentheses.
+- The query line has no parentheses only when the backend has checked that the query it wrote has no `OR` outside
+  parentheses. Any other query keeps them, for example when a query callback or another postprocessing step changed
+  it.
+- The `default` format follows the same rule for the query after the `metadata.event_type` prefix.
 
 ## Output Formats
 
@@ -91,13 +130,15 @@ This pipeline performs the following transformations:
 2. Maps Sigma field names to their UDM equivalents
 3. Validates mapped fields against the UDM schema
 4. Applies necessary transformations for UDM compatibility
-5. Prepends `(metadata.event_type = <event_type>) AND` to the query if `prepend_metadata` is `True` and an event type applies
+5. Prepends `metadata.event_type = <event_type> AND` to the query if `prepend_metadata` is `True` and an event type
+   applies (several event types are joined with `OR` in parentheses, and the query is put in parentheses only when it
+   has an `OR` outside parentheses)
 
 ## Pipeline Args
 
-- `prepend_metadata`: Prepends `(metadata.event_type = <event_type>) AND` to the query
+- `prepend_metadata`: Prepends `metadata.event_type = <event_type> AND` to the query
   - Defaults to `True`
-  - When `True` will prepend `(metadata.event_type = <event_type>) AND` to the query
+  - When `True` will prepend `metadata.event_type = <event_type> AND` to the query
   - When `True` and no event type applies to a rule (for example, its log source isn't mapped), no prefix is written
     and the query is the same as with `False`
   - When False, the `metadata.event_type` field/values will be excluded from the query

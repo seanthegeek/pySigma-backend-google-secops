@@ -7,6 +7,9 @@ This file gives AI agents and other contributors the project facts and rules for
 A [pySigma](https://github.com/SigmaHQ/pySigma) backend that converts Sigma detection rules into queries for Google
 SecOps (formerly Chronicle). It has two output formats: UDM search queries (`default`) and YARA-L 2.0 rules (`yara_l`).
 
+**Goal:** a backend as close to, as good as or better than pySigma's Splunk backend, subject to the differences of
+YARA-L and UDM search.
+
 This repository is the maintained fork of
 [AttackIQ/pySigma-backend-secops](https://github.com/AttackIQ/pySigma-backend-secops), which has had no commits
 since 2025-11-28. These names are easy to mix up:
@@ -159,6 +162,17 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - `output_format_processing_pipeline` adds the YARA-L pipeline when the `yara_l` format is requested.
   - It does not add the SecOps pipeline by itself (`requires_pipeline = True`). Callers pass
     `secops_udm_pipeline()`, or `-p secops_udm` in sigma-cli.
+- **Design rule for pipelines (the maintainer's decision):** `secops_udm` stays generic. It maps each Sigma field to
+  exactly one UDM field, and only where Google's parsers agree on it. Mappings that belong to one parser (fields that
+  live in a map, such as `additional.fields[...]`, and fields a parser fills differently, see
+  [#109](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/109)) go in separate pipelines for that
+  parser, for example a future `secops_sysmon`. Users add such a pipeline with sigma-cli's `-p` only for the products
+  they ingest, as pySigma's Splunk backend does (`splunk_windows`, `splunk_cim`). No Sigma field maps to a list of
+  UDM fields by default, because pySigma turns a list into an OR of the alternatives in every rule that uses the
+  field (`FieldMappingTransformationBase.apply_detection_item` in pySigma 2.2.0's
+  `sigma/processing/transformations/base.py` builds a `SigmaDetection` with `item_linking=ConditionOR`). A parser's
+  pipeline is also where that parser's `metadata.log_type` filter belongs
+  ([#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)).
 - `sigma/pipelines/secops/secops.py`: `secops_udm_pipeline(prepend_metadata=True)`. In order, it:
   1. records the `prepend_metadata` option;
   2. sets the event types, from the log source and, for `product: windows` with `service: sysmon` or one of the
@@ -207,9 +221,14 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `rule_name`, `id`, `related`, `name`, `taxonomy`, `status`, `description`, `license`, `author`, `reference`,
     `date`, `modified`, `tags`, `severity`, `tactic`, `technique`, `fields`, `false_positives` and `scope`, each left
     out when the rule has no value, except `rule_name`, which is always written. A key never repeats. `status` is in
-    lower case, `related` is `<id> (<type>)` pairs, `taxonomy` is
-    aren't metadata. `tests/test_yara_l_meta_layout.py` lists every `SigmaRule` field as written under a key or not
-    written for a stated reason, so a field a later pySigma adds fails the test.
+    lower case, `related` is `<id> (<type>)` pairs, `taxonomy` is left out when it is `sigma` (pySigma gives a rule
+    with none that value), `modified` is written like `date`, and a key that holds several values (`reference`,
+    `tags`, `tactic`, `technique`, `fields`, `false_positives`, `scope`) joins them with `", "`. `logsource` and
+    `detection` aren't written under a key: the log source becomes the event types and the detection becomes
+    `events:` (#114 covers how the output expresses the log source). `custom_attributes` aren't written, because a
+    rule could then choose meta keys, and the other `SigmaRule` fields (`source`, `errors`, `policy`,
+    `applied_processing_items`) aren't metadata. `tests/test_yara_l_meta_layout.py` lists every `SigmaRule` field as
+    written under a key or not written for a stated reason, so a field a later pySigma adds fails the test.
     `ATTACK_TACTIC_IDS` maps the `attack.` tactic tags to MITRE tactic IDs for `tactic`,
     and `_attack_ids` also finds the `technique` IDs;
   - `quoting.py`: `quoted_string`, which writes text between double quotes for both the backend and the YARA-L
@@ -357,13 +376,21 @@ third. Read the detail page, not only an overview, because overviews leave out e
     characters; in UDM search `NOT` binds tighter than `AND` and `OR`, and `!=` on a repeated field means "no element
     matches"; and in a YARA-L `events:` line, a single parenthesised comparison, `nocase` inside parentheses and
     several event types on one line followed by the query line all compile.
-- **Sigma** (the input format): the [Sigma specification](https://github.com/SigmaHQ/sigma-specification), in
-  particular
+  - Confirmed by the maintainer: a YARA-L `meta:` key can't repeat, so the backend writes one line per key and joins
+    several values in that line with a comma and a space (`", "`).
+- **Sigma** (the input format): the [Sigma specification](https://github.com/SigmaHQ/sigma-specification) is the
+  source of truth, in particular
   [rules](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-rules-specification.md),
   [modifiers](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-appendix-modifiers.md),
   [taxonomy](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-appendix-taxonomy.md),
   [filters](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-filters-specification.md) and
   [correlation rules](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-correlation-rules-specification.md).
+  Two pages on sigmahq.io are secondary references: [About Sigma](https://sigmahq.io/docs/guide/about.html) and
+  [Rules](https://sigmahq.io/docs/basics/rules.html). Where they omit something or disagree with the specification,
+  the specification wins. The rules page doesn't mention `name`, `related`, `taxonomy`, `fields` or `scope`; it says
+  the `author` field holds "the singular author", where the specification allows several, separated by commas; and it
+  shows `references` as a single string (as well as a list), where pySigma 2.2.0 requires a list
+  (`sigma/rule/base.py`: "Sigma rule references must be a list").
 - **pySigma and sigma-cli** (the libraries this backend builds on): read the source of the versions actually
   installed, because behaviour changes between releases (pySigma 2.0, for example, changed the default regex engine).
   Find the installed pySigma with:
