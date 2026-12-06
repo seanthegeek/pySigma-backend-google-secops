@@ -734,6 +734,38 @@ the digits as a quoted string with `nocase`, the same as the digits quoted in th
   the whole field, not the hour (the known bug
   [#64](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/64)).
 
+A **boolean** field (type `bool` in the bundled UDM schema, such as `network.is_proxy`) takes the literals `true` and
+`false`. Google's search syntax reference says "Boolean fields accept true or false (case-insensitive, no quotes
+required)"
+([search-syntax-reference](https://docs.cloud.google.com/chronicle/docs/investigation/search-syntax-reference)). On a
+SecOps tenant `network.is_proxy = "true"` is rejected
+([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55),
+[#93](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/93)). So the backend writes
+`field = true` or `field = false`, never quoted, never `!=`, never a regular expression and never with `nocase`.
+None of the backend's field mappings points at a boolean field, so a rule names the UDM field directly.
+
+| Rule | Query (`prepend_metadata=False`) |
+| --- | --- |
+| `network.is_proxy: true` or `network.is_proxy: 'true'` (any case) | `network.is_proxy = true` |
+| the same under `not` | `network.is_proxy = false` |
+| `network.is_proxy: false` or `'false'`, `null`, `''` or `\|exists: false` | `network.is_proxy = false` |
+| the same under `not` | `network.is_proxy = true` |
+| `network.is_proxy\|exists: true` | `network.is_proxy = true` |
+| `network.is_proxy\|exists: true` under `not` | `network.is_proxy = false` |
+| `network.is_proxy: [true, false]` | `(network.is_proxy = true OR network.is_proxy = false)` |
+
+- A negated condition is written with the opposite literal, because a bool field is never compared with `!=`.
+- `null`, an empty string and `|exists` compare with `false`, the zero value Google's YARA-L documentation gives for
+  booleans ([match-syntax](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax)). On a SecOps tenant,
+  `network.is_proxy = false` finds events where the field is unset as well as events where it is false, and
+  `network.is_proxy = true` finds only events where it is true (#55). Only `network.is_proxy` was checked; on other
+  boolean fields the backend relies on Google's documented zero value. **`|exists: true` is written as
+  `field = true`**, so it doesn't match an event where the field is set to `false`: a query can't tell that from an
+  unset field.
+- These are errors (`SigmaFeatureNotSupportedByBackendError`): a number (including `0` and `1`), any other string, a
+  value with wildcards (including `contains`, `startswith` and `endswith`), a spelling of `true` or `false` that
+  isn't plain ASCII, and a `|re`, `|cidr`, comparison or field reference value.
+
 ## Google SecOps limitations
 
 These come from how Google SecOps stores and searches events, not from this backend, so a converted query can't work

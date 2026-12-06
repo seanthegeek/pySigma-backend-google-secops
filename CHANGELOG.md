@@ -195,6 +195,27 @@ by AttackIQ as `pysigma-backend-secops`.
   reads as `1e-07`), raise `SigmaFeatureNotSupportedByBackendError`: quote the value for the second. A list of
   numbers on a string field is unchanged (#28, #18). On SigmaHQ's `rules/` directory, the text changes in 67 rules:
   66 test `EventID` (one of them also tests `ProcessId`) and one tests a registry value's data.
+- Conditions on boolean fields, the fields whose type in the UDM schema is `bool`, such as `network.is_proxy`, are
+  written as `field = true` or `field = false`, never quoted, never with `!=`, never as a regular expression and never
+  with `nocase`
+  ([#93](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/93)). Google's search syntax reference
+  says "Boolean fields accept true or false (case-insensitive, no quotes required)"
+  ([search-syntax-reference](https://docs.cloud.google.com/chronicle/docs/investigation/search-syntax-reference)),
+  and a SecOps tenant rejected `network.is_proxy = "true"`
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). So:
+  - `true`, and the strings `'true'` and `'false'` in any ASCII case, are written as that literal; a negated
+    condition is written with the opposite literal;
+  - `false`, `null`, an empty string and `|exists: false` are written `field = false`, and `|exists: true` as
+    `field = true`, using the zero value Google gives for booleans
+    ([match-syntax](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax)). On a SecOps tenant
+    `network.is_proxy = false` finds events where it is unset as well as false and `= true` finds only events where
+    it is true (#55); other boolean fields weren't checked. `|exists: true` doesn't match a field set to `false`;
+  - a list of values is written as `=` conditions joined with OR (AND under `not`);
+  - any other value raises `SigmaFeatureNotSupportedByBackendError`: a number (including `0` and `1`), another
+    string, a wildcard, `|re`, `|cidr`, a comparison, a field reference, or a spelling of `true` or `false` that
+    isn't plain ASCII.
+
+  No SigmaHQ rule reaches a boolean field, so no conversion there changes.
 - The `default` output format wrote `() AND (query)`, which isn't valid UDM search, for a rule with no event type, such
   as one with an unmapped log source. 1.0.0 did the same. Now the query is written without a prefix, the same as
   with `prepend_metadata=False`

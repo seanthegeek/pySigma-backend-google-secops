@@ -65,7 +65,8 @@ FIELD_NAME_PATTERN = re.compile(r"(?:\$[A-Za-z_][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-
 #   (null, an empty string and exists use the field's first name);
 # - on a numeric field (int32, int64, uint32, uint64, float, double), SecOpsBackend._number_condition
 #   writes only text that fully matches _INTEGER_TEXT or _DECIMAL_TEXT (ASCII digits and at most one
-#   "."), never quotes, a regex or nocase; null, an empty string and exists write 0.
+#   "."), never quotes, a regex or nocase; null, an empty string and exists write 0;
+# - on a bool field, SecOpsBackend._bool_condition writes only the fixed text true or false.
 # Everywhere else:
 # - a string value without wildcards: _string_literal, which writes it through quoted_string
 #   (sigma/pipelines/secops/quoting.py);
@@ -81,7 +82,7 @@ FIELD_NAME_PATTERN = re.compile(r"(?:\$[A-Za-z_][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-
 # - a |cidr value: SecOpsBackend.convert_condition_field_eq_val_cidr, which writes the network
 #   in Python's notation and rejects an IPv6 scope ID.
 # For a single field condition (not a value list), _field_condition puts the written value into a
-# _Comparison, _AnyOf or _FunctionCall, whose text() adds only the checked field name, fixed
+# _Comparison, _BoolComparison, _AnyOf or _FunctionCall, whose text() adds only the checked field name, fixed
 # operators, "nocase", and parentheses: around an _AnyOf, and "(NOT ...)" for a negated function call.
 # Every pattern reaches the query through _regex_literal, the only code that adds the /
 # delimiters, and quoted strings and patterns are checked for line breaks (LINE_BREAK_CHARS in
@@ -238,6 +239,21 @@ class _Comparison:
 
 
 @dataclass(frozen=True)
+class _BoolComparison:
+    """One "field = true" or "field = false" condition on a bool field.
+
+    A negated one is written with the opposite literal, never with !=: "not (B = true)" is "B = false" because an
+    unset bool field matches false (see SecOpsBackend._bool_condition).
+    """
+
+    field: str
+    value: bool
+
+    def text(self, negated: bool) -> str:
+        return f"{self.field} = {'true' if self.value != negated else 'false'}"
+
+
+@dataclass(frozen=True)
 class _AnyOf:
     """A field equal to any one of several values: (field = "A" OR field = "B").
 
@@ -291,7 +307,7 @@ class SecOpsBackend(TextQueryBackend):
     """Google SecOps UDM backend.
 
     This backend converts Sigma rules into UDM queries with these considerations:
-    - UDM search does not support IN operator, so we use eq_token with regex, except on enum and numeric fields.
+    - UDM search does not support IN operator, so we use eq_token with regex, except on enum, numeric and bool fields.
     - On a field whose type in the UDM schema is an enum (a fixed list of names), SecOps rejects a
       regular expression and nocase (#79, #33). The backend matches the rule's value against the
       field's names, with the RE2 engine for wildcards and |re, and writes the names it matches as
@@ -306,6 +322,11 @@ class SecOpsBackend(TextQueryBackend):
       nocase; a value list becomes one = comparison per value. null, an empty string and exists compare with 0, the
       zero value of a number. A value that isn't a non-negative number the field's type can hold, and every other
       value type, is rejected (see _number_condition).
+    - On a bool field, the backend writes field = true or field = false, never quoted, never !=, a regex or nocase
+      (#93, confirmed on a tenant in #55). A negated condition is written with the opposite literal. true and the
+      strings 'true' and 'false' (ASCII, any case) are those literals; false, null, an empty string and exists:
+      false are field = false, the zero value of a bool; exists: true is field = true. Every other value is rejected
+      (see _bool_condition).
     - Forward slashes delimit regex in UDM, so values written inside a regex escape them.
     - The aim is to write nocase wherever Sigma's meaning is case-insensitive and SecOps allows it, so
       those comparisons don't depend on UDM search's case-sensitivity toggle (case-insensitive by default).
@@ -461,7 +482,7 @@ class SecOpsBackend(TextQueryBackend):
         # builds during conversion, such as one value of a windash expansion, has no "source" attribute.
         self._check_field_name(cond.field, source=getattr(cond, "source", None))
         condition = self._field_condition(cond, state)
-        if isinstance(condition, (_Comparison, _AnyOf, _FunctionCall)):
+        if isinstance(condition, (_Comparison, _BoolComparison, _AnyOf, _FunctionCall)):
             return condition.text(negated)
         if negated:
             raise NotImplementedError(
@@ -471,7 +492,7 @@ class SecOpsBackend(TextQueryBackend):
 
     def _field_condition(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
-    ) -> _Comparison | _AnyOf | _FunctionCall | Any:
+    ) -> _Comparison | _BoolComparison | _AnyOf | _FunctionCall | Any:
         """Write a field condition for each value type pySigma 2.2.0 has (see its convert_condition_field_eq_val).
 
         A field whose kind of value (see value_type in field_types.py) has a writer in _TYPED_WRITERS goes to that
@@ -837,6 +858,61 @@ class SecOpsBackend(TextQueryBackend):
             source=source,
         )
 
+    def _bool_condition(self, cond: ConditionFieldEqualsValueExpression, field_type: UDMFieldType) -> _BoolComparison:
+        """Write a condition on a bool field as field = true or field = false: never quoted, !=, a regex or nocase.
+
+        Google documents "Boolean fields accept true or false (case-insensitive, no quotes required)"
+        (https://docs.cloud.google.com/chronicle/docs/investigation/search-syntax-reference) and lists boolean
+        literals among YARA-L's literals (https://docs.cloud.google.com/chronicle/docs/yara-l/expressions). On a
+        SecOps tenant network.is_proxy = "true" is rejected, network.is_proxy = true finds only events where it is
+        true, and network.is_proxy = false finds events where it is unset as well as false (#55, #93). That matches
+        the zero value the match-syntax page gives for a boolean, false
+        (https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax). Only network.is_proxy was checked; on
+        other bool fields the backend relies on Google's documented zero value. So:
+
+        - true, and the string "true" in any ASCII case, is written as field = true; negated, field = false;
+        - false, the string "false" in any ASCII case, null, an empty string and exists: false are written as
+          field = false; negated, field = true;
+        - exists: true is written as field = true; negated, field = false. This is a deliberate approximation: a
+          bool field that is set to false is also "present", but SecOps can't tell it from an unset one;
+        - a negated condition is written with the opposite literal, never with !=, so a negated field = false means
+          "set to true";
+        - every other value is rejected with SigmaFeatureNotSupportedByBackendError: numbers (including 0 and 1),
+          other strings (including any spelling that isn't plain ASCII), wildcards, |re, |cidr, comparisons and
+          field references. The error names the UDM field without the yara_l prefix, so both output formats give
+          the same message.
+        """
+        value = cond.value
+        field = self.escape_and_quote_field(cond.field)
+        if isinstance(value, SigmaBool):
+            return _BoolComparison(field, bool(value))
+        if isinstance(value, SigmaNull):
+            return _BoolComparison(field, False)
+        if isinstance(value, SigmaExists):
+            return _BoolComparison(field, bool(value))
+        if isinstance(value, SigmaString):
+            if not value.s:
+                return _BoolComparison(field, False)
+            if not value.contains_special():
+                # convert() returns the text unchanged, and raises for a placeholder no pipeline replaced.
+                text = value.convert(wildcard_multi=None, wildcard_single=None)
+                # Only ASCII text can match, so a spelling with a look-alike letter is rejected.
+                if text.isascii() and text.lower() in ("true", "false"):
+                    return _BoolComparison(field, text.lower() == "true")
+        # Only a string or a number is quoted in the message; the text of other values (a regular expression, a field
+        # reference) would be a dump of pySigma's object, which differs between the two output formats.
+        shown = (
+            f"Value {str(value)!r}"
+            if isinstance(value, (SigmaString, SigmaNumber))
+            else f"A {type(value).__name__} value"
+        )
+        raise SigmaFeatureNotSupportedByBackendError(
+            f"{shown} can't be used on the boolean field "
+            f"{strip_event_variable(cond.field)!r}: the SecOps backend writes only true, false, the strings 'true' "
+            "and 'false', null and exists on a boolean field",
+            source=getattr(cond, "source", None),
+        )
+
     @classmethod
     def _sigma_number_text(
         cls,
@@ -923,11 +999,15 @@ class SecOpsBackend(TextQueryBackend):
     _TYPED_WRITERS: ClassVar[
         dict[
             FieldKind,
-            Callable[["SecOpsBackend", ConditionFieldEqualsValueExpression, UDMFieldType], "_Comparison | _AnyOf"],
+            Callable[
+                ["SecOpsBackend", ConditionFieldEqualsValueExpression, UDMFieldType],
+                "_Comparison | _BoolComparison | _AnyOf",
+            ],
         ]
     ] = {
         "enum": _enum_condition,
         "number": _number_condition,
+        "bool": _bool_condition,
     }
 
     def convert_condition_or(self, cond: ConditionOR, state: ConversionState) -> str | DeferredQueryExpression | None:
