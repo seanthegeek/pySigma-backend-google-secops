@@ -485,3 +485,32 @@ def test_query_matches_what_the_rule_means_on_sample_events(sel: str, condition:
     assert isinstance(rule, SigmaRule)
     tree = rule.detection.parsed_condition[0].parsed
     assert list(disagreements(tree, query, EVENTS)) == []
+
+
+def _processed_rule(sel: str) -> SigmaRule:
+    """A rule with `sel` as its selection, after the whole SecOps pipeline has been applied to it."""
+    rule = SigmaRule.from_yaml(_rule(sel))
+    secops_udm_pipeline().apply(rule)
+    return rule
+
+
+@pytest.mark.parametrize(
+    ("sel", "expected"),
+    [
+        ("IntegrityLevel: High", 12288),
+        ("IntegrityLevel: [System, High, S-1-16-16384]", [16384, 12288]),
+        ("IntegrityLevel: [12288, 12288]", 12288),
+    ],
+)
+def test_a_converted_rule_can_still_be_saved_and_reloaded(sel: str, expected: int | list[int]) -> None:
+    # pySigma turns off `to_dict()` for a detection item a transformation returns as a replacement, and reads
+    # `original_value` when it writes one, so both have to be kept right for the converted rule to be saved.
+    rule = _processed_rule(sel)
+    saved = rule.to_dict()["detection"]["sel"]
+    assert saved == {FIELD: expected}
+    reloaded = SigmaRule.from_dict(rule.to_dict())
+    item = reloaded.detection.detections["sel"].detection_items[0]
+    assert isinstance(item, SigmaDetectionItem)
+    numbers = expected if isinstance(expected, list) else [expected]
+    assert item.field == FIELD
+    assert item.value == [SigmaNumber(number) for number in numbers]

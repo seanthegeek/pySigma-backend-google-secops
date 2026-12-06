@@ -387,7 +387,7 @@ class ConvertIntegrityLevelTransformation(DetectionItemTransformation):
                 return int(plain)
         return None
 
-    def apply_detection_item(self, detection_item: SigmaDetectionItem) -> SigmaDetectionItem | None:
+    def apply_detection_item(self, detection_item: SigmaDetectionItem) -> None:
         field = detection_item.field
         if field is None or field.rsplit(".", 1)[-1] != _INTEGRITY_LEVEL_FIELD:
             return None
@@ -438,4 +438,9 @@ class ConvertIntegrityLevelTransformation(DetectionItemTransformation):
         if not modified:
             return None
         detection_item.value = results
-        return detection_item
+        # Change the item in place rather than returning it: pySigma 2.2.0's `apply_detection` turns off
+        # `to_plain()` for a returned item, so `rule.detection.to_dict()` would raise. Keep `original_value`, which
+        # `to_plain()` reads, in step with `value`, as the Sysmon `EventType` conversion above does.
+        detection_item.original_value = results.copy()
+        self.processing_item_applied(detection_item)
+        return None
