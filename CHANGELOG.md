@@ -139,9 +139,9 @@ by AttackIQ as `pysigma-backend-secops`.
     and `|exists` compare with the field's first name in the schema, and a wildcard or `|re` pattern that also matches
     the empty string matches that first name too. Only `network.ip_protocol` was checked on a tenant; the backend
     uses each enum field's first name the same way;
-  - a value that matches none of the field's names, a value with a non-ASCII character that isn't `|cased`, and a
-    number, comparison, boolean, `|cidr` or field reference value on an enum field raise
-    `SigmaFeatureNotSupportedByBackendError`.
+  - a value that matches none of the field's names, a plain or wildcard value with a non-ASCII character that isn't
+    `|cased` (a `|re` pattern follows RE2's matching instead), and a number, comparison, boolean, `|cidr` or field
+    reference value on an enum field raise `SigmaFeatureNotSupportedByBackendError`.
 
   On SigmaHQ's `rules/` directory, two rules change: `net_connection_win_office_outbound_non_local_ip.yml` and
   `net_connection_win_rdp_outbound_over_non_standard_tools.yml`, where `network.ip_protocol != "tcp"` or `"udp"`
