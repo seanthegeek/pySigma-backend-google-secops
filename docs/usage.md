@@ -95,20 +95,22 @@ it, except `rule_name`, which is always written. The keys come in this order:
 9. `author`: the rule's author.
 10. `reference`: the rule's references.
 11. `date`: the creation date, as `YYYY-MM-DD`.
-12. `modified`: the last modified date, as `YYYY-MM-DD`.
+12. `modified`: the last modified date, as `YYYY-MM-DD`. A YAML timestamp with a time is written with its time
+    (`2024-01-02 10:11:12`, or `2024-01-02 10:11:12+00:00` with a time zone).
 13. `tags`: the rule's tags.
 14. `severity`: the rule's level, with a capital first letter.
 15. `tactic`: the MITRE ATT&CK tactic IDs found in the `attack.` tags.
 16. `technique`: the MITRE ATT&CK technique IDs found in the `attack.` tags.
-17. `fields`: the field names the rule lists in `fields`, as UDM names after field mapping (in the `yara_l` format
-    with the `$event1.` prefix).
+17. `fields`: the field names the rule lists in `fields`, after the pipeline's field mapping, each with `$event1.` in
+    front (`CommandLine` is `$event1.target.process.command_line`). A name with no mapping is kept as written, with
+    the prefix.
 18. `false_positives`: the rule's false positives.
 19. `scope`: the rule's scope.
 
 A key that holds several values (`reference`, `tags`, `tactic`, `technique`, `fields`, `false_positives` and `scope`)
 writes them in one line, joined with a comma and a space.
 
-Each line of `events:` is the event type, then the query. A line is put in parentheses unless it can't have an `OR`
+The lines of `events:` are the event type, then the query. A line is put in parentheses unless it can't have an `OR`
 outside them:
 
 - The event type line has no parentheses when the rule has a single event type. With several, they are joined with
@@ -139,8 +141,9 @@ This pipeline performs the following transformations:
 3. Validates mapped fields against the UDM schema
 4. Applies necessary transformations for UDM compatibility
 5. Prepends `metadata.event_type = <event_type> AND` to the query if `prepend_metadata` is `True` and an event type
-   applies (several event types are joined with `OR` in parentheses, and the query is put in parentheses only when it
-   has an `OR` outside parentheses)
+   applies (several event types are joined with `OR` in parentheses, and the query keeps its parentheses unless the
+   backend has checked that it has no `OR` outside parentheses; a query expression, or any text the backend didn't
+   write itself, keeps them)
 
 ## Pipeline Args
 

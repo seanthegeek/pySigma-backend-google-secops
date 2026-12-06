@@ -220,7 +220,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `technique` stay together):
     `rule_name`, `id`, `related`, `name`, `taxonomy`, `status`, `description`, `license`, `author`, `reference`,
     `date`, `modified`, `tags`, `severity`, `tactic`, `technique`, `fields`, `false_positives` and `scope`, each left
-    out when the rule has no value, except `rule_name`, which is always written. A key never repeats. `status` is in
+    out when the rule has no value, except `rule_name`, which is always written. A key never repeats. `fields` holds
+    the rule's field names after the pipeline's field mapping, each with `$event1.` in front in YARA-L; a name with
+    no mapping is kept as written, with the prefix. `status` is in
     lower case, `related` is `<id> (<type>)` pairs, `taxonomy` is left out when it is `sigma` (pySigma gives a rule
     with none that value), `modified` is written like `date`, and a key that holds several values (`reference`,
     `tags`, `tactic`, `technique`, `fields`, `false_positives`, `scope`) joins them with `", "`. `logsource` and
@@ -365,8 +367,11 @@ third. Read the detail page, not only an overview, because overviews leave out e
     (Google's examples are `rule failed_logins_from_new_location {` on the meta section page and
     `rule DailyFailedLoginAttempts` on the getting-started page; whether SecOps requires exactly that is untested),
     what `!=` means on a repeated field in a YARA-L rule
-    ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)), and whether UDM search's
-    case-sensitivity toggle applies to a `/regex/` literal (#55).
+    ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)), whether UDM search's
+    case-sensitivity toggle applies to a `/regex/` literal (#55), whether SecOps accepts the eight `meta:` keys
+    added in #101 (`related`, `name`, `taxonomy`, `status`, `license`, `modified`, `fields`, `scope`), and whether
+    an unparenthesised query line, with no `OR` outside parentheses, under an unparenthesised event-type line
+    compiles and gives the same results as the parenthesised form (#102; both tracked in #55).
   - Settled on a SecOps tenant (#55): `!=` with a `/regex/` literal works in UDM search and YARA-L; an unanchored
     regular expression matches anywhere in the value (a substring match); `\/` inside a `/regex/` literal is read as
     a plain `/`; `//` inside a double-quoted string doesn't start a comment; and rule names made of lower-case ASCII
@@ -789,7 +794,12 @@ These rules come from bugs that reviews found in this package.
     `quoted_string`, so `\` and `"` are escaped and a line break raises `SigmaFeatureNotSupportedByBackendError`
     naming the meta key. List fields (references, tags, fields, false positives, scope) are joined with `", "` first.
     `None` counts as empty and leaves the line out; any other value that isn't a list or tuple (a set included, since
-    its order depends on string hashing) raises `SigmaTransformationError`. The text keys (`name`, `taxonomy`,
+    its order depends on string hashing) raises `SigmaTransformationError`, and so does a `fields` or `scope` item
+    that isn't a `str`. pySigma's field mapping rebuilds `rule.fields` by iterating it before any postprocessing step
+    runs (a string would become one name per character), so `SecOpsBackend.convert_rule` checks `fields` first, in
+    both formats, through `YaraLPostprocessingTransformation.check_fields_before_pipeline`; the error is collected
+    when `collect_errors` is on. No other list key is rewritten before postprocessing. The text keys (`name`,
+    `taxonomy`,
     `license`) accept only a `str`, `status` a `SigmaStatus` or a `str`, `modified` a date or a `str`, and `related`
     only a `SigmaRelated` of `SigmaRelatedItem`s; a value of another type, such as the raw value pySigma keeps under
     `collect_errors=True`, raises `SigmaTransformationError` naming the field. The keys are fixed names.

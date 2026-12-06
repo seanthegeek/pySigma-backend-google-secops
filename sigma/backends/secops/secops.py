@@ -19,7 +19,12 @@ from sigma.conversion.base import TextQueryBackend
 from sigma.conversion.deferred import DeferredQueryExpression
 from sigma.conversion.state import ConversionState
 from sigma.correlations import SigmaCorrelationRule
-from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaPlaceholderError, SigmaRuleLocation
+from sigma.exceptions import (
+    SigmaFeatureNotSupportedByBackendError,
+    SigmaPlaceholderError,
+    SigmaRuleLocation,
+    SigmaTransformationError,
+)
 from sigma.pipelines.secops.field_types import (
     FLOAT_MAXIMUMS,
     INTEGER_MAXIMUMS,
@@ -31,6 +36,7 @@ from sigma.pipelines.secops.field_types import (
     value_type,
 )
 from sigma.pipelines.secops.grouping import clear_recorded_queries, record_query_without_bare_or
+from sigma.pipelines.secops.postprocessing import YaraLPostprocessingTransformation
 from sigma.pipelines.secops.quoting import _check_no_line_break, quoted_string
 from sigma.pipelines.secops.yara_l import yara_l_pipeline
 from sigma.policy.regex_engine import RE2RegexEngine
@@ -385,6 +391,9 @@ class SecOpsBackend(TextQueryBackend):
       under a NOT and gives inconsistent results for NOT compared with !=. That is why the
       backend writes != rather than NOT wherever it can, and splits a negated value list into
       one condition per value. Neither note has been checked on a SecOps tenant (#55, optional).
+    - The backend's own writer doesn't call pySigma's public convert_condition_or, convert_condition_and,
+      convert_condition_not and convert_condition_field_eq_val methods, so a subclass that overrides those hooks
+      doesn't change how a rule is converted.
     """
 
     name: ClassVar[str] = "Google SecOps UDM backend"
@@ -497,9 +506,19 @@ class SecOpsBackend(TextQueryBackend):
     ) -> list[Any]:
         """Convert one rule, reporting a NotImplementedError as a SigmaFeatureNotSupportedByBackendError.
 
-        The query texts finish_query records for the rule's previous conversion are forgotten first.
+        The query texts finish_query records for the rule's previous conversion are forgotten first. A rule whose
+        fields value isn't a list or tuple of strings is rejected before the pipeline runs, because pySigma's
+        field mapping rebuilds that value by iterating it (a string would become one name per character). The
+        error is collected when collect_errors is on, as pySigma does for its own errors.
         """
         clear_recorded_queries(rule)
+        try:
+            YaraLPostprocessingTransformation.check_fields_before_pipeline(rule)
+        except SigmaTransformationError as error:
+            if self.collect_errors:
+                self.errors.append((rule, error))
+                return []
+            raise
         try:
             return super().convert_rule(rule, output_format, callback)
         except NotImplementedError as error:

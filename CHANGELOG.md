@@ -40,9 +40,13 @@ by AttackIQ as `pysigma-backend-secops`.
   - `related` lists each related rule as `<id> (<type>)`, joined with a comma and a space;
   - `taxonomy` is left out when it is `sigma`, because pySigma gives every rule that value unless the rule names
     another;
-  - `modified` is written like `date`, as `YYYY-MM-DD`;
-  - `fields` and `scope` list their values joined with a comma and a space. In YARA-L output `fields` holds the UDM
-    field names, each with `$event1.` in front, because the pipeline maps the rule's field names;
+  - `modified` is written like `date`, as `YYYY-MM-DD`; a YAML timestamp with a time is written with its time
+    (`2024-01-02 10:11:12`, or `2024-01-02 10:11:12+00:00` with a time zone);
+  - `fields` and `scope` list their values joined with a comma and a space. `fields` holds the names after the
+    pipeline's field mapping, each with `$event1.` in front (`CommandLine` is
+    `$event1.target.process.command_line`); a name with no mapping is kept as written, with the prefix. A `fields`
+    or `scope` value that isn't a list of strings is rejected, `fields` before the pipeline runs, because pySigma's
+    field mapping would otherwise split a string into one name per character;
   - `logsource` and `detection` aren't metadata and aren't written;
   - `severity` is capitalized: `High` instead of `high`;
   - `tactic` lists the MITRE ATT&CK tactic IDs of the rule's `attack.` tags, in tag order and without repeats
@@ -299,8 +303,10 @@ by AttackIQ as `pysigma-backend-secops`.
   with parentheses around several event types and around a query that could have an `OR` outside them. Of the
   1,888 rules converted from SigmaHQ's rules, the YARA-L event-type line has no parentheses in 1,794, keeps them in
   the 33 with several event types, and is absent in 61; the query line has none in 1,689 and keeps them in 199. The
-  default format changes in 1,824 of the 1,827 rules with a prefix; the other 3 have several event types and a query
-  that keeps its parentheses, as before.
+  default format's prefix has no parentheses in 1,824 of the 1,827 rules that have one; the other 3 have several
+  event types and a query that keeps its parentheses, so they match 1.0.0's layout.
+  Whether SecOps accepts the new `meta:` keys, and whether an unparenthesised query line under an unparenthesised
+  event-type line compiles and gives the same results, aren't confirmed on a tenant yet (#55).
 - YARA-L output used the section keyword `conditions:`; YARA-L 2.0 uses `condition:` (AttackIQ#5, by
   @ryanplasma; fixes AttackIQ#3).
 - Loading the UDM field schema no longer raises a `DeprecationWarning` on Python 3.11 and 3.12.

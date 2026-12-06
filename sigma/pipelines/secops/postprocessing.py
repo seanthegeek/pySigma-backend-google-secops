@@ -164,13 +164,13 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
             meta.append(("tactic", ", ".join(tactics)))
         if techniques:
             meta.append(("technique", ", ".join(techniques)))
-        fields = self._list_field(rule, "fields")
+        fields = self._list_field(rule, "fields", strings_only=True)
         if fields:
             meta.append(("fields", ", ".join(str(item) for item in fields)))
         false_positives = self._list_field(rule, "falsepositives")
         if false_positives:
             meta.append(("false_positives", ", ".join(str(item) for item in false_positives)))
-        scope = self._list_field(rule, "scope")
+        scope = self._list_field(rule, "scope", strings_only=True)
         if scope:
             meta.append(("scope", ", ".join(str(item) for item in scope)))
 
@@ -328,7 +328,7 @@ rule {name} {{
             return ""
         if not isinstance(value, SigmaRelated) or not isinstance(value.related, list | tuple):
             raise SigmaTransformationError(
-                f"Rule field 'related' must be a list of related rules, not {type(value).__name__}",
+                f"Rule field 'related' must be parsed related rules (a SigmaRelated), not {type(value).__name__}",
                 source=rule.source,
             )
         pairs: list[str] = []
@@ -342,15 +342,17 @@ rule {name} {{
         return ", ".join(pairs)
 
     @staticmethod
-    def _list_field(rule: SigmaRule, name: str) -> list[object] | tuple[object, ...]:
+    def _list_field(rule: SigmaRule, name: str, strings_only: bool = False) -> list[object] | tuple[object, ...]:
         """Return a list field of the rule (references, tags, fields, falsepositives or scope), or raise if not a list.
 
         None counts as empty, as it does for the other meta fields, so the line is left out. When a
-        rule is parsed with collect_errors=True, pySigma keeps a references or falsepositives value
-        that isn't a list (it records an error and drops a tags value that isn't a list), and a
-        caller can assign any value to any of the three. Joining a string would split it into its
+        rule is parsed with collect_errors=True, pySigma keeps a value that isn't a list for references,
+        falsepositives, fields and scope (it records an error and drops a tags value that isn't a list), and
+        a caller can assign any value to any of the five. Joining a string would split it into its
         characters, joining a number raises TypeError, and a set's order depends on Python's string
-        hashing, so anything but None, a list or a tuple is rejected.
+        hashing, so anything but None, a list or a tuple is rejected. With strings_only (fields and scope,
+        whose items are plain text), an item that isn't a string is rejected too, because str() of a
+        list or a number would write a Python representation.
         """
         value: object = getattr(rule, name)
         if value is None:
@@ -359,7 +361,26 @@ rule {name} {{
             raise SigmaTransformationError(
                 f"Rule field {name!r} must be a list, not {type(value).__name__}", source=rule.source
             )
+        if strings_only:
+            for item in value:
+                if not isinstance(item, str):
+                    raise SigmaTransformationError(
+                        f"Rule field {name!r} must be a list of strings, but has an item that is a "
+                        f"{type(item).__name__}",
+                        source=rule.source,
+                    )
         return value
+
+    @staticmethod
+    def check_fields_before_pipeline(rule: SigmaRule) -> None:
+        """Raise SigmaTransformationError if the rule's fields value isn't a list or tuple of strings.
+
+        pySigma's field-mapping step rebuilds rule.fields by iterating it, before any postprocessing step
+        runs, so a string would be split into characters and a set written in hash order. The backend calls
+        this before the pipeline runs. scope and the other list keys are not rewritten by pySigma and are
+        checked when the meta: block is written.
+        """
+        YaraLPostprocessingTransformation._list_field(rule, "fields", strings_only=True)
 
     @staticmethod
     def _rule_name(title: object, source: SigmaRuleLocation | None) -> str:
