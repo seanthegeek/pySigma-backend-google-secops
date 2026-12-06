@@ -261,3 +261,30 @@ def test_reports_a_changed_first_value_but_not_other_reordering() -> None:
     assert comparison["changed_first_values"] == [{"enum": "noun.platform", "old": "LINUX", "new": "Google Cloud"}]
     assert comparison["changed_enums"] == {}
     assert cmp.has_removals(comparison) is False
+
+    # The other half of the name: moving any value but the first is not reported.
+    reordered = copy.deepcopy(old)
+    reordered["Enums"]["noun.platform"] = ["LINUX", "Google Cloud", "WINDOWS"]
+    widened = copy.deepcopy(old)
+    widened["Enums"]["noun.platform"] = ["LINUX", "WINDOWS", "Google Cloud"]
+
+    comparison = cmp.compare_schemas(reordered, widened)
+
+    assert comparison["changed_first_values"] == []
+    assert comparison["changed_enums"] == {}
+
+
+def test_an_empty_enum_has_no_first_value_to_compare() -> None:
+    # Either schema file may list an enumerated type with no values; that is reported as added or removed values,
+    # not as a changed first value, and doesn't fail with an IndexError.
+    old = schema()
+    new = copy.deepcopy(old)
+    new["Enums"]["noun.platform"] = []
+
+    forward = cmp.compare_schemas(old, new)
+    backward = cmp.compare_schemas(new, old)
+
+    assert forward["changed_first_values"] == []
+    assert backward["changed_first_values"] == []
+    assert forward["changed_enums"] == {"noun.platform": {"removed": ["Google Cloud", "LINUX"], "added": []}}
+    assert backward["changed_enums"] == {"noun.platform": {"removed": [], "added": ["Google Cloud", "LINUX"]}}
