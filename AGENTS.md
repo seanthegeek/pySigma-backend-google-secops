@@ -20,8 +20,8 @@ since 2025-11-28. These names are easy to mix up:
 
 Both PyPI packages install the same module files, so installing or uninstalling one changes the other. pySigma's
 plugin directory still maps `secops` to AttackIQ's package, so `sigma plugin install secops` installs the old package
-over this one. The README's Quick Start and "Installing into an existing environment" sections explain both to
-users. Keep them accurate.
+over this one. The README's Quick Start section and the "Installing into an existing environment" page
+(`docs/installation.md`) explain both to users. Keep them accurate.
 
 Work lands on this fork's `main` through pull requests. Issues and PRs already filed on the AttackIQ repository are
 kept as a record. Don't open new PRs on AttackIQ's repository unless AttackIQ becomes active again.
@@ -46,7 +46,7 @@ uvx --python 3.14 --from 'poetry==2.5.2' poetry run ruff check .
 uvx --python 3.14 --from 'poetry==2.5.2' poetry run ruff format --check .
 uvx --python 3.14 --from 'poetry==2.5.2' poetry run pyright
 uvx --python 3.14 --from 'poetry==2.5.2' poetry check --lock
-npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
+npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs/*.md
 ```
 
 - **Tests** run from the repository root (pytest's `pythonpath = ["."]` is set in `pyproject.toml`). CI runs them
@@ -274,8 +274,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
 ## Sources of truth
 
 Check the official reference documentation and the source code before relying on any fact about Google SecOps,
-Sigma, pySigma or sigma-cli. Don't work from memory, from inference, or from what similar systems do. Training data,
-earlier conversations, blog posts and AI-written summaries are at most pointers to these sources, not evidence.
+Sigma, pySigma or sigma-cli, or about the logs a rule is written for. Don't work from memory, from inference, or
+from what similar systems do. Training data, earlier conversations, blog posts and AI-written summaries are at most
+pointers to these sources, not evidence.
 
 Research in this order: the installed source first, the official documentation second, the projects' GitHub issues
 third. Read the detail page, not only an overview, because overviews leave out edge cases.
@@ -326,8 +327,30 @@ third. Read the detail page, not only an overview, because overviews leave out e
   [pySigma](https://github.com/SigmaHQ/pySigma) and [sigma-cli](https://github.com/SigmaHQ/sigma-cli) repositories at
   the matching release tag. For example, which errors sigma-cli reports cleanly comes from `sigma/cli/convert.py` in
   the installed sigma-cli, not from memory.
+- **The product that writes the log:** when work depends on which values a log field can hold, or what they mean,
+  read the documentation of the vendor whose product writes that log. For Windows event logs and Sysmon fields such
+  as `IntegrityLevel`, that is Microsoft's documentation. Google's parser pages say which UDM field a log field is
+  copied to, and sometimes how its value is changed. They don't say what the original value means or list every
+  value it can take. Read both. Where neither answers, or they disagree, treat the behaviour as unverified and add it
+  to [#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55).
 - **Cite what you relied on.** When a change, a comment or documentation depends on one of these facts, name the
-  page or the source file and version in the PR description or the code comment, so a reviewer can check it.
+  page or the source file and version in the PR description or the code comment, so a reviewer can check it. In a
+  `docs/` page, link the vendor's page (or Google's) inline, in the sentence that relies on it.
+
+## Documentation layout
+
+- **The README is the overview and the PyPI page.** PyPI shows only the README, so its links to `docs/` pages and
+  to anything else in the repository are full GitHub URLs (the repository's
+  `https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/` prefix), never relative
+  paths. Links between `docs/` pages are relative.
+- **Each `docs/` page covers one subject.** Conversions by field type go in the type pages
+  (`docs/enum-fields.md`, `docs/numeric-and-boolean-fields.md`). Conversions of one named Sigma field's values go in
+  `docs/field-values.md`, one `##` section per field; a section over about 100 lines moves to its own page under
+  `docs/field-values/`.
+- **Tests that read the pages:** `tests/test_event_types_pages.py` compares the tables in `docs/event-types.md` and
+  `docs/field-mappings.md` with the tables in `event_types.py`. `tests/test_doc_links.py` checks that every link and
+  `#anchor` in the README and `docs/` resolves, and that the README has no relative links.
+- **markdownlint covers `docs/`:** run it over `*.md docs/*.md`, as in "Commands". CI runs it in the `lint` job.
 
 ## Verifying a change
 
@@ -364,8 +387,8 @@ third. Read the detail page, not only an overview, because overviews leave out e
   package from PyPI, into an environment used for comparisons. pip then resolves the dependencies again and can
   silently change the pySigma version; this once turned a 1.x-versus-2.x comparison into 1.x versus 1.x.
 - **Test claims about pip or sigma-cli behaviour in fresh virtual environments, on every supported pySigma version,
-  before writing them into the README.** Two versions of the README's plugin warning were wrong because they
-  described one pySigma version's behaviour as universal.
+  before writing them into the README or a `docs/` page.** Two versions of the README's plugin warning were wrong
+  because they described one pySigma version's behaviour as universal.
 - **Give every issue its own closing keyword, and check after merging.** GitHub's
   [linking documentation](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue)
   asks for the full syntax for each issue (`Fixes #1, fixes #2`); `Fixes #1, #2` isn't the documented form. GitHub
@@ -448,10 +471,10 @@ These apply to all Python code in the repository, including tests and `utils/`.
   of #72 found them stale). Say instead that each new test fails without the change it guards and that the CI
   commands pass. Counts of data the tests assert, such as rows in a generated table or the files a conversion
   comparison lists, are fine.
-- **Docs move with behaviour, in the same commit.** Where the same fact appears in two places (the README and the
-  code, a docstring and AGENTS.md), update both.
-- **Markdown** passes markdownlint's default rules with MD013 (line length) disabled. Keep each inline code span and
-  each link's `[text](target)` on one line.
+- **Docs move with behaviour, in the same commit.** Where the same fact appears in two places (the README or a
+  `docs/` page and the code, a docstring and AGENTS.md), update both.
+- **Markdown** (the root `*.md` files and `docs/*.md`) passes markdownlint's default rules with MD013 (line length)
+  disabled. Keep each inline code span and each link's `[text](target)` on one line.
 - **Changelog:** a change users would notice (behaviour, output, supported versions, dependencies, documented
   usage) adds an entry to the top section of `CHANGELOG.md` in the same PR, under Added, Changed or Fixed.
   The top section stays marked `(unreleased)` until the release.
