@@ -114,9 +114,9 @@ def heading_slugs(text: str) -> list[str]:
     It handles the cases the tests cover: GitHub lower-cases the heading's text, removes punctuation and symbols
     (emoji included, which leaves the space after one) but keeps letters, digits, marks (such as an emoji's variation
     selector U+FE0F), format characters (such as the zero-width joiner U+200D), spaces, hyphens and underscores, turns
-    each space into a hyphen, and adds `-1`, `-2` and so on to a repeated anchor, going up until the anchor is unused. It doesn't handle inline Markdown or
-    HTML inside a heading (beyond links and code spans), or setext headings (underlined with `===` or `---`); the
-    pages use plain ATX headings (`## Title`).
+    each space into a hyphen, and adds `-1`, `-2` and so on to a repeated anchor, going up until the anchor is unused.
+    It doesn't handle inline Markdown or HTML inside a heading (beyond links and code spans), or setext headings
+    (underlined with `===` or `---`); the pages use plain ATX headings (`## Title`).
     """
     slugs: list[str] = []
     used: set[str] = set()
