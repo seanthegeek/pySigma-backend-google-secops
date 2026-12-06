@@ -1,5 +1,7 @@
 # Installing into an existing environment
 
+This page is about the install command in the README's [Quick Start](../README.md#quick-start).
+
 The install command upgrades the environment's sigma-cli and pySigma, or adds them, which can break other pySigma
 packages installed there, such as backends and pipelines. First save the list of installed packages, so you can
 undo the install:

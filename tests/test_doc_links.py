@@ -1,16 +1,20 @@
 """Checks the links in `README.md` and in every Markdown page under `docs/`.
 
-Every relative link must point at a file that exists, and every `#anchor` must match a heading in the page it points
+A relative link must point at a file that exists, and an `#anchor` must match a heading in the page it points
 at, using GitHub's rules for turning a heading into an anchor. `README.md` is also the PyPI page, and PyPI shows only
-the README, so a relative link there would be broken: every link in it must be absolute or point at the same page.
+the README, so a relative link there would be broken: a link in it must be absolute or point at the same page.
 Absolute links to this repository's own files on GitHub (`.../blob/main/<path>`, or the repository home, which shows
-the README) are checked against the local files too; any other link to a file of this repository (another branch, a
-tag, `tree`, `raw`) is an error, because the pages must link to `blob/main`.
+the README) are checked against the local files too; a link to a file of this repository on another branch, a tag,
+`tree` or `raw` is an error, because the pages must link to `blob/main`.
 
-The checker reads inline links (`[text](target)`, with or without a double-quoted title, and an image inside a link
-text). It reports anything else that looks like a link and that it can't read (reference-style links and
-definitions, HTML `<a href>` and `<img src>`, titles in other quotes, targets in angle brackets, brackets inside link
-text) as an error, so a link in a shape it doesn't know never passes unchecked.
+The checker reads inline links (`[text](target)`, with or without a double-quoted title) and an image inside a link
+text. It reports as unreadable a `](` left over after those are read (for example a title in single quotes or
+parentheses, brackets inside link text, or a target in angle brackets that contains a space), reference-style links
+and definitions in the usual form (`[text][ref]`, `[ref]: target`), and HTML `<a href>` and `<img src>`.
+
+It is a pattern-based checker, not a full Markdown parser, so other shapes aren't checked: for example reference
+definitions without a space after the colon, autolinks and bare URLs, and other HTML tags. Pages should use only
+inline links.
 
 The parser is tested on made-up text first, so a parser that finds nothing can't pass on the real pages.
 """
@@ -40,7 +44,21 @@ _REFERENCE_LINK = re.compile(r"\]\[")
 _REFERENCE_DEFINITION = re.compile(r"^ {0,3}\[[^\]]+\]:\s", re.MULTILINE)
 _HTML_LINK = re.compile(r"<(?:a|img)\b[^>]*?\b(?:href|src)\s*=", re.IGNORECASE | re.DOTALL)
 # First path segments of this repository's GitHub pages that aren't files, so there is nothing local to check.
-_REPO_PAGES = ("issues", "pull", "pulls", "security", "actions", "releases", "discussions", "labels", "milestones")
+_REPO_PAGES = (
+    "issues",
+    "pull",
+    "pulls",
+    "security",
+    "actions",
+    "releases",
+    "discussions",
+    "labels",
+    "milestones",
+    "commit",
+    "commits",
+    "compare",
+    "tags",
+)
 
 
 def _blank(match: re.Match[str]) -> str:
@@ -72,8 +90,8 @@ def find_links(text: str) -> list[tuple[str, str]]:
 def find_unreadable(text: str) -> list[str]:
     """Return a description of each link-like piece of text that `find_links` doesn't read.
 
-    This is everything that looks like a link but isn't an inline link in the shape `find_links` parses: a `](` it
-    didn't consume, reference-style links and definitions, and HTML `<a href>` and `<img src>` tags.
+    These are the shapes listed in the module docstring: a `](` it didn't consume, reference-style links and
+    definitions in the usual form, and HTML `<a href>` and `<img src>` tags. Other shapes aren't checked.
     """
     prose = _prose(text)
     leftover = _LINK.sub(lambda m: " " * len(m.group(0)), prose)
@@ -93,10 +111,12 @@ def find_unreadable(text: str) -> list[str]:
 def heading_slugs(text: str) -> list[str]:
     """Return the anchor GitHub gives each heading outside fenced code blocks, in order.
 
-    GitHub lower-cases the heading's text, removes punctuation and symbols (emoji included, which leaves the space
-    after one) but keeps letters, digits, marks (such as an emoji's variation selector U+FE0F), format characters
-    (such as the zero-width joiner U+200D), spaces, hyphens and underscores, turns each space into a hyphen, and adds
-    `-1`, `-2` and so on to repeated anchors.
+    It handles the cases the tests cover: GitHub lower-cases the heading's text, removes punctuation and symbols
+    (emoji included, which leaves the space after one) but keeps letters, digits, marks (such as an emoji's variation
+    selector U+FE0F), format characters (such as the zero-width joiner U+200D), spaces, hyphens and underscores, turns
+    each space into a hyphen, and adds `-1`, `-2` and so on to repeated anchors. It doesn't handle inline Markdown or
+    HTML inside a heading (beyond links and code spans), or setext headings (underlined with `===` or `---`); the
+    pages use plain ATX headings (`## Title`).
     """
     slugs: list[str] = []
     seen: dict[str, int] = {}
@@ -128,7 +148,7 @@ def check_page(source: str, read: Callable[[str], str | None]) -> list[str]:
             path, _, anchor = target[len(BLOB_URL) :].partition("#")
         elif target == REPO_URL or target.startswith(REPO_URL + "#"):
             path, anchor = "README.md", target.partition("#")[2]
-        elif target.startswith(REPO_URL) and target[len(REPO_URL) :].split("/")[1:2] not in [[p] for p in _REPO_PAGES]:
+        elif target.startswith(REPO_URL + "/") and target[len(REPO_URL) + 1 :].split("/")[0] not in _REPO_PAGES:
             problems.append(f"{where}: link to this repository that isn't the home or {BLOB_URL}<path>")
             continue
         elif target.startswith(("http://", "https://", "mailto:")):
@@ -157,6 +177,33 @@ def _disk_read(path: str) -> str | None:
     if not full.is_relative_to(ROOT) or not full.exists():
         return None
     return full.read_text(encoding="utf-8") if full.is_file() and full.suffix == ".md" else ""
+
+
+def unlinked_pages(pages: dict[str, str]) -> list[str]:
+    """Return a message for each `docs/` page that its parent page doesn't link to.
+
+    `pages` maps repository paths to text. A page directly under `docs/` must be linked from `README.md` with a
+    `blob/main` URL. A page in `docs/<dir>/` must be linked from `docs/<dir>.md` with a relative link, so two pages
+    that only link to each other aren't enough.
+    """
+    problems: list[str] = []
+    for page in sorted(pages):
+        folder = posixpath.dirname(page)
+        if page == "README.md":
+            continue
+        parent = "README.md" if folder == "docs" else folder + ".md"
+        linked = {target.partition("#")[0] for _, target in find_links(pages.get(parent, ""))}
+        if folder == "docs":
+            found = BLOB_URL + page in linked
+        else:
+            found = any(
+                posixpath.normpath(posixpath.join(posixpath.dirname(parent), target)) == page
+                for target in linked
+                if target and not target.startswith(("http://", "https://", "mailto:"))
+            )
+        if not found:
+            problems.append(f"{page} isn't linked from {parent}")
+    return problems
 
 
 # --- the parser, on made-up text ---
@@ -293,7 +340,7 @@ def test_find_links_reads_an_image_inside_a_link_and_keeps_code_spans_to_one_par
         ("`[x][ref]`\n```\n<a href=x>\n```\n", []),
     ],
 )
-def test_find_unreadable_reports_every_link_shape_it_cant_parse(text: str, expected: list[str]):
+def test_find_unreadable_reports_the_link_shapes_it_rejects(text: str, expected: list[str]):
     assert find_unreadable(text) == expected
 
 
@@ -327,6 +374,49 @@ def test_check_page_reports_the_link_shapes_it_cant_read_and_links_to_other_vers
     ]
 
 
+def test_check_page_treats_a_sibling_repository_as_an_outside_link_and_a_commit_page_as_not_a_file():
+    pages = {
+        "README.md": (
+            "# T\n"
+            "\n"
+            f"[sibling]({REPO_URL}-ghsa-xxxx-xxxx-xxxx/blob/master/a.md) [commit]({REPO_URL}/commit/0123abc) "
+            f"[commits]({REPO_URL}/commits/main) [compare]({REPO_URL}/compare/a...b) [tags]({REPO_URL}/tags)\n"
+        ),
+    }
+    assert check_page("README.md", _reader(pages)) == []
+
+
+def test_unlinked_pages_rejects_two_subpages_that_only_link_to_each_other():
+    pages = {
+        "README.md": f"[fv]({BLOB_URL}docs/field-values.md)\n",
+        "docs/field-values.md": "# Field values\n\n[readme](../README.md#top)\n",
+        "docs/field-values/a.md": "# A\n\n[b](b.md)\n",
+        "docs/field-values/b.md": "# B\n\n[a](a.md)\n",
+    }
+    assert unlinked_pages(pages) == [
+        "docs/field-values/a.md isn't linked from docs/field-values.md",
+        "docs/field-values/b.md isn't linked from docs/field-values.md",
+    ]
+
+
+def test_unlinked_pages_accepts_a_subpage_linked_from_its_parent_page():
+    pages = {
+        "README.md": f"[fv]({BLOB_URL}docs/field-values.md)\n",
+        "docs/field-values.md": "# Field values\n\n[a](field-values/a.md#top)\n",
+        "docs/field-values/a.md": "# A\n\n[back](../field-values.md)\n",
+    }
+    assert unlinked_pages(pages) == []
+
+
+def test_unlinked_pages_rejects_a_top_level_page_missing_from_the_readme():
+    pages = {
+        "README.md": f"[a]({BLOB_URL}docs/a.md) [web](https://example.com)\n",
+        "docs/a.md": "# A\n",
+        "docs/b.md": "# B\n\n[a](a.md)\n",
+    }
+    assert unlinked_pages(pages) == ["docs/b.md isn't linked from README.md"]
+
+
 # --- the real pages ---
 
 PAGES = ["README.md", *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "docs").rglob("*.md"))]
@@ -339,26 +429,13 @@ def test_the_pages_to_check_are_found():
 
 
 @pytest.mark.parametrize("page", PAGES)
-def test_every_link_in_the_page_resolves(page: str):
+def test_the_links_the_checker_reads_resolve(page: str):
     text = _disk_read(page)
     assert text
     assert find_links(text), f"{page} has no links, so the link finder probably failed"
     assert check_page(page, _disk_read) == []
 
 
-def test_every_docs_page_is_linked_from_the_readme_or_another_page():
-    readme = _disk_read("README.md")
-    assert readme
-    in_readme = {target.partition("#")[0] for _, target in find_links(readme)}
-    for page in PAGES[1:]:
-        if posixpath.dirname(page) == "docs":
-            assert BLOB_URL + page in in_readme, f"{page} isn't linked from the README"
-            continue
-        # A page in a subdirectory of docs/ is linked from another docs page instead.
-        assert any(
-            posixpath.normpath(posixpath.join(posixpath.dirname(other), target.partition("#")[0])) == page
-            for other in PAGES[1:]
-            if other != page
-            for _, target in find_links(_disk_read(other) or "")
-            if not target.startswith(("http://", "https://", "mailto:", "#"))
-        ), f"{page} isn't linked from another docs page"
+def test_every_docs_page_is_linked_from_its_parent_page():
+    pages = {page: _disk_read(page) or "" for page in PAGES}
+    assert unlinked_pages(pages) == []

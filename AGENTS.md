@@ -349,15 +349,18 @@ third. Read the detail page, not only an overview, because overviews leave out e
   `docs/field-values/`.
 - **Tests that read the pages:** `tests/test_event_types_pages.py` compares the tables in `docs/event-types.md` and
   `docs/field-mappings.md` with the tables in `event_types.py`; `test_page_tables_match_the_code` reads every table
-  on those two pages, so any other table added to them fails it. `tests/test_doc_links.py` checks that every inline
-  link and `#anchor` in the README and `docs/` resolves, that the README has no relative links, that links to this
-  repository's files use `blob/main`, and that each `docs/` page is linked (see below). It reports as an error any
-  link-like text it can't read (reference-style links, HTML `<a href>` and `<img src>`, link titles in single quotes
-  or parentheses, angle-bracket targets, brackets inside link text), so write links in the plain
-  `[text](target "title")` form.
-- **Every `docs/` page has at least one link and is linked from the README or from another `docs/` page.** The
-  README links each page directly under `docs/`; a page under `docs/field-values/` is linked from
-  `docs/field-values.md` instead. `tests/test_doc_links.py` checks both.
+  on those two pages, so any other table added to them fails it. `tests/test_doc_links.py` checks that the inline
+  links and `#anchor`s it reads in the README and `docs/` resolve, that the README has no relative links, that
+  links to this repository's files use `blob/main`, and that each `docs/` page is linked (see below). It reads inline
+  links and images, an image inside a link, and links to this repository in the forms it accepts. It reports as
+  unreadable a leftover `](` (a title in single quotes or parentheses, brackets inside link text, a target in angle
+  brackets that contains a space), reference-style links and definitions in the usual form, and HTML `<a href>` and
+  `<img src>`. It is a pattern-based checker, not a full Markdown parser, so other shapes aren't checked (reference
+  definitions without a space after the colon, autolinks and bare URLs, other HTML tags). Use only inline links, in
+  the plain `[text](target "title")` form.
+- **Every `docs/` page has at least one link and is linked from its parent page.** The README links each page
+  directly under `docs/`; a page under `docs/field-values/` is linked from `docs/field-values.md`, not from another
+  page. `tests/test_doc_links.py` checks both (`unlinked_pages`).
 - **markdownlint covers `docs/`:** run it over `*.md docs` (the command descends into subdirectories of `docs/`), as
   in "Commands". CI runs it in the `lint` job.
 
