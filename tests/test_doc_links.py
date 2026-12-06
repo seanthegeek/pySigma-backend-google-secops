@@ -114,21 +114,29 @@ def heading_slugs(text: str) -> list[str]:
     It handles the cases the tests cover: GitHub lower-cases the heading's text, removes punctuation and symbols
     (emoji included, which leaves the space after one) but keeps letters, digits, marks (such as an emoji's variation
     selector U+FE0F), format characters (such as the zero-width joiner U+200D), spaces, hyphens and underscores, turns
-    each space into a hyphen, and adds `-1`, `-2` and so on to repeated anchors. It doesn't handle inline Markdown or
+    each space into a hyphen, and adds `-1`, `-2` and so on to a repeated anchor, going up until the anchor is unused. It doesn't handle inline Markdown or
     HTML inside a heading (beyond links and code spans), or setext headings (underlined with `===` or `---`); the
     pages use plain ATX headings (`## Title`).
     """
     slugs: list[str] = []
-    seen: dict[str, int] = {}
+    used: set[str] = set()
+    suffixes: dict[str, int] = {}
     for match in _HEADING.finditer(_without_code_blocks(text)):
         heading = _LINK.sub(lambda m: m.group("text"), match.group("text")).replace("`", "").lower()
         kept = "".join(
             c for c in heading if c in "-_ " or unicodedata.category(c)[0] in "LNM" or unicodedata.category(c) == "Cf"
         )
         slug = kept.replace(" ", "-")
-        count = seen.get(slug, 0)
-        seen[slug] = count + 1
-        slugs.append(slug if count == 0 else f"{slug}-{count}")
+        if slug in used:
+            # A suffixed anchor can itself collide with a later heading's (`## A-1` after two `## A`), so the suffix
+            # goes up until the anchor is unused, as GitHub's renderer does.
+            base, number = slug, suffixes.get(slug, 0)
+            while slug in used:
+                number += 1
+                slug = f"{base}-{number}"
+            suffixes[base] = number
+        used.add(slug)
+        slugs.append(slug)
     return slugs
 
 
@@ -263,6 +271,17 @@ def test_heading_slugs_follow_githubs_rules():
         "\ufe0f-sigma-cli",
         "sysmon-eventtype-values",
     ]
+
+
+def test_heading_slugs_keep_a_suffixed_anchor_unique():
+    # GitHub's renderer (`gh api markdown -f mode=markdown`) gives these headings the anchors a, a-1, a-1-1 and a-1-2:
+    # the third heading's own anchor, a-1, is already taken by the second heading's suffixed one.
+    assert heading_slugs("# A\n\n## A\n\n## A-1\n\n## A-1\n") == ["a", "a-1", "a-1-1", "a-1-2"]
+
+
+def test_check_page_accepts_a_link_to_a_suffixed_anchor():
+    pages = {"docs/a.md": "# A\n\n## A\n\n## A-1\n\n[third](#a-1-1)\n"}
+    assert check_page("docs/a.md", _reader(pages)) == []
 
 
 def test_check_page_reports_a_missing_file_a_missing_anchor_and_nothing_else():
