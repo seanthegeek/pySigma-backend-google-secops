@@ -193,7 +193,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `value_kind()` give a grouped name its members' shared type, and the backend uses them to find enum, numeric,
     bool and string fields. `INTEGER_MAXIMUMS` and `FLOAT_MAXIMUMS` give each numeric type's largest value;
   - `validators.py`: UDM field-name checks;
-  - `errors.py`: the package's error type.
+  - `errors.py`: `InvalidUDMFieldError`, a `SigmaTransformationError` that names the field, and the rule file when
+    the rule was loaded from a file.
 - `udm_field_schema.json`: the UDM field schema. `utils/get_field_schema_from_docs.py` generates it from Google's
   UDM field list page (`--html FILE` reads a saved copy, `--output FILE` writes elsewhere). It stops without
   writing anything when the page lacks the sections or tables it expects, and when an enumerated type's first row
@@ -479,9 +480,6 @@ These apply to all Python code in the repository, including tests and `utils/`.
   `RuntimeError`: sigma-cli catches only `SigmaError` and `NotImplementedError` and turns them into a clean message,
   and anything else reaches the user as a traceback. Use `NotImplementedError` for Sigma features the backend cannot
   express. Raising it is better than writing a query that means something different from the rule.
-  - The existing `InvalidUDMFieldError` in `errors.py` doesn't follow this rule yet: it subclasses `Exception`, so
-    sigma-cli shows a traceback for unknown field names. A planned change will make it a `SigmaTransformationError`.
-    Don't copy it as a pattern.
 - **Don't catch `Exception` broadly.** Catch only the exception types there is a recovery path for. Where a broad
   catch is deliberate, mark it with `# noqa: BLE001` and a reason (see `utils/compare_conversions.py`). Ruff doesn't
   enforce `BLE` rules today, so the marker documents intent.
@@ -692,7 +690,8 @@ These rules come from bugs that reviews found in this package.
   - **Pipeline:** `EnsureValidUDMFieldsTransformation` (`transformations.py`) checks every field name with
     `is_valid_udm_field` (`validators.py`), which requires each dot-separated part to name a field at its level of
     `udm_field_schema.json`. A field whose type has no fields of its own (a string, number, enum or timestamp) ends
-    the name. A failure raises `InvalidUDMFieldError`. This check runs only when `secops_udm_pipeline()` is applied.
+    the name. A failure raises `InvalidUDMFieldError`, a pySigma error, so sigma-cli reports it in one line and
+    `-s` skips the rule. This check runs only when `secops_udm_pipeline()` is applied.
   - **Backend:** `SecOpsBackend._check_field_name` (`sigma/backends/secops/secops.py`) raises
     `SigmaFeatureNotSupportedByBackendError` unless the whole name matches `FIELD_NAME_PATTERN`: dot-separated parts
     of ASCII letters, digits and underscores, each starting with a letter or underscore, optionally after one `$name.`

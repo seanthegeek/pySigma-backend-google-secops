@@ -98,7 +98,7 @@ class EnsureValidUDMFieldsTransformation(DetectionItemTransformation):
 
     def apply_detection_item(self, detection_item: SigmaDetectionItem) -> None:
         if detection_item.field and not is_valid_udm_field(detection_item.field, self.udm_schema):
-            raise InvalidUDMFieldError(f"Field {detection_item.field} is not a valid UDM field")
+            raise InvalidUDMFieldError(detection_item.field, source=detection_item.source)
 
 
 # Name of the plain Python attribute that holds the rule's own `event_types` value, as written in the rule file. It is

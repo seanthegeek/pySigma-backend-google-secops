@@ -689,9 +689,8 @@ def test_an_invalid_field_is_still_rejected_after_another_rule(output_format):
         SecOpsBackend(secops_udm_pipeline()).convert(
             SigmaCollection.from_yaml(RULE_A + "---\n" + RULE_FILE), output_format
         )
-    assert str(excinfo.value) == (
-        "Invalid UDM field: Field CommandLine is not a valid UDM field"
-        " (while applying processing pipeline on rule None)"
+    assert (
+        str(excinfo.value) == "Field 'CommandLine' isn't a UDM field, and the secops_udm pipeline didn't map it to one"
     )
 
 

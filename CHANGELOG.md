@@ -542,6 +542,12 @@ by AttackIQ as `pysigma-backend-secops`.
   `Untrusted` is written `= 0`, which also matches events that have no integrity level recorded, so `not Untrusted`
   leaves those events out; see
   [Field values](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-values.md#integritylevel).
+- A field that the pipeline can't map to a UDM field is reported as a pySigma error that names the field and, when
+  the rule was loaded from a file, the rule file, so sigma-cli prints one line, and `sigma convert -s` skips that
+  rule and converts the rest
+  ([#107](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/107)). The error is
+  `InvalidUDMFieldError`, a `SigmaTransformationError`. A rule that uses a feature the backend can't express still
+  stops the run ([#136](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/136)).
 
 ### Added
 

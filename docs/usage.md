@@ -8,6 +8,11 @@ Use with `sigma-cli` per [typical sigma-cli usage](https://github.com/SigmaHQ/si
 sigma convert -t secops -p secops_udm -f default -s ~/sigma/rules
 ```
 
+With `-s`, sigma-cli skips each rule that fails with a pySigma error, such as one with a field the pipeline can't map
+to a UDM field, lists it, and converts the rest. A rule that uses a feature the backend can't express (keywords, field
+references, correlation rules) still stops the run
+([#136](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/136)).
+
 ## Python Script
 
 Use the backend in a standalone Python script. The backend doesn't apply the SecOps pipeline by itself, so pass
