@@ -41,7 +41,15 @@ from sigma.types import (
     SigmaTimestampPart,
     SigmaType,
 )
-from tests.query_oracle import SAMPLES, Event, UnsupportedQuery, compile_query, disagreements, sample_events
+from tests.query_oracle import (
+    SAMPLES,
+    Event,
+    UnsupportedQuery,
+    compile_query,
+    disagreements,
+    sample_events,
+    sigma_matches,
+)
 
 # The UDM fields the network_connection mappings give for the Sigma fields below. The expected text uses the short
 # names, which _expected replaces.
@@ -194,17 +202,17 @@ EXPECTED: dict[str, dict[str, str]] = {
         "other and not (not sel)": 'USER = "alice" nocase AND PORT >= 1024',
     },
     "gte zero": {
-        "sel": "PORT != 0",
-        "not sel": "PORT = 0",
-        "other and not sel": 'USER = "alice" nocase AND PORT = 0',
-        "other or not sel": 'USER = "alice" nocase OR (PORT = 0)',
-        "not (sel and other)": '(PORT = 0) OR (USER != "alice" nocase)',
-        "not (sel or other)": 'PORT = 0 AND USER != "alice" nocase',
-        "not 1 of sel*": 'PORT = 0 AND USER != "bob" nocase',
-        "not all of sel*": '(PORT = 0) OR (USER != "bob" nocase)',
-        "not (not sel)": "PORT != 0",
-        "not (other and not sel)": '(USER != "alice" nocase) OR PORT != 0',
-        "other and not (not sel)": 'USER = "alice" nocase AND PORT != 0',
+        "sel": "(PORT >= 0 AND PORT != 0)",
+        "not sel": "(PORT < 0 OR PORT = 0)",
+        "other and not sel": 'USER = "alice" nocase AND (PORT < 0 OR PORT = 0)',
+        "other or not sel": 'USER = "alice" nocase OR ((PORT < 0 OR PORT = 0))',
+        "not (sel and other)": '((PORT < 0 OR PORT = 0)) OR (USER != "alice" nocase)',
+        "not (sel or other)": '(PORT < 0 OR PORT = 0) AND USER != "alice" nocase',
+        "not 1 of sel*": '(PORT < 0 OR PORT = 0) AND USER != "bob" nocase',
+        "not all of sel*": '((PORT < 0 OR PORT = 0)) OR (USER != "bob" nocase)',
+        "not (not sel)": "(PORT >= 0 AND PORT != 0)",
+        "not (other and not sel)": '(USER != "alice" nocase) OR (PORT >= 0 AND PORT != 0)',
+        "other and not (not sel)": 'USER = "alice" nocase AND (PORT >= 0 AND PORT != 0)',
     },
     "gt": {
         "sel": "PORT > 1024",
@@ -786,6 +794,20 @@ def test_a_list_of_comparisons_matches_rule_on_sample_events(sel: str, condition
     collection = SigmaCollection.from_yaml(_rule(sel, condition))
     query = SecOpsBackend(secops_udm_pipeline()).convert(collection)[0]
     assert list(disagreements(_parsed_tree(collection), query, EVENTS)) == []
+
+
+@pytest.mark.parametrize(("condition", "matches"), [("sel", False), ("not sel", True)])
+def test_a_negative_value_on_a_signed_field_is_below_gte_zero(condition: str, matches: bool):
+    # target.port is a signed int32, so an event can hold -1. -1 is below |gte: 0, so the rule and the query both
+    # leave it out, and both keep it under not. A query written as target.port != 0 would match it.
+    collection = SigmaCollection.from_yaml(_rule("DestinationPort|gte: 0", condition))
+    query = SecOpsBackend(secops_udm_pipeline()).convert(collection)[0]
+    tree = _parsed_tree(collection)
+    negative = [event for event in EVENTS if event["target.port"] == -1]
+    assert negative
+    assert all(sigma_matches(tree, event) is matches for event in negative)
+    assert all(compile_query(query)(event) is matches for event in negative)
+    assert compile_query("target.port != 0")(negative[0]) is True
 
 
 def test_the_evaluator_rejects_a_negative_number_by_name():

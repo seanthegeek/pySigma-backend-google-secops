@@ -61,8 +61,10 @@ SAMPLES: dict[str, list[str | int]] = {
     ],
     # 1024 is the number in the |lt, |lte, |gt and |gte shapes, and 1023 and 1025 are next to it, so a query that
     # gets the boundary wrong (< for <=, or > for >=) disagrees with the rule on at least one event. 0 also stands
-    # for an unset port (see UNSET_NUMBER_FIELDS).
-    "target.port": [0, 80, 443, 1000, 1023, 1024, 1025, 2000],
+    # for an unset port (see UNSET_NUMBER_FIELDS). target.port is a signed int32 in the UDM schema, so it can hold
+    # -1, which a comparison with 0 (|gte: 0) must keep below its lower limit; rules and queries never write a
+    # negative literal, but an event can hold one.
+    "target.port": [-1, 0, 80, 443, 1000, 1023, 1024, 1025, 2000],
     "target.ip": ["10.1.1.1", "192.168.1.1", "8.8.8.8"],
     "principal.user.userid": ["alice", "bob", "carol"],
     # Every name of the network.ip_protocol enum (udm_field_schema.json). There is no "" sample: in this oracle's

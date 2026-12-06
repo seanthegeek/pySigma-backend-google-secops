@@ -929,8 +929,9 @@ class SecOpsBackend(TextQueryBackend):
 
         - when the comparison's range includes 0, it is also given field != 0, so its negation (written by
           _AllOf.text, by De Morgan's law) includes field = 0. |lt: 1024 is (field < 1024 AND field != 0), negated
-          (field >= 1024 OR field = 0); |gte: 0 is field != 0 alone, because every other value of its range is
-          above 0;
+          (field >= 1024 OR field = 0). On an unsigned field (uint32, uint64), |gte: 0 is field != 0 alone,
+          because its range is every value the type holds; on a signed field it is (field >= 0 AND field != 0),
+          so negative values stay out of it;
         - when the only value the type can hold in the range is 0, or there is none, the comparison is rejected
           with SigmaFeatureNotSupportedByBackendError: with 0 treated as "not set" it could never match. On an
           unsigned field (uint32, uint64) that is |lt: 0 (nothing), |lt: 1 and |lte: 0 (only 0); on any field, a
@@ -960,6 +961,7 @@ class SecOpsBackend(TextQueryBackend):
             includes_zero = low <= 0 <= high
             # Nothing, or only 0.
             unmatchable = low > high or low == high == 0
+            holds_negatives = lowest_held < 0
         else:
             # Decimal compares the text's value exactly.
             value = Decimal(number)
@@ -974,6 +976,7 @@ class SecOpsBackend(TextQueryBackend):
                 CompareOperators.GTE: value == 0,
             }[op]
             unmatchable = op == CompareOperators.GT and value >= largest
+            holds_negatives = True
         if unmatchable:
             reason = (
                 "the only value the field's type can hold in that range is 0, and SecOps compares a numeric field "
@@ -988,8 +991,9 @@ class SecOpsBackend(TextQueryBackend):
             )
         if not includes_zero:
             return _Comparison(field, operator, number)
-        if op == CompareOperators.GTE:
-            # |gte: 0: every value of the range but 0 is above it.
+        if op == CompareOperators.GTE and not holds_negatives:
+            # |gte: 0 on an unsigned field: field >= 0 holds for every value the type can hold, so only != 0 is left.
+            # On a signed field the lower limit is kept, so negative values don't match.
             return _Comparison(field, "!=", "0")
         return _AllOf((_Comparison(field, operator, number), _Comparison(field, "!=", "0")))
 

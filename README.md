@@ -681,10 +681,11 @@ writes every condition as `field <operator> <number>`, never quoted, never a reg
 | `DestinationPort\|lt: 1024` | `(target.port < 1024 AND target.port != 0)` |
 | `DestinationPort\|lt: 1024` under `not` | `(target.port >= 1024 OR target.port = 0)` |
 | `DestinationPort\|lte: 1024` | `(target.port <= 1024 AND target.port != 0)` |
-| `DestinationPort\|gte: 0` | `target.port != 0` |
-| `DestinationPort\|lt: 0` (`target.port` is a signed `int32`) | `target.port < 0` |
-| `network.dns.id\|lt: 1` (`network.dns.id` is an unsigned `uint32`) | error: only 0 is in the range |
-| `DestinationPort\|gte: 0` under `not` | `target.port = 0` |
+| `DestinationPort\|gte: 0` (`target.port` is a signed `int32`) | `(target.port >= 0 AND target.port != 0)` |
+| `DestinationPort\|gte: 0` under `not` | `(target.port < 0 OR target.port = 0)` |
+| `network.dns.id\|gte: 0` (`network.dns.id` is an unsigned `uint32`) | `network.dns.id != 0` |
+| `DestinationPort\|lt: 0` | `target.port < 0` |
+| `network.dns.id\|lt: 1` | error: only 0 is in the range |
 | `DestinationPort\|gt: 1024` or `DestinationPort\|gte: 1024` | `target.port > 1024` or `target.port >= 1024` |
 | `DestinationPort: null`, `DestinationPort: ''` or `DestinationPort\|exists: false` | `target.port = 0` |
 | `DestinationPort\|exists: true` | `target.port != 0` |
@@ -717,8 +718,9 @@ writes every condition as `field <operator> <number>`, never quoted, never a reg
   that have no `target.port` value
   ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). In Sigma a comparison doesn't
   match an event that doesn't have the field. So the backend treats 0 as "not set" in a comparison:
-  - A comparison whose range includes 0 also requires `field != 0`: `|lt` with a number above 0 and `|lte` add
-    `AND field != 0`, and `|gte: 0` is written `field != 0`; under `not` they include `field = 0`.
+  - A comparison whose range includes 0 also requires `field != 0`: `|lt` with a number above 0, `|lte` and
+    `|gte: 0` add `AND field != 0`, and under `not` they include `field = 0`. On an unsigned field `|gte: 0` is
+    written `field != 0` alone, because every value the field can hold is at least 0.
   - **A field that holds a real 0 is treated as unset** by these comparisons, because a query can't tell the two
     apart. On a field where 0 is an ordinary value this matters: `target.resource.scheduled_task.hour|lt: 6`
     becomes `(target.resource.scheduled_task.hour < 6 AND target.resource.scheduled_task.hour != 0)`, which leaves
@@ -728,7 +730,8 @@ writes every condition as `field <operator> <number>`, never quoted, never a reg
     On any numeric field, it is `|gt` of the type's largest value. Write `field: 0` to match a field that is 0 or
     unset.
   - A signed field (`int32`, `int64`, `float`, `double`) can hold negative values, even though a rule can't write a
-    negative number: `|lt: 0` is written `field < 0`, and `|lte: 0` is `(field <= 0 AND field != 0)`.
+    negative number: `|lt: 0` is written `field < 0`, `|lte: 0` is `(field <= 0 AND field != 0)`, and `|gte: 0`
+    keeps its lower limit, `(field >= 0 AND field != 0)`, so a negative value doesn't match it.
   - `|gt`, and `|gte` with a number above 0, are written as they are.
 - These are errors (`SigmaFeatureNotSupportedByBackendError`): a value with wildcards (including `contains`,
   `startswith` and `endswith`), and a `|re`, `|cidr`, boolean or field reference value.

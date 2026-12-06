@@ -6,9 +6,9 @@ literals without quotes, non-negative only. So the backend writes every conditio
 field <operator> <number>, in plain decimal digits: a value list becomes one = comparison per value instead of a
 regular expression (which also matched 8080 for 80, AttackIQ#10), and null, an empty string and exists compare with
 0, a number's zero value. SecOps compares an unset numeric field as 0 (#55), so a comparison whose range includes 0
-(|lt, |lte, |gte: 0) also requires field != 0, and |lt: 0 and |lte: 0 are rejected. A value that isn't a
-non-negative number the field's type can hold, and every value type other than numbers, strings of digits,
-comparisons, null and exists, is rejected.
+(|lt, |lte, |gte: 0) also requires field != 0, except that |gte: 0 on an unsigned field is field != 0 alone, and a
+comparison that could match only 0, or nothing, is rejected. A value that isn't a non-negative number the field's
+type can hold, and every value type other than numbers, strings of digits, comparisons, null and exists, is rejected.
 
 Every expected query below is compared whole, in both output formats and under four conditions.
 """
@@ -120,7 +120,19 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
         "DestinationPort|lte: 1024",
         (f"({INT32} <= 1024 AND {INT32} != 0)", f"({INT32} > 1024 OR {INT32} = 0)"),
     ),
-    "gte 0": ("DestinationPort|gte: 0", (f"{INT32} != 0", f"{INT32} = 0")),
+    # On a signed field |gte: 0 keeps its lower limit, so a negative value doesn't match it and matches its negation.
+    "gte 0": (
+        "DestinationPort|gte: 0",
+        (f"({INT32} >= 0 AND {INT32} != 0)", f"({INT32} < 0 OR {INT32} = 0)"),
+    ),
+    "gte 0 on an int64 field": (
+        f"{INT64}|gte: 0",
+        (f"({INT64} >= 0 AND {INT64} != 0)", f"({INT64} < 0 OR {INT64} = 0)"),
+    ),
+    "gte 0 on a float field": (
+        f"{LATITUDE}|gte: 0",
+        (f"({LATITUDE} >= 0 AND {LATITUDE} != 0)", f"({LATITUDE} < 0 OR {LATITUDE} = 0)"),
+    ),
     # A range that doesn't include 0 is written as it is.
     "gt": ("DestinationPort|gt: 1024", (f"{INT32} > 1024", f"{INT32} <= 1024")),
     "gt 0": ("DestinationPort|gt: 0", (f"{INT32} > 0", f"{INT32} <= 0")),
@@ -131,8 +143,13 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
         "security_result.risk_score|lt: 0.5",
         (f"({FLOAT} < 0.5 AND {FLOAT} != 0)", f"({FLOAT} >= 0.5 OR {FLOAT} = 0)"),
     ),
-    "gte 0 on a double field": (f"{DOUBLE}|gte: 0", (f"{DOUBLE} != 0", f"{DOUBLE} = 0")),
+    "gte 0 on a double field": (
+        f"{DOUBLE}|gte: 0",
+        (f"({DOUBLE} >= 0 AND {DOUBLE} != 0)", f"({DOUBLE} < 0 OR {DOUBLE} = 0)"),
+    ),
+    # An unsigned field holds no negative values, so |gte: 0 is every value but 0.
     "gte 0 on an unsigned field": (f"{UINT32}|gte: 0", (f"{UINT32} != 0", f"{UINT32} = 0")),
+    "gte 0 on a uint64 field": (f"{UINT64}|gte: 0", (f"{UINT64} != 0", f"{UINT64} = 0")),
     "lt 2 on an unsigned field": (
         f"{UINT32}|lt: 2",
         (f"({UINT32} < 2 AND {UINT32} != 0)", f"({UINT32} >= 2 OR {UINT32} = 0)"),
@@ -495,10 +512,17 @@ COMPARISON_LISTS: dict[str, dict[str, str]] = {
         "other or not sel": f"{USER} OR (({_lt(5)[1]}) OR ({_lt(10)[1]}))",
     },
     "DestinationPort|gte: [0, 10]": {
-        "sel": f"({INT32} != 0 OR {INT32} >= 10)",
-        "not sel": f"{INT32} = 0 AND {INT32} < 10",
-        "other and sel": f"{USER} AND ({INT32} != 0 OR {INT32} >= 10)",
-        "other or not sel": f"{USER} OR ({INT32} = 0 AND {INT32} < 10)",
+        "sel": f"(({INT32} >= 0 AND {INT32} != 0) OR {INT32} >= 10)",
+        "not sel": f"({INT32} < 0 OR {INT32} = 0) AND {INT32} < 10",
+        "other and sel": f"{USER} AND (({INT32} >= 0 AND {INT32} != 0) OR {INT32} >= 10)",
+        "other or not sel": f"{USER} OR (({INT32} < 0 OR {INT32} = 0) AND {INT32} < 10)",
+    },
+    # On an unsigned field |gte: 0 is != 0 alone.
+    f"{UINT32}|gte: [0, 10]": {
+        "sel": f"({UINT32} != 0 OR {UINT32} >= 10)",
+        "not sel": f"{UINT32} = 0 AND {UINT32} < 10",
+        "other and sel": f"{USER} AND ({UINT32} != 0 OR {UINT32} >= 10)",
+        "other or not sel": f"{USER} OR ({UINT32} = 0 AND {UINT32} < 10)",
     },
 }
 

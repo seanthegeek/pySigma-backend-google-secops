@@ -164,12 +164,13 @@ by AttackIQ as `pysigma-backend-secops`.
     SecOps tenant a comparison treats an unset numeric field as 0 (`target.port < 1` returns events without a port,
     #55), while a Sigma comparison doesn't match a missing field. So `|lt: 1024` is written
     `(target.port < 1024 AND target.port != 0)` (negated, `(target.port >= 1024 OR target.port = 0)`), `|lte` the
-    same way, and `|gte: 0` as `target.port != 0`. A field that holds a real 0 is treated as unset by these
+    same way, and `|gte: 0` as `(target.port >= 0 AND target.port != 0)` (`field != 0` alone on an unsigned field,
+    which holds no negative values). A field that holds a real 0 is treated as unset by these
     comparisons. A comparison that could match only 0, or nothing, among the values the field's type can hold
     raises `SigmaFeatureNotSupportedByBackendError`: on an unsigned field (`uint32`, `uint64`) `|lt: 0`, `|lt: 1`
     and `|lte: 0`, and on any numeric field `|gt` of the type's largest value. A signed field (`int32`, `int64`,
-    `float`, `double`) can hold negative values, so `|lt: 0` there is written `target.port < 0` and `|lte: 0` as
-    `(target.port <= 0 AND target.port != 0)`;
+    `float`, `double`) can hold negative values, so `|lt: 0` there is written `target.port < 0`, `|lte: 0` as
+    `(target.port <= 0 AND target.port != 0)`, and a negative value doesn't match `|gte: 0`;
   - a list of numbers is written `(target.port = 80 OR target.port = 443)`, and
     `target.port != 80 AND target.port != 443` when negated. 1.0.0's `/80|443/ nocase` also matched 8080
     ([AttackIQ#10](https://github.com/AttackIQ/pySigma-backend-secops/issues/10));
