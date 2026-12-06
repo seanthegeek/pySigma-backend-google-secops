@@ -1,3 +1,4 @@
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -14,11 +15,11 @@ from sigma.processing.transformations.base import (
     ValueTransformation,
 )
 from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaRule
-from sigma.types import SigmaRegularExpression, SigmaString, SigmaType
+from sigma.types import SigmaNumber, SigmaRegularExpression, SigmaString, SigmaType
 
 from .errors import InvalidUDMFieldError
 from .event_types import EventSource, field_groups_for_event_types, resolve_event_source
-from .mappings import enum_mappings, get_field_mappings, sysmon_registry_event_types
+from .mappings import enum_mappings, get_field_mappings, integrity_level_rids, sysmon_registry_event_types
 from .validators import is_valid_udm_field
 
 
@@ -331,3 +332,67 @@ class ConvertSysmonRegistryEventTypeTransformation(PreprocessingTransformation):
                 )
             names[name] = None
         return list(names)
+
+
+_INTEGRITY_LEVEL_FIELD = "integrity_level_rid"
+# A whole number written the way the backend's number writer reads it: no sign, no spaces, no leading zeros.
+_PLAIN_NUMBER = re.compile(r"0|[1-9][0-9]*")
+
+
+@dataclass
+class ConvertIntegrityLevelTransformation(DetectionItemTransformation):
+    """Turns integrity level names and SIDs into the numbers UDM stores, on fields named `integrity_level_rid`.
+
+    Sigma rules write `IntegrityLevel: High` or `S-1-16-12288`, but the UDM field is a number (12288), and the backend
+    writes only numbers on a number field (#96). Each value is looked up in `integrity_level_rids` (`mappings.py`,
+    where its sources are) and becomes that number (#92). The check keys on the field name's last dot-separated part
+    after the field mappings, so `IntegrityLevel`, `principal.process.integrity_level_rid` and
+    `target.process.parent_process.integrity_level_rid` are all converted.
+
+    Only a plain ASCII string is looked up, without regard to case. A string of plain decimal digits and an empty string
+    are left for the backend's number writer. Any other string raises `SigmaTransformationError`: another name, a
+    wildcard (also from `|contains`, `|startswith` and `|endswith`), a placeholder, a `|cased` string, a number with a
+    leading zero or a sign, and non-ASCII text. Values that are not strings (numbers, `null`, `|exists`, comparisons,
+    regular expressions, `|cidr`, booleans, field references, expansions) are left alone, so the backend writes them or
+    gives its own error.
+
+    Several values that give the same number become one value, in the order they first appear, also with `|all`.
+    """
+
+    def apply_detection_item(self, detection_item: SigmaDetectionItem) -> SigmaDetectionItem | None:
+        field = detection_item.field
+        if field is None or field.rsplit(".", 1)[-1] != _INTEGRITY_LEVEL_FIELD:
+            return None
+        results: list[SigmaType] = []
+        seen: set[int] = set()
+        modified = False
+        for value in detection_item.value:
+            # An exact type check: SigmaCasedString is a subclass of SigmaString, and it is rejected, not looked up.
+            if not isinstance(value, SigmaString):
+                results.append(value)
+                continue
+            plain = value.to_plain()
+            if type(value) is SigmaString and not value.s:
+                results.append(value)
+                continue
+            is_plain = type(value) is SigmaString and all(isinstance(part, str) for part in value.s) and plain.isascii()
+            if is_plain and _PLAIN_NUMBER.fullmatch(plain):
+                results.append(value)
+                continue
+            rid = integrity_level_rids.get(plain.lower()) if is_plain else None
+            if rid is None:
+                raise SigmaTransformationError(
+                    f"The value {plain!r} can't be used on {field!r}: write an integrity level name (Untrusted, Low, "
+                    "Medium, High, System, Protected), a SID (S-1-16-0, S-1-16-4096, S-1-16-8192, S-1-16-8448, "
+                    "S-1-16-12288, S-1-16-16384, S-1-16-20480) or the RID as a number, without wildcards or the "
+                    "cased modifier",
+                    source=detection_item.source,
+                )
+            modified = True
+            if rid not in seen:
+                seen.add(rid)
+                results.append(SigmaNumber(rid))
+        if not modified:
+            return None
+        detection_item.value = results
+        return detection_item

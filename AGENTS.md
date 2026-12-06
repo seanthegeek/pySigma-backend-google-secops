@@ -150,8 +150,13 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      words give one UDM type, so excluding one would exclude the others;
   4. maps Sigma field names to UDM fields;
   5. checks field names against the UDM schema;
-  6. converts enum values;
-  7. in values of fields mapped to the UDM `hash` field (`Hashes`, `md5`, `sha1`, `sha256`, `sha512`, `imphash`),
+  6. on a field whose name ends in `integrity_level_rid` (`IntegrityLevel`, or the UDM field written directly), turns
+     the six integrity level names and seven `S-1-16-` SIDs into the number UDM stores, ignoring case
+     (`ConvertIntegrityLevelTransformation`, using `integrity_level_rids` in `mappings.py`), and writes values that give
+     the same number once. Digit strings, numbers, `''`, `null`, `|exists` and comparisons go on to the numeric
+     writer; any other string is an error;
+  7. converts enum values;
+  8. in values of fields mapped to the UDM `hash` field (`Hashes`, `md5`, `sha1`, `sha256`, `sha512`, `imphash`),
      keeps only the part after the last `|`. This turns `MD5|abc` into `abc`; values written as `ALGO=value`
      are left as they are.
 
@@ -171,7 +176,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     and `_attack_ids` also finds the `technique` IDs;
   - `quoting.py`: `quoted_string`, which writes text between double quotes for both the backend and the YARA-L
     `meta:` block, and `LINE_BREAK_CHARS`. It imports nothing from the backend, so the pipeline modules can use it;
-  - `mappings.py`: field mappings;
+  - `mappings.py`: field mappings, `sysmon_registry_event_types` and `integrity_level_rids` (the integrity level
+    names and SIDs, with the numbers they stand for);
   - `event_types.py`: two separate decisions. `resolve_event_types` chooses the `metadata.event_type` filter from
     tables that follow Google's WINDOWS_SYSMON and WINEVTLOG parser pages (`CHANNEL_PROVIDERS` lists the Windows
     channels and their default providers, and `_winevtlog_provider` chooses the provider). `resolve_field_groups`

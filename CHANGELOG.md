@@ -197,10 +197,10 @@ by AttackIQ as `pysigma-backend-secops`.
   On SigmaHQ's `rules/` directory at commit 9688134, 72 conversions change (36 rules, in both output formats). In 10
   rules a list of ports on `target.port` is written as `=` or `!=` comparisons instead of regular expressions. 26 rules
   that test `IntegrityLevel` (`High`, `System`, `Medium`), which is mapped to the `uint64` field
-  `target.process.integrity_level_rid`, raise `SigmaFeatureNotSupportedByBackendError` instead of writing a regular
-  expression that SecOps rejects; converting those names to Google's numbers is
-  [#92](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/92). No rule there uses `|lt`, `|lte`, `|gt`
-  or `|gte`, so the handling of comparisons changes none of them.
+  `target.process.integrity_level_rid`, are written as number comparisons instead of regular expressions that SecOps
+  rejects: the names and SIDs become Google's numbers
+  ([#92](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/92)). No rule there uses `|lt`, `|lte`,
+  `|gt` or `|gte`, so the handling of comparisons changes none of them.
 - A number on a string field, and on a grouped field whose members are all strings, is written as a quoted string
   of its digits with `nocase`, exactly as the same digits quoted in the rule are
   ([#84](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/84)). 1.0.0 wrote the bare number, such
@@ -531,6 +531,14 @@ by AttackIQ as `pysigma-backend-secops`.
   depended on what was converted before it, and a field with no mapping for a rule could be accepted
   ([#32](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/32)). Each rule now gets only its own
   field mappings.
+- `IntegrityLevel` values are written as the number UDM stores in `target.process.integrity_level_rid`: the names
+  Untrusted, Low, Medium, High, System and Protected and the SIDs `S-1-16-0` to `S-1-16-20480` become 0, 4096, 8192,
+  12288, 16384 and 20480 (and 8448 for `S-1-16-8448`), whatever the case, on that field or on any other field ending
+  in `integrity_level_rid`
+  ([#92](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/92)). Any other name or SID is an error.
+  `Untrusted` is written `= 0`, which also matches events that have no integrity level recorded, so `not Untrusted`
+  leaves those events out; see
+  [Field values](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-values.md#integritylevel).
 
 ### Added
 

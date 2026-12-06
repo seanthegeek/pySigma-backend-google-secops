@@ -72,6 +72,8 @@ writes every condition as `field <operator> <number>`, never quoted, never a reg
   - `|gt`, and `|gte` with a number above 0, are written as they are.
 - These are errors (`SigmaFeatureNotSupportedByBackendError`): a value with wildcards (including `contains`,
   `startswith` and `endswith`), and a `|re`, `|cidr`, boolean or field reference value.
+- `IntegrityLevel` (`target.process.integrity_level_rid`) is a numeric field: its names and SIDs become numbers, as
+  [Field values](field-values.md#integritylevel) describes.
 - A list of values on a numeric field is written as separate `=` conditions, not as one regular expression: a
   regular expression such as `/80|443/` would also match `8080`
   ([AttackIQ#10](https://github.com/AttackIQ/pySigma-backend-secops/issues/10)).
