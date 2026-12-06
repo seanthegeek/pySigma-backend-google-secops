@@ -14,12 +14,20 @@ grouping and the AND/OR swap, and every Sigma value type is checked to be negate
 
 import re
 from collections.abc import Iterable
+from typing import TypeVar
 
 import pytest
 
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
-from sigma.conditions import ConditionFieldEqualsValueExpression, ConditionValueExpression
+from sigma.conditions import (
+    ConditionAND,
+    ConditionFieldEqualsValueExpression,
+    ConditionNOT,
+    ConditionOR,
+    ConditionValueExpression,
+)
+from sigma.conversion.state import ConversionState
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.processing.conditions import IncludeFieldCondition
@@ -1077,8 +1085,8 @@ def test_a_removed_item_is_left_out_negated_or_not(sel: str, condition: str, que
     assert _convert(_rule(sel, condition), output_format, DROP_PORT) == expected
 
 
-# An AND or OR written in the condition whose sections were both removed. Here the backend's convert_condition_and
-# (or convert_condition_or) gets every part as None, and must return None, not an empty string: an empty string
+# An AND or OR written in the condition whose sections were both removed. Here the backend's _and_written
+# (or _or_written) gets every part as None, and must return None, not an empty string: an empty string
 # would be written as "()" or as a dangling "AND".
 @FORMATS
 @pytest.mark.parametrize(
@@ -1094,3 +1102,58 @@ def test_a_removed_item_is_left_out_negated_or_not(sel: str, condition: str, que
 def test_a_removed_item_empties_a_condition_and_or(condition: str, query: str | None, output_format: str):
     expected = [] if query is None else [_expected(query, output_format)]
     assert _convert(_rule(BOTH_PORTS_AND, condition, sel3="DestinationPort: 5"), output_format, DROP_PORT) == expected
+
+
+# The public convert_condition_* methods are pySigma's hooks for each kind of condition. The backend's own
+# convert_condition writes the whole tree without calling them, so a caller or subclass that calls one directly gets
+# the same text: pySigma 2.2.0's own convert_condition_not, for example, would write NOT in front of a group.
+PUBLIC_WRITERS_RULE = """
+title: t
+status: test
+logsource: {category: test_category, product: test_product}
+detection:
+    a: {principal.hostname: x}
+    b: {principal.user.userid: y}
+    w: {principal.process.command_line|windash|contains: ' -c '}
+    condition: CONDITION
+"""
+HOST = 'principal.hostname = "x" nocase'
+NOT_HOST = 'principal.hostname != "x" nocase'
+NOT_USER = 'principal.user.userid != "y" nocase'
+
+
+_Parsed = TypeVar("_Parsed")
+
+
+def _parsed_condition(condition: str, kind: type[_Parsed]) -> _Parsed:
+    rule = SigmaRule.from_yaml(PUBLIC_WRITERS_RULE.replace("CONDITION", condition))
+    parsed = rule.detection.parsed_condition[0].parsed
+    assert isinstance(parsed, kind)
+    return parsed
+
+
+def test_the_public_condition_writers_give_the_backends_text():
+    backend = SecOpsBackend(ProcessingPipeline())
+    state = ConversionState()
+    or_cond = _parsed_condition("a or not b", ConditionOR)
+    assert backend.convert_condition_or(or_cond, state) == f"{HOST} OR ({NOT_USER})"
+    and_cond = _parsed_condition("a and not b", ConditionAND)
+    assert backend.convert_condition_and(and_cond, state) == f"{HOST} AND {NOT_USER}"
+    not_cond = _parsed_condition("not (a or b)", ConditionNOT)
+    assert backend.convert_condition_not(not_cond, state) == f"{NOT_HOST} AND {NOT_USER}"
+    host = _parsed_condition("a", ConditionFieldEqualsValueExpression)
+    assert backend.convert_condition_field_eq_val(host, state) == HOST
+    assert backend.convert_condition_field_eq_val(host, state, negated=True) == NOT_HOST
+    windash = _parsed_condition("w", ConditionFieldEqualsValueExpression)
+    assert backend.convert_condition_field_eq_val(windash, state, negated=True) == (
+        "principal.process.command_line != / -c / nocase AND principal.process.command_line != / \\/c / nocase"
+        " AND principal.process.command_line != / –c / nocase AND principal.process.command_line != / —c / nocase"
+        " AND principal.process.command_line != / ―c / nocase"
+    )
+
+
+def test_the_public_writers_return_none_for_a_removed_condition():
+    backend = SecOpsBackend(ProcessingPipeline())
+    assert backend.convert_condition_or(ConditionOR([None]), ConversionState()) is None
+    assert backend.convert_condition_and(ConditionAND([None]), ConversionState()) is None
+    assert backend.convert_condition_not(ConditionNOT([None]), ConversionState()) is None

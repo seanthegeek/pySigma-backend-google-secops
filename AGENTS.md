@@ -75,11 +75,17 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `NotImplementedError` into a `SigmaFeatureNotSupportedByBackendError` through `_unsupported`, which drops the one
     "(while ... rule ...)" suffix pySigma added and, under `collect_errors`, collects the error and returns no queries.
     Nothing else is caught (see "Errors" under "Python coding standards").
-  - Negation: `convert_condition_not` (and `convert_condition_and`, for a `not` argument) hands the negated part of
+  - Condition writers: one recursive writer, `_written`, writes the whole condition tree, with `_and_written`,
+    `_or_written`, `_field_written` and `_negation_of`. Each returns a `_Written`: the text and the operator at its
+    top level, which tells the caller where to add parentheses. `convert_condition` and the public
+    `convert_condition_or`, `convert_condition_and`, `convert_condition_not` and `convert_condition_field_eq_val`
+    return the text it gives. A positive expansion (`|windash`, `|base64offset`) is built in `_field_written` as an OR
+    of its values with no parent, so, as in pySigma, it has no parentheses of its own (#16).
+  - Negation: `_written` (and `_and_written`, for a `not` argument) hands the negated part of
     the condition to `_negation_of`, which never writes `NOT` in front of a group. It swaps AND and OR under a `not`
     (De Morgan's laws), cancels a double negation, and turns a negated expansion (`|windash`, `|base64offset`) into
     an AND of negated values, until each negation applies to one field condition or one value list.
-    `convert_condition_field_eq_val(cond, state, negated)` is the only place a field condition is negated: the value
+    `_field_written(cond, state, negated)` is the only place a field condition is negated: the value
     writers in `_field_condition` return a `_Comparison`, written with the opposite operator when negated, a
     `_BoolComparison` (a bool field), written with the opposite literal, an `_AnyOf` (several names on an enum field),
     written as `(field = "A" OR field = "B")` and when negated as `field != "A" AND field != "B"`, an `_AllOf` (a
@@ -94,8 +100,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     rule's value against the field's enum names and writes each matching name as `field = "NAME"`, in the schema's
     order, in parentheses joined with OR when there are several. A value list on an enum field is kept off the list
     writers by the `decide_convert_condition_as_in_expression` override, so each value comes back through
-    `_enum_condition`. An expansion (`|windash`, `|base64offset`) isn't sent there itself: pySigma writes it as an OR
-    of its values, and each value comes back through `_enum_condition`. A query expression keeps pySigma's writer.
+    `_enum_condition`. An expansion (`|windash`, `|base64offset`) isn't sent there itself: `_field_written` writes it as
+    an OR of its values, and each value comes back through `_enum_condition`. A query expression keeps pySigma's writer.
     `""` is never written on an enum field: `null`, an empty string and `|exists` compare with the field's first name
     in the schema, and a pattern that also matches the empty string matches that first name too, because the backend
     treats an unset enum field as holding its first name. That rests on a tenant check of `network.ip_protocol` only
@@ -122,7 +128,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     value, as on enum fields.
   - Boolean fields (#93): `_field_condition` sends a condition on a `bool` field to `_bool_condition`, which returns
     a `_BoolComparison` (`field = true` or `field = false`). Negation flips the literal, because `!=` is never written
-    with a bool; `convert_condition_field_eq_val` is still the only place that negates. `true` and the strings
+    with a bool; `_field_written` is still the only place that negates. `true` and the strings
     `'true'` and `'false'` (ASCII, any case) are those literals; `false`, `null`, an empty string and
     `|exists: false` are `= false`, Google's documented zero value for a bool, and `|exists: true` is `= true`. A
     tenant check of `network.is_proxy` (#55) confirmed that `= false` finds events where it is unset, `= true` finds
@@ -719,7 +725,7 @@ These rules come from bugs that reviews found in this package.
     event variable (the yara_l pipeline adds `$event1.`). It runs whatever pipeline is used, from four places:
     - the `escape_and_quote_field` override, which the value writers (the backend's and pySigma 2.2.0's) call for
       every condition type except CIDR (field references included);
-    - the start of `convert_condition_field_eq_val`, because pySigma's `convert_condition_field_eq_val_cidr` writes
+    - `_field_written`, before any value writer runs, because pySigma's `convert_condition_field_eq_val_cidr` writes
       the field name without calling `escape_and_quote_field`;
     - `convert_condition_as_in_expression` and `convert_condition_as_in_not_expression`, which check the name before
       building a list of values. These checks exist so that an error for a bad name in a list says which rule file
