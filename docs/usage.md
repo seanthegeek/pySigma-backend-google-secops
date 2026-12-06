@@ -8,6 +8,13 @@ Use with `sigma-cli` per [typical sigma-cli usage](https://github.com/SigmaHQ/si
 sigma convert -t secops -p secops_udm -f default -s ~/sigma/rules
 ```
 
+`-f` picks the [output format](#output-formats): `-f default` (or no `-f`) writes UDM search queries, and `-f yara_l`
+writes YARA-L 2.0 rules:
+
+```bash
+sigma convert -t secops -p secops_udm -f yara_l -s ~/sigma/rules
+```
+
 With `-s`, sigma-cli skips each rule that fails with a pySigma error, such as one with a field the pipeline can't map
 to a UDM field, lists it, and converts the rest. That includes a rule that uses a feature the backend can't express
 (keywords, field references, correlation rules): the backend reports it as a
@@ -113,10 +120,11 @@ outside them:
 
 ## Output Formats
 
-The SecOps backend supports the following output formats:
+The SecOps backend supports the following output formats. Choose one with sigma-cli's `-f` option, or with the
+`output_format` argument of `convert()` in Python:
 
-- `default`: Plain Google SecOps UDM queries
-- `yara_l`: YARA-L v2.0 output format (In Beta)
+- `default`: Google SecOps UDM search queries. This is what you get without `-f` or `output_format`.
+- `yara_l`: YARA-L 2.0 rules (in beta).
 
 ## Processing Pipelines
 
