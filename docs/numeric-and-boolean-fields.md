@@ -34,15 +34,22 @@ writes every condition as `field <operator> <number>`, never quoted, never a reg
   `float` or `double` field a decimal point and fraction are allowed too (`1.5`), but not an exponent.
 - Negative numbers are rejected because Google's YARA-L documentation lists only "non-negative integers and floats"
   among its literals ([expressions](https://docs.cloud.google.com/chronicle/docs/yara-l/expressions)).
-- **Quote numbers above 2^53 (9007199254740992).** pySigma reads an unquoted whole number that a floating-point number
-  can't hold exactly as a floating-point number, which loses its last digits (`9007199254740993` becomes
-  `9007199254740992.0`, and `18446744073709551615` becomes `1.8446744073709552e+19`), so the backend rejects it on every
-  numeric field and suggests quoting it. A quoted number, such as `'18446744073709551615'`, keeps every digit. Very
-  small unquoted floats, which pySigma holds in exponent form (`0.0000001` becomes `1e-07`), are rejected the same way;
-  write them quoted in decimal digits (`'0.0000001'`). **An unquoted number with a decimal point and no fraction loses
+- **Quote numbers above 2^53 (9007199254740992) in an equality value.** pySigma reads an unquoted whole number that a
+  floating-point number can't hold exactly as a floating-point number, which loses its last digits
+  (`9007199254740993` becomes `9007199254740992.0`, and `18446744073709551615` becomes `1.8446744073709552e+19`), so
+  the backend rejects it on every numeric field and suggests quoting it. A quoted number, such as
+  `'18446744073709551615'`, keeps every digit. Very small unquoted floats, which pySigma holds in exponent form
+  (`0.0000001` becomes `1e-07`), are rejected the same way; write them quoted in decimal digits (`'0.0000001'`).
+  **A comparison (`|lt`, `|lte`, `|gt`, `|gte`) can't be quoted:** pySigma accepts only an unquoted number there, and
+  fails on a quoted one before the backend runs. So a comparison with a threshold of either kind is an error that says
+  the threshold can't be used. A whole number that a floating-point number holds exactly, such as
+  `9007199254740994`, does work as a threshold. **An unquoted number with a decimal point and no fraction loses
   its digits without an error:** YAML reads `12345678901234567890.0` as a floating-point number, and pySigma turns
-  it into the whole number 12345678901234567168, which the backend can't tell from one the rule wrote. Quote it, or
-  leave out the `.0`.
+  it into the whole number 12345678901234567168, which the backend can't tell from one the rule wrote. For an
+  equality value, quote it, or leave out the `.0`. For a comparison, neither works:
+  `network.sent_bytes|gte: 9007199254740993.0` converts without an error to `>= 9007199254740992`, which is a
+  different threshold; quoting it fails in pySigma, and leaving out the `.0` gives the error above. The only
+  thresholds that work are numbers a floating-point number holds exactly, such as `9007199254740994`.
 - `null`, an empty string and `|exists` compare with 0, the zero value Google's YARA-L documentation gives for
   numbers ("`0` for numbers", [match-syntax](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax)). On
   a SecOps tenant, `target.port = 0` finds events that have no `target.port` value and `target.port != 0` finds
@@ -79,7 +86,9 @@ writes every condition as `field <operator> <number>`, never quoted, never a reg
   ([AttackIQ#10](https://github.com/AttackIQ/pySigma-backend-secops/issues/10)).
 - **Quote numbers written with a leading zero, a prefix or a separator.** The YAML loader reads them before the
   backend sees the rule: unquoted, `0443` is read as 291 (an octal number), `0x10` as 16 and `1_000` as 1000. Quoted,
-  they reach the backend as written, where a numeric field rejects them and a string field keeps the text.
+  they reach the backend as written, where a numeric field rejects them and a string field keeps the text. A
+  comparison can't be quoted: `DestinationPort|lt: 0443` is written as `(target.port < 291 AND target.port != 0)`, and
+  `'0443'` fails in pySigma, so write a comparison's threshold in plain decimal digits.
 
 A number on a **string** field is the other way round: SecOps has no number to compare it with, so the backend writes
 the number's digits as a quoted string with `nocase`, the same as those digits quoted in the rule

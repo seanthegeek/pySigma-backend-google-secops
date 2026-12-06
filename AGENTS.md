@@ -101,18 +101,20 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `field <operator> <number>` in plain decimal digits, never quoted, a regular expression or `nocase`: SecOps
     rejects a quoted value and a regular expression there (#55, #83). The number text must fully match
     `_INTEGER_TEXT` (or `_DECIMAL_TEXT` on a float or double field) and lie within the type's range
-    (`INTEGER_MAXIMUMS` and `FLOAT_MAXIMUMS` in `field_types.py`); negative numbers, and whole numbers above 2^53
-    that pySigma read as inexact floats, are rejected. `null`, an empty string and `|exists` compare with 0, the zero
-    value Google documents for numbers; a tenant check of `target.port` (#55) confirmed that `= 0` finds events
-    without the field and `!= 0` every event with it, in UDM search and YARA-L. The same tenant check showed that a
-    comparison treats an unset field as 0 (`target.port < 1` returns events without a port), while a Sigma
-    comparison doesn't match a missing field. So `_number_comparison` treats 0 as "not set", using the values the
-    field's type can hold (`INTEGER_MINIMUMS` and `INTEGER_MAXIMUMS`, or plus and minus `FLOAT_MAXIMUMS`): a
-    comparison whose range includes 0 gets an extra `field != 0` (an `_AllOf`; `field != 0` alone for `|gte: 0`
-    on an unsigned field only), and one whose range holds only 0, or nothing, is rejected (on an unsigned field
-    `|lt: 0`, `|lt: 1` and `|lte: 0`; on any field `|gt` of the type's largest value). Signed fields can hold
-    negative values, so `|lt: 0` there is `field < 0` and `|gte: 0` is `(field >= 0 AND field != 0)`. Value lists
-    and expansions go value by value, as on enum fields.
+    (`INTEGER_MAXIMUMS` and `FLOAT_MAXIMUMS` in `field_types.py`); negative numbers are rejected, and so are whole
+    numbers above 2^53 that pySigma read as inexact floats and floats it holds in exponent form (`1e-07`). For those
+    last two, an equality value's message says to quote the number; a comparison's says the threshold can't be used,
+    because `SigmaCompareModifier` accepts only an unquoted number (#103). `null`, an empty string and `|exists`
+    compare with 0, the zero value Google documents for numbers; a tenant check of `target.port` (#55) confirmed
+    that `= 0` finds events without the field and `!= 0` every event with it, in UDM search and YARA-L. The same
+    tenant check showed that a comparison treats an unset field as 0 (`target.port < 1` returns events without a port),
+    while a Sigma comparison doesn't match a missing field. So `_number_comparison` treats 0 as "not set", using the
+    values the field's type can hold (`INTEGER_MINIMUMS` and `INTEGER_MAXIMUMS`, or plus and minus `FLOAT_MAXIMUMS`): a
+    comparison whose range includes 0 gets an extra `field != 0` (an `_AllOf`; `field != 0` alone for `|gte: 0` on an
+    unsigned field only), and one whose range holds only 0, or nothing, is rejected (on an unsigned field `|lt: 0`,
+    `|lt: 1` and `|lte: 0`; on any field `|gt` of the type's largest value). Signed fields can hold negative values, so
+    `|lt: 0` there is `field < 0` and `|gte: 0` is `(field >= 0 AND field != 0)`. Value lists and expansions go value by
+    value, as on enum fields.
   - Boolean fields (#93): `_field_condition` sends a condition on a `bool` field to `_bool_condition`, which returns
     a `_BoolComparison` (`field = true` or `field = false`). Negation flips the literal, because `!=` is never written
     with a bool; `convert_condition_field_eq_val` is still the only place that negates. `true` and the strings

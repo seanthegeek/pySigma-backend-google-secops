@@ -213,6 +213,14 @@ def _inexact(text: str) -> str:
     )
 
 
+def _inexact_comparison(text: str) -> str:
+    return (
+        f"The comparison |lt: {text} can't be used on the numeric field {FIELD!r} (uint64): the number is too large "
+        "for pySigma to hold as a whole number, so it was read as an inexact floating-point number, and a comparison "
+        "accepts only an unquoted number, so the rule can't be converted with this threshold"
+    )
+
+
 def _too_large(text: str) -> str:
     return (
         f"Value {text!r} can't be used on the numeric field {FIELD!r} (uint64): it is larger than "
@@ -227,6 +235,7 @@ NOT_MERGED = {
     "above 2^53, reversed": ("IntegrityLevel: [9007199254740993, 9007199254740992]", _inexact("9007199254740992.0")),
     "above 2^53, all": ("IntegrityLevel|all: [9007199254740992, 9007199254740993]", _inexact("9007199254740992.0")),
     "above 2^63": ("IntegrityLevel: [10000000000000000000, 10000000000000000001]", _inexact("1e+19")),
+    "comparison above 2^53": ("IntegrityLevel|lt: 9007199254740993", _inexact_comparison("9007199254740992.0")),
     "21 digits": (
         "IntegrityLevel: ['123456789012345678901', '123456789012345678901']",
         _too_large("123456789012345678901"),
