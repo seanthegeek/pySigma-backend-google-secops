@@ -135,7 +135,7 @@ EXPECTED_SECURITY_EVENT_IDS = {
 }
 # The Sysmon event IDs of each Windows category, written out once more from the Sigma taxonomy's Windows "Category"
 # table (https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-appendix-taxonomy.md), so
-# swapping two categories' IDs in the code (and in the README, which is checked against the code) still fails here.
+# swapping two categories' IDs in the code (and in the pages, which are checked against the code) still fails here.
 TAXONOMY_SYSMON_EVENT_IDS = {
     "process_creation": ("1",),
     "file_change": ("2",),
