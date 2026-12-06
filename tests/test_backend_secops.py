@@ -1,3 +1,5 @@
+import re
+
 import pytest
 
 from sigma.backends.secops import SecOpsBackend
@@ -493,83 +495,103 @@ def test_secops_numeric_value(secops_backend: SecOpsBackend):
                 condition: sel
         """
         )
-    ) == ["target.process.pid = 1234"]
+    ) == ['target.process.pid = "1234" nocase']
 
 
 def test_secops_compare_expression_gt(secops_backend: SecOpsBackend):
-    """Test compare expression with greater than operator."""
-    assert secops_backend.convert_rule(
-        SigmaRule.from_yaml(
+    """A comparison on a string field is rejected, because SecOps compares text, not size (#84)."""
+    message = (
+        "A comparison (|gt) can't be used on the string field 'target.process.pid': SecOps compares a string "
+        "field only as text, not by size"
+    )
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="^" + re.escape(message) + "$"):
+        secops_backend.convert_rule(
+            SigmaRule.from_yaml(
+                """
+                title: Test
+                status: test
+                logsource:
+                    category: process_creation
+                    product: windows
+                detection:
+                    sel:
+                        ProcessId|gt: 1000
+                    condition: sel
             """
-            title: Test
-            status: test
-            logsource:
-                category: process_creation
-                product: windows
-            detection:
-                sel:
-                    ProcessId|gt: 1000
-                condition: sel
-        """
+            )
         )
-    ) == ["target.process.pid > 1000"]
 
 
 def test_secops_compare_expression_lt(secops_backend: SecOpsBackend):
-    """Test compare expression with less than operator."""
-    assert secops_backend.convert_rule(
-        SigmaRule.from_yaml(
+    """A comparison on a string field is rejected, because SecOps compares text, not size (#84)."""
+    message = (
+        "A comparison (|lt) can't be used on the string field 'target.process.pid': SecOps compares a string "
+        "field only as text, not by size"
+    )
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="^" + re.escape(message) + "$"):
+        secops_backend.convert_rule(
+            SigmaRule.from_yaml(
+                """
+                title: Test
+                status: test
+                logsource:
+                    category: process_creation
+                    product: windows
+                detection:
+                    sel:
+                        ProcessId|lt: 500
+                    condition: sel
             """
-            title: Test
-            status: test
-            logsource:
-                category: process_creation
-                product: windows
-            detection:
-                sel:
-                    ProcessId|lt: 500
-                condition: sel
-        """
+            )
         )
-    ) == ["target.process.pid < 500"]
 
 
 def test_secops_compare_expression_gte(secops_backend: SecOpsBackend):
-    """Test compare expression with greater than or equal operator."""
-    assert secops_backend.convert_rule(
-        SigmaRule.from_yaml(
+    """A comparison on a string field is rejected, because SecOps compares text, not size (#84)."""
+    message = (
+        "A comparison (|gte) can't be used on the string field 'target.process.pid': SecOps compares a string "
+        "field only as text, not by size"
+    )
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="^" + re.escape(message) + "$"):
+        secops_backend.convert_rule(
+            SigmaRule.from_yaml(
+                """
+                title: Test
+                status: test
+                logsource:
+                    category: process_creation
+                    product: windows
+                detection:
+                    sel:
+                        ProcessId|gte: 100
+                    condition: sel
             """
-            title: Test
-            status: test
-            logsource:
-                category: process_creation
-                product: windows
-            detection:
-                sel:
-                    ProcessId|gte: 100
-                condition: sel
-        """
+            )
         )
-    ) == ["target.process.pid >= 100"]
 
 
 def test_secops_compare_expression_lte(secops_backend: SecOpsBackend):
-    """Test compare expression with less than or equal operator."""
-    assert secops_backend.convert_rule(
-        SigmaRule.from_yaml(
+    """A comparison on a string field is rejected, because SecOps compares text, not size (#84)."""
+    message = (
+        "A comparison (|lte) can't be used on the string field 'target.process.pid': SecOps compares a string "
+        "field only as text, not by size"
+    )
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="^" + re.escape(message) + "$"):
+        secops_backend.convert_rule(
+            SigmaRule.from_yaml(
+                """
+                title: Test
+                status: test
+                logsource:
+                    category: process_creation
+                    product: windows
+                detection:
+                    sel:
+                        ProcessId|lte: 999
+                    condition: sel
             """
-            title: Test
-            status: test
-            logsource:
-                category: process_creation
-                product: windows
-            detection:
-                sel:
-                    ProcessId|lte: 999
-                condition: sel
-        """
+            )
         )
-    ) == ["target.process.pid <= 999"]
 
 
 def test_secops_null_value(secops_backend: SecOpsBackend):

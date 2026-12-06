@@ -25,6 +25,7 @@ from sigma.pipelines.secops.field_types import (
     FieldKind,
     UDMFieldType,
     strip_event_variable,
+    value_kind,
     value_type,
 )
 from sigma.pipelines.secops.quoting import _check_no_line_break, quoted_string
@@ -492,6 +493,10 @@ class SecOpsBackend(TextQueryBackend):
         if isinstance(value, SigmaString):
             return self._convert_field_eq_str(cond, case_sensitive=False)
         field = self.escape_and_quote_field(cond.field)
+        if isinstance(value, (SigmaNumber, SigmaCompareExpression)) and (
+            value_kind(strip_event_variable(cond.field), self.udm_schema) == "string"
+        ):
+            return self._number_on_string_field(cond, field)
         if isinstance(value, SigmaNumber):
             # A number on a field that isn't numeric. SigmaTimestampPart is a SigmaNumber, so a timestamp part
             # (|hour, |day, ...) is written as a plain number and compared with the whole field, a known bug (#64).
@@ -527,6 +532,45 @@ class SecOpsBackend(TextQueryBackend):
         raise NotImplementedError(
             f"A {type(value).__name__} value isn't supported by the SecOps backend (field {cond.field!r})"
         )
+
+    def _number_on_string_field(self, cond: ConditionFieldEqualsValueExpression, field: str) -> _Comparison:
+        """Write a number, or a |lt, |lte, |gt or |gte comparison, on a string field (#84).
+
+        A string field holds text, so SecOps has no number to compare a bare 4663 with. A number is written as the
+        quoted string of its digits with nocase, exactly as the same digits quoted in the rule are written
+        (EventID: 4663 and EventID: '4663' give the same query), through _string_literal so escaping is shared. A
+        comparison has no meaning on text and is rejected. A SigmaTimestampPart (|hour, ...) is a SigmaNumber too,
+        so it is also quoted; it is still compared with the whole field, the known bug #64.
+
+        This is a branch of _field_condition, not an entry in _TYPED_WRITERS: a "string" entry would make
+        decide_convert_condition_as_in_expression send every string list down the one-comparison-per-value path,
+        which changes the output of lists (#28, #18). Here only a single number is handled; a list of numbers keeps
+        the list writers. A grouped field whose members are all strings (value_kind says "string") takes this
+        branch too. Negation stays in convert_condition_field_eq_val, which writes the opposite operator.
+
+        A float that Python writes in exponent form (1e-07) is rejected, because those digits aren't what the rule
+        author wrote; quote the value instead. pySigma reads 10.0 as the whole number 10, so quote version-like
+        values such as '10.0'.
+        """
+        value = cond.value
+        source = getattr(cond, "source", None)
+        described_field = strip_event_variable(cond.field)
+        if isinstance(value, SigmaCompareExpression):
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"A comparison (|{value.op.name.lower()}) can't be used on the string field {described_field!r}: "
+                "SecOps compares a string field only as text, not by size",
+                source=source,
+            )
+        number = cast(SigmaNumber, value)
+        text = str(number)
+        if isinstance(number.number, float) and "e" in text:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"Value {text!r} can't be used on the string field {described_field!r}: pySigma read the number as a "
+                "floating-point number that Python writes in exponent form; quote it in the rule, in decimal digits, "
+                "so its exact digits are used",
+                source=source,
+            )
+        return _Comparison(field, "=", _string_literal(SigmaString(text), source), True)
 
     def _typed_field_type(self, field: str) -> UDMFieldType | None:
         """The type of the values the field holds, when _TYPED_WRITERS has a writer for its kind, else None.

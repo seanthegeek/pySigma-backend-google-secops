@@ -183,6 +183,18 @@ by AttackIQ as `pysigma-backend-secops`.
   `target.process.integrity_level_rid`, raise `SigmaFeatureNotSupportedByBackendError` instead of writing a
   regular expression that SecOps rejects; converting those names to Google's numbers is
   [#92](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/92).
+- A number on a string field, and on a grouped field whose members are all strings, is written as a quoted string
+  with `nocase`, exactly as the same digits quoted in the rule are
+  ([#84](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/84)). 1.0.0 wrote the bare number, such
+  as `metadata.product_event_type = 4663`, which compares text with a number. So `EventID: 4663` and
+  `EventID: '4663'` both give `metadata.product_event_type = "4663" nocase`, and `ProcessId: 4` gives
+  `process_id = "4" nocase`. A timestamp part such as `EventID|hour: 1` is a number to pySigma, so it is quoted too
+  and is still compared with the whole field
+  ([#64](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/64)). A comparison (`|lt`, `|lte`,
+  `|gt`, `|gte`) on a string field, and a number that Python writes in exponent form (`0.0000001`, which pySigma
+  reads as `1e-07`), raise `SigmaFeatureNotSupportedByBackendError`: quote the value for the second. A list of
+  numbers on a string field is unchanged (#28, #18). On SigmaHQ's `rules/` directory, the text changes in 67 rules:
+  66 test `EventID` (one of them also tests `ProcessId`) and one tests a registry value's data.
 - The `default` output format wrote `() AND (query)`, which isn't valid UDM search, for a rule with no event type, such
   as one with an unmapped log source. 1.0.0 did the same. Now the query is written without a prefix, the same as
   with `prepend_metadata=False`

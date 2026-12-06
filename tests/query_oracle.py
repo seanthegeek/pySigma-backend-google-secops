@@ -151,6 +151,10 @@ def _value_matches(value: object, actual: str | int) -> bool:
             value.op.name
         ]
     if isinstance(value, SigmaNumber):
+        if isinstance(actual, str):
+            # A number on a string field is the text of its digits, compared like a quoted string, ignoring case
+            # (#84).
+            return str(actual).casefold() == str(value).casefold()
         return actual == value.number
     if isinstance(value, SigmaRegularExpression):
         # A regular expression is case-sensitive unless the rule has the i flag (|re|i), as the backend writes it (#76).

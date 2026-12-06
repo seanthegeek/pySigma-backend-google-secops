@@ -709,6 +709,31 @@ writes every condition as `field <operator> <number>`, never quoted, never a reg
   regular expression such as `/80|443/` would also match `8080`
   ([AttackIQ#10](https://github.com/AttackIQ/pySigma-backend-secops/issues/10)).
 
+A number on a **string** field is the other way round: SecOps has no number to compare it with, so the backend writes
+the digits as a quoted string with `nocase`, the same as the digits quoted in the rule
+([#84](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/84)). That covers a grouped field such as
+`process_id` (Sigma's `ProcessId`), whose members are all strings.
+
+| Rule | Query (`prepend_metadata=False`) |
+| --- | --- |
+| `EventID: 4663` or `EventID: '4663'` | `metadata.product_event_type = "4663" nocase` |
+| `EventID: 4663` under `not` | `metadata.product_event_type != "4663" nocase` |
+| `ProcessId: 4` | `process_id = "4" nocase` |
+| `EventID: 1.5` | `metadata.product_event_type = "1.5" nocase` |
+
+- A comparison (`|lt`, `|lte`, `|gt`, `|gte`) on a string field is an error
+  (`SigmaFeatureNotSupportedByBackendError`), because it would compare text, not size.
+- **Quote version-like values.** pySigma reads an unquoted `10.0` as the whole number 10, so `EventID: 10.0` is
+  written `"10"`. Write `'10.0'` to keep the text. A float that Python writes in exponent form (`0.0000001`, which
+  pySigma holds as `1e-07`) is an error that tells you to quote the value.
+- A list of numbers on a string field is still written as one regular expression (`/4624|4625/ nocase`), which also
+  matches `14624`
+  ([#28](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/28),
+  [#18](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/18)).
+- A timestamp part such as `EventID|hour: 1` is a number to pySigma, so it is written `= "1" nocase` and compared with
+  the whole field, not the hour (the known bug
+  [#64](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/64)).
+
 ## Google SecOps limitations
 
 These come from how Google SecOps stores and searches events, not from this backend, so a converted query can't work

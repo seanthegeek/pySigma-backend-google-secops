@@ -54,9 +54,12 @@ def _convert(rule: str, output_format: str) -> list[str]:
 
 
 def _host_query(event_id: str) -> tuple[str, str]:
+    """The query for an EventID and a host. A single ID is a quoted string, as on every string field (#84); a
+    value starting with "/" is the regular expression a list of IDs becomes, written as it is."""
+    value = event_id if event_id.startswith("/") else f'"{event_id}" nocase'
     return (
-        f'metadata.product_event_type = {event_id} AND principal.hostname = "h" nocase',
-        f'$event1.metadata.product_event_type = {event_id} AND $event1.principal.hostname = "h" nocase',
+        f'metadata.product_event_type = {value} AND principal.hostname = "h" nocase',
+        f'$event1.metadata.product_event_type = {value} AND $event1.principal.hostname = "h" nocase',
     )
 
 
@@ -67,9 +70,10 @@ def _provider_event_id(provider: str, event_ids: str) -> str:
 
 def _provider_host_query(provider: str, event_id: str) -> tuple[str, str]:
     return (
-        f'metadata.product_name = "{provider}" nocase AND metadata.product_event_type = {event_id}'
+        f'metadata.product_name = "{provider}" nocase AND metadata.product_event_type = "{event_id}" nocase'
         ' AND principal.hostname = "h" nocase',
-        f'$event1.metadata.product_name = "{provider}" nocase AND $event1.metadata.product_event_type = {event_id}'
+        f'$event1.metadata.product_name = "{provider}" nocase'
+        f' AND $event1.metadata.product_event_type = "{event_id}" nocase'
         ' AND $event1.principal.hostname = "h" nocase',
     )
 
@@ -84,10 +88,11 @@ CASES = {
         ),
         _expected(
             ["PROCESS_LAUNCH"],
-            '((metadata.product_event_type = 4688 AND target.process.command_line = "a.exe" nocase)'
-            ' OR (metadata.product_event_type = 4688 AND target.process.command_line = "b.exe" nocase))',
-            '(($event1.metadata.product_event_type = 4688 AND $event1.target.process.command_line = "a.exe" nocase)'
-            " OR ($event1.metadata.product_event_type = 4688"
+            '((metadata.product_event_type = "4688" nocase AND target.process.command_line = "a.exe" nocase)'
+            ' OR (metadata.product_event_type = "4688" nocase AND target.process.command_line = "b.exe" nocase))',
+            '(($event1.metadata.product_event_type = "4688" nocase'
+            ' AND $event1.target.process.command_line = "a.exe" nocase)'
+            ' OR ($event1.metadata.product_event_type = "4688" nocase'
             ' AND $event1.target.process.command_line = "b.exe" nocase))',
         ),
     ),
@@ -204,8 +209,8 @@ CASES = {
         ),
         _expected(
             [],
-            'metadata.product_event_type = 4624 OR principal.hostname = "h" nocase',
-            '$event1.metadata.product_event_type = 4624 OR $event1.principal.hostname = "h" nocase',
+            'metadata.product_event_type = "4624" nocase OR principal.hostname = "h" nocase',
+            '$event1.metadata.product_event_type = "4624" nocase OR $event1.principal.hostname = "h" nocase',
         ),
     ),
     "56-negated-sel-section": (
@@ -216,8 +221,8 @@ CASES = {
         ),
         _expected(
             [],
-            'principal.hostname = "h" nocase AND metadata.product_event_type != 4624',
-            '$event1.principal.hostname = "h" nocase AND $event1.metadata.product_event_type != 4624',
+            'principal.hostname = "h" nocase AND metadata.product_event_type != "4624" nocase',
+            '$event1.principal.hostname = "h" nocase AND $event1.metadata.product_event_type != "4624" nocase',
         ),
     ),
     # The type of an event ID the condition requires is used whatever the section is called.
@@ -253,8 +258,8 @@ CASES = {
         _rule(_windows_service("sysmon"), "    selection:\n        EventID: 12\n        TargetObject: k"),
         _expected(
             [],
-            'metadata.product_event_type = 12 AND target.registry.registry_key = "k" nocase',
-            '$event1.metadata.product_event_type = 12 AND $event1.target.registry.registry_key = "k" nocase',
+            'metadata.product_event_type = "12" nocase AND target.registry.registry_key = "k" nocase',
+            '$event1.metadata.product_event_type = "12" nocase AND $event1.target.registry.registry_key = "k" nocase',
         ),
     ),
     # Sysmon 1 (process mappings) and 3 (network mappings): merged in main's sorted order (#3), so CommandLine, which
@@ -340,9 +345,9 @@ CASES = {
         ),
         _expected(
             [],
-            '(metadata.product_event_type = 4688 AND target.process.command_line = "x" nocase)'
+            '(metadata.product_event_type = "4688" nocase AND target.process.command_line = "x" nocase)'
             ' OR principal.hostname = "h" nocase',
-            '($event1.metadata.product_event_type = 4688 AND $event1.target.process.command_line = "x" nocase)'
+            '($event1.metadata.product_event_type = "4688" nocase AND $event1.target.process.command_line = "x" nocase)'
             ' OR $event1.principal.hostname = "h" nocase',
         ),
     ),
@@ -350,8 +355,8 @@ CASES = {
         _rule("{service: sysmon}", "    selection:\n        EventID: 1\n        CommandLine: x"),
         _expected(
             [],
-            'metadata.product_event_type = 1 AND target.process.command_line = "x" nocase',
-            '$event1.metadata.product_event_type = 1 AND $event1.target.process.command_line = "x" nocase',
+            'metadata.product_event_type = "1" nocase AND target.process.command_line = "x" nocase',
+            '$event1.metadata.product_event_type = "1" nocase AND $event1.target.process.command_line = "x" nocase',
         ),
     ),
     # A `service: sysmon` rule for event ID 8 follows Google's row alone; the create_remote_thread category adds
@@ -364,11 +369,11 @@ CASES = {
     # lookup knows, raised SigmaValueError on main. It can't name an event type, so it is skipped.
     **{
         f"no-plain-form-event-id-{name}": (
-            _rule(logsource, "    selection:\n        EventID|gte: 4624\n" + HOST),
+            _rule(logsource, "    selection:\n        EventID|re: '^4624$'\n" + HOST),
             _expected(
                 [],
-                'metadata.product_event_type >= 4624 AND principal.hostname = "h" nocase',
-                '$event1.metadata.product_event_type >= 4624 AND $event1.principal.hostname = "h" nocase',
+                'metadata.product_event_type = /^4624$/ AND principal.hostname = "h" nocase',
+                '$event1.metadata.product_event_type = /^4624$/ AND $event1.principal.hostname = "h" nocase',
             ),
         )
         for name, logsource in (
@@ -403,8 +408,10 @@ CASES = {
         ),
         _expected(
             [],
-            'metadata.product_event_type = 4688 AND metadata.product_event_type = 4624 AND ip = "1.2.3.4" nocase',
-            "$event1.metadata.product_event_type = 4688 AND $event1.metadata.product_event_type = 4624"
+            'metadata.product_event_type = "4688" nocase AND metadata.product_event_type = "4624" nocase'
+            ' AND ip = "1.2.3.4" nocase',
+            '$event1.metadata.product_event_type = "4688" nocase'
+            ' AND $event1.metadata.product_event_type = "4624" nocase'
             ' AND $event1.ip = "1.2.3.4" nocase',
         ),
     ),
@@ -503,9 +510,9 @@ CASES = {
         _expected(
             [],
             "metadata.product_name = /Microsoft-Windows-Security-Auditing|Microsoft-Windows-Eventlog/ nocase"
-            ' AND metadata.product_event_type = 4624 AND principal.hostname = "h" nocase',
+            ' AND metadata.product_event_type = "4624" nocase AND principal.hostname = "h" nocase',
             "$event1.metadata.product_name = /Microsoft-Windows-Security-Auditing|Microsoft-Windows-Eventlog/ nocase"
-            ' AND $event1.metadata.product_event_type = 4624 AND $event1.principal.hostname = "h" nocase',
+            ' AND $event1.metadata.product_event_type = "4624" nocase AND $event1.principal.hostname = "h" nocase',
         ),
     ),
     # Two providers that both document the event ID, with different types: the rule still gets no filter, so code that
@@ -520,9 +527,9 @@ CASES = {
         _expected(
             [],
             "metadata.product_name = /Microsoft-Windows-HAL|Microsoft-Windows-Kernel-General/ nocase"
-            ' AND metadata.product_event_type = 16 AND principal.hostname = "h" nocase',
+            ' AND metadata.product_event_type = "16" nocase AND principal.hostname = "h" nocase',
             "$event1.metadata.product_name = /Microsoft-Windows-HAL|Microsoft-Windows-Kernel-General/ nocase"
-            ' AND $event1.metadata.product_event_type = 16 AND $event1.principal.hostname = "h" nocase',
+            ' AND $event1.metadata.product_event_type = "16" nocase AND $event1.principal.hostname = "h" nocase',
         ),
     ),
     # The UDM field written directly in place of `Provider_Name` doesn't pin a provider, even with a documented ID.
@@ -535,9 +542,9 @@ CASES = {
         _expected(
             [],
             'metadata.product_name = "Microsoft-Windows-Security-Auditing" nocase'
-            ' AND metadata.product_event_type = 4624 AND principal.hostname = "h" nocase',
+            ' AND metadata.product_event_type = "4624" nocase AND principal.hostname = "h" nocase',
             '$event1.metadata.product_name = "Microsoft-Windows-Security-Auditing" nocase'
-            ' AND $event1.metadata.product_event_type = 4624 AND $event1.principal.hostname = "h" nocase',
+            ' AND $event1.metadata.product_event_type = "4624" nocase AND $event1.principal.hostname = "h" nocase',
         ),
     ),
     "57-security-provider-contains": (
@@ -547,9 +554,10 @@ CASES = {
         ),
         _expected(
             [],
-            "metadata.product_name = /Security-Auditing/ nocase AND metadata.product_event_type = 4624"
+            'metadata.product_name = /Security-Auditing/ nocase AND metadata.product_event_type = "4624" nocase'
             ' AND principal.hostname = "h" nocase',
-            "$event1.metadata.product_name = /Security-Auditing/ nocase AND $event1.metadata.product_event_type = 4624"
+            "$event1.metadata.product_name = /Security-Auditing/ nocase"
+            ' AND $event1.metadata.product_event_type = "4624" nocase'
             ' AND $event1.principal.hostname = "h" nocase',
         ),
     ),
@@ -562,11 +570,12 @@ CASES = {
         ),
         _expected(
             [],
-            '(metadata.product_name = "Microsoft-Windows-Eventlog" nocase AND metadata.product_event_type = 4624)'
-            ' OR (metadata.product_event_type = 4624 AND principal.hostname = "h" nocase)',
+            '(metadata.product_name = "Microsoft-Windows-Eventlog" nocase'
+            ' AND metadata.product_event_type = "4624" nocase)'
+            ' OR (metadata.product_event_type = "4624" nocase AND principal.hostname = "h" nocase)',
             '($event1.metadata.product_name = "Microsoft-Windows-Eventlog" nocase'
-            " AND $event1.metadata.product_event_type = 4624)"
-            ' OR ($event1.metadata.product_event_type = 4624 AND $event1.principal.hostname = "h" nocase)',
+            ' AND $event1.metadata.product_event_type = "4624" nocase)'
+            ' OR ($event1.metadata.product_event_type = "4624" nocase AND $event1.principal.hostname = "h" nocase)',
         ),
     ),
     "57-security-negated-provider": (
@@ -577,9 +586,9 @@ CASES = {
         ),
         _expected(
             [],
-            'metadata.product_event_type = 4624 AND principal.hostname = "h" nocase'
+            'metadata.product_event_type = "4624" nocase AND principal.hostname = "h" nocase'
             ' AND metadata.product_name != "Microsoft-Windows-Eventlog" nocase',
-            '$event1.metadata.product_event_type = 4624 AND $event1.principal.hostname = "h" nocase'
+            '$event1.metadata.product_event_type = "4624" nocase AND $event1.principal.hostname = "h" nocase'
             ' AND $event1.metadata.product_name != "Microsoft-Windows-Eventlog" nocase',
         ),
     ),

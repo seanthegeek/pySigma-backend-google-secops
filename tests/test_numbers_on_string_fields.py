@@ -1,0 +1,217 @@
+"""A number on a string UDM field is written as a quoted string with nocase, as the same digits quoted in the rule
+are (#84).
+
+SecOps has no number to compare a string field with, so EventID: 4663 on metadata.product_event_type is the text
+"4663", written exactly like EventID: '4663'. This holds for a field the schema types as a string and for a grouped
+field whose members are all strings (process_id). A comparison (|lt, |lte, |gt, |gte) has no meaning on text and is
+rejected, and so is a float that Python writes in exponent form, whose digits aren't what the author wrote. A list of
+numbers keeps the regular expression it had (#28, #18), and so do null, exists, strings, wildcards, |re and |cidr.
+Fields the schema doesn't have, and fields of other types (#94), keep the writers they had.
+
+Every expected query below is compared whole, in both output formats and under four conditions.
+"""
+
+import re
+
+import pytest
+
+from sigma.backends.secops import SecOpsBackend
+from sigma.collection import SigmaCollection
+from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
+from sigma.pipelines.secops import secops_udm_pipeline
+
+FORMATS = pytest.mark.parametrize("output_format", ["default", "yara_l"])
+CONDITIONS = ["sel", "not sel", "other and sel", "other or not sel"]
+
+RULE = """
+title: t
+status: test
+logsource:
+    category: network_connection
+    product: windows
+detection:
+    sel:
+        {sel}
+    other:
+        User: alice
+    condition: {condition}
+"""
+
+YARA_L = (
+    '\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n\n  events:\n'
+    '    ($event1.metadata.event_type = "NETWORK_CONNECTION")\n    ({query})'
+    "\n\n  condition:\n    $event1\n}}\n    "
+)
+
+# EventID is mapped to metadata.product_event_type, a string field. process_id is a grouped name whose members are
+# all strings; ProcessId is mapped to it.
+EVENT_TYPE = "metadata.product_event_type"
+PROCESS_ID = "process_id"
+USER = 'principal.user.userid = "alice" nocase'
+
+
+def _convert(sel: str, condition: str, output_format: str) -> str:
+    rule = SigmaCollection.from_yaml(RULE.format(sel=sel, condition=condition))
+    queries = SecOpsBackend(secops_udm_pipeline()).convert(rule, output_format)
+    assert len(queries) == 1
+    return queries[0]
+
+
+_FIELD_NAMES = re.compile(
+    r"\b(" + "|".join(re.escape(f) for f in (EVENT_TYPE, PROCESS_ID)) + r"|principal\.user\.userid)\b"
+)
+
+
+def _expected(query: str, output_format: str) -> str:
+    if output_format == "default":
+        return f'(metadata.event_type = "NETWORK_CONNECTION") AND ({query})'
+    return YARA_L.format(query=_FIELD_NAMES.sub(r"$event1.\1", query))
+
+
+def _under(condition: str, positive: str, negated: str) -> str:
+    """The query for a condition, given the text written for sel and for not sel."""
+    return {
+        "sel": positive,
+        "not sel": negated,
+        "other and sel": f"{USER} AND {positive}",
+        "other or not sel": f"{USER} OR ({negated})",
+    }[condition]
+
+
+def _quoted(field: str, text: str) -> tuple[str, str]:
+    """The positive and negated text for a string field compared with text, quoted and with nocase."""
+    return f'{field} = "{text}" nocase', f'{field} != "{text}" nocase'
+
+
+# The sel section, and the text written for sel and for not sel.
+WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
+    "number": ("EventID: 4663", _quoted(EVENT_TYPE, "4663")),
+    "zero": ("EventID: 0", _quoted(EVENT_TYPE, "0")),
+    # The group's members are all strings, so a number on a grouped field is quoted too.
+    "grouped field": ("ProcessId: 4", _quoted(PROCESS_ID, "4")),
+    "float": ("EventID: 1.5", _quoted(EVENT_TYPE, "1.5")),
+    # pySigma reads a float that equals a whole number as that whole number, so 4.0 and 10.0 lose their ".0": quote
+    # a version-like value in the rule.
+    "float equal to a whole number": ("EventID: 10.0", _quoted(EVENT_TYPE, "10")),
+    "negative number": ("EventID: -5", _quoted(EVENT_TYPE, "-5")),
+    "quoted number": ("EventID: '4663'", _quoted(EVENT_TYPE, "4663")),
+    "quoted version": ("EventID: '10.0'", _quoted(EVENT_TYPE, "10.0")),
+    "cased quoted number": ("EventID|cased: '4663'", (f'{EVENT_TYPE} = "4663"', f'{EVENT_TYPE} != "4663"')),
+    # A timestamp part is a SigmaNumber, so it is quoted too. It is still compared with the whole field, the known
+    # bug #64: this query doesn't test the hour.
+    "timestamp part": ("EventID|hour: 1", _quoted(EVENT_TYPE, "1")),
+    # |all with numbers is one condition per number, each quoted.
+    "all": (
+        "EventID|all: [1, 2]",
+        (
+            f'{EVENT_TYPE} = "1" nocase AND {EVENT_TYPE} = "2" nocase',
+            f'({EVENT_TYPE} != "1" nocase) OR ({EVENT_TYPE} != "2" nocase)',
+        ),
+    ),
+    # A list of numbers is not changed by #84: it is a regular expression, and written negated as one != per value
+    # (#28, #18).
+    "number list": (
+        "EventID: [4624, 4625]",
+        (f"{EVENT_TYPE} = /4624|4625/ nocase", f"({EVENT_TYPE} != /4624/ nocase AND {EVENT_TYPE} != /4625/ nocase)"),
+    ),
+    # Everything that isn't a number is written as before.
+    "null": ("EventID: null", (f'{EVENT_TYPE} = ""', f'{EVENT_TYPE} != ""')),
+    "exists true": ("EventID|exists: true", (f'{EVENT_TYPE} != ""', f'{EVENT_TYPE} = ""')),
+    "wildcard": ("EventID: '46*'", (f"{EVENT_TYPE} = /^46/ nocase", f"{EVENT_TYPE} != /^46/ nocase")),
+    "startswith": ("EventID|startswith: '46'", (f"{EVENT_TYPE} = /^46/ nocase", f"{EVENT_TYPE} != /^46/ nocase")),
+    "regex": ("EventID|re: '^46'", (f"{EVENT_TYPE} = /^46/", f"{EVENT_TYPE} != /^46/")),
+    "cidr": (
+        "EventID|cidr: '10.0.0.0/8'",
+        (
+            f'net.ip_in_range_cidr({EVENT_TYPE}, "10.0.0.0/8")',
+            f'(NOT net.ip_in_range_cidr({EVENT_TYPE}, "10.0.0.0/8"))',
+        ),
+    ),
+}
+
+
+@FORMATS
+@pytest.mark.parametrize("condition", CONDITIONS)
+@pytest.mark.parametrize("row", WRITTEN)
+def test_number_on_a_string_field_is_written_as_a_quoted_string(row: str, condition: str, output_format: str) -> None:
+    sel, (positive, negated) = WRITTEN[row]
+    expected = _expected(_under(condition, positive, negated), output_format)
+    assert _convert(sel, condition, output_format) == expected
+
+
+@FORMATS
+@pytest.mark.parametrize("condition", CONDITIONS)
+def test_a_number_and_the_same_digits_quoted_give_the_same_query(condition: str, output_format: str) -> None:
+    # Compared with each other and, so that two wrong outputs can't agree, with the expected text.
+    number = _convert("EventID: 4663", condition, output_format)
+    quoted = _convert("EventID: '4663'", condition, output_format)
+    assert number == quoted == _expected(_under(condition, *_quoted(EVENT_TYPE, "4663")), output_format)
+
+
+def test_yara_l_query_for_a_number_in_full() -> None:
+    # One case written out without the helpers above.
+    assert _convert("EventID: 4663", "other or not sel", "yara_l") == (
+        '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n\n  events:\n'
+        '    ($event1.metadata.event_type = "NETWORK_CONNECTION")\n'
+        '    ($event1.principal.user.userid = "alice" nocase OR '
+        '($event1.metadata.product_event_type != "4663" nocase))'
+        "\n\n  condition:\n    $event1\n}\n    "
+    )
+
+
+def _exponent(text: str) -> str:
+    return (
+        f"Value {text!r} can't be used on the string field 'metadata.product_event_type': pySigma read the number as a "
+        "floating-point number that Python writes in exponent form; quote it in the rule, in decimal digits, so its "
+        "exact digits are used"
+    )
+
+
+def _comparison(operator: str, field: str = EVENT_TYPE) -> str:
+    return (
+        f"A comparison (|{operator}) can't be used on the string field {field!r}: SecOps compares a string field "
+        "only as text, not by size"
+    )
+
+
+REJECTED: dict[str, tuple[str, str]] = {
+    "lt": ("EventID|lt: 5", _comparison("lt")),
+    "lte": ("EventID|lte: 5", _comparison("lte")),
+    "gt": ("EventID|gt: 5", _comparison("gt")),
+    "gte": ("EventID|gte: 5", _comparison("gte")),
+    "comparison on a grouped field": ("ProcessId|gt: 5", _comparison("gt", PROCESS_ID)),
+    "comparison with a float": ("EventID|lt: 1.5", _comparison("lt")),
+    "small float": ("EventID: 0.0000001", _exponent("1e-07")),
+    "large number": ("EventID: 123456789012345678901234567890", _exponent("1.2345678901234568e+29")),
+}
+
+
+@FORMATS
+@pytest.mark.parametrize("condition", CONDITIONS)
+@pytest.mark.parametrize("row", REJECTED)
+def test_a_comparison_or_an_exponent_float_is_rejected(row: str, condition: str, output_format: str) -> None:
+    sel, message = REJECTED[row]
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="^" + re.escape(message) + "$"):
+        _convert(sel, condition, output_format)
+
+
+def test_a_quoted_value_that_python_would_write_in_exponent_form_is_written_as_it_is() -> None:
+    # The rejection is only for a float: quoted, the digits the author wrote are kept.
+    assert _convert("EventID: '0.0000001'", "sel", "default") == (
+        '(metadata.event_type = "NETWORK_CONNECTION") AND (metadata.product_event_type = "0.0000001" nocase)'
+    )
+
+
+def test_a_field_the_schema_does_not_have_keeps_the_number_writer() -> None:
+    # Without the SecOps pipeline there is no field mapping and no schema entry for the name, so the backend can't
+    # tell it is a string field and writes the number as it did before.
+    rule = SigmaCollection.from_yaml(RULE.format(sel="SomeField: 4663", condition="sel"))
+    assert SecOpsBackend().convert(rule) == ["SomeField = 4663"]
+
+
+def test_a_field_of_another_type_keeps_the_number_writer() -> None:
+    # Timestamps, bytes and the other kinds the backend has no writer for (#94) are not strings, so a number on
+    # them is written as before.
+    assert _convert("metadata.event_timestamp: 5", "sel", "default") == (
+        '(metadata.event_type = "NETWORK_CONNECTION") AND (metadata.event_timestamp = 5)'
+    )

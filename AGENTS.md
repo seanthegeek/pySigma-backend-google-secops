@@ -104,9 +104,14 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
     value Google documents for numbers; a tenant check of `target.port` (#55) confirmed that `= 0` finds events
     without the field and `!= 0` every event with it, in UDM search and YARA-L. Value lists and expansions go value
     by value, as on enum fields.
-  - Both kinds are dispatched through `_TYPED_WRITERS` (field kind to writer). It is read by the only two gates to
-    a value writer: the top of `_field_condition` and `decide_convert_condition_as_in_expression`, which returns
-    False for every kind in the table. A grouped name such as `process_id` takes its members' shared kind
+  - A number on a string field, or a grouped field whose members are all strings (#84): `_field_condition` sends a
+    `SigmaNumber` or `SigmaCompareExpression` on a field whose `value_kind` is `"string"` to
+    `_number_on_string_field`, which writes the digits as a quoted string with `nocase`, like the same digits quoted in
+    the rule, rejects a comparison, and rejects a float Python writes in exponent form. It is a branch, not a
+    `_TYPED_WRITERS` entry, because a `"string"` entry would also take string lists off the list writers (#28, #18).
+  - The enum and numeric kinds are dispatched through `_TYPED_WRITERS` (field kind to writer). It is read by the only
+    two gates to a value writer: the top of `_field_condition` and `decide_convert_condition_as_in_expression`, which
+    returns False for every kind in the table. A grouped name such as `process_id` takes its members' shared kind
     (`value_type` and `value_kind` in `field_types.py`); in the bundled schema all members are strings.
   - `output_format_processing_pipeline` adds the YARA-L pipeline when the `yara_l` format is requested.
   - It does not add the SecOps pipeline by itself (`requires_pipeline = True`). Callers pass
@@ -594,7 +599,9 @@ These rules come from bugs that reviews found in this package.
   - a value on a numeric field: `SecOpsBackend._number_condition`, which writes only text that fully matches
     `_INTEGER_TEXT` or `_DECIMAL_TEXT` (ASCII digits and at most one `.`), never quotes, a regex or `nocase`, and `0`
     for `null`, an empty string and `|exists`;
-  - a number on a field that isn't numeric: `str()` of the number;
+  - a number on a string field (including a grouped one): `SecOpsBackend._number_on_string_field`, which writes the
+    number's text through `_string_literal` and rejects a float in exponent form;
+  - a number on any other field that isn't numeric (a timestamp, bytes and so on, #94): `str()` of the number;
   - a `|cidr` value: `SecOpsBackend.convert_condition_field_eq_val_cidr`, which writes the network in Python's
     notation and rejects an IPv6 scope ID.
 
