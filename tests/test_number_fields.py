@@ -208,6 +208,12 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
         f"{UINT64}: 12345678901234567890.0",
         _is(UINT64, "12345678901234567168"),
     ),
+    # YAML reads an unquoted 0443 as the octal number 291 before the backend sees it, and a comparison can't be quoted
+    # (the example in docs/numeric-and-boolean-fields.md).
+    "comparison threshold with a leading zero": (
+        "DestinationPort|lt: 0443",
+        (f"({INT32} < 291 AND {INT32} != 0)", f"({INT32} >= 291 OR {INT32} = 0)"),
+    ),
     # A comparison threshold a floating-point number holds exactly works (docs/numeric-and-boolean-fields.md).
     "comparison threshold above 2**53 that a float holds": (
         f"{UINT64}|gte: 9007199254740994",

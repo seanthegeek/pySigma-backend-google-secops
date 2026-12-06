@@ -87,8 +87,8 @@ writes every condition as `field <operator> <number>`, never quoted, never a reg
 - **Quote numbers written with a leading zero, a prefix or a separator.** The YAML loader reads them before the
   backend sees the rule: unquoted, `0443` is read as 291 (an octal number), `0x10` as 16 and `1_000` as 1000. Quoted,
   they reach the backend as written, where a numeric field rejects them and a string field keeps the text. A
-  comparison can't be quoted: `DestinationPort|lt: 0443` is written as `target.port < 291`, and `'0443'` fails in
-  pySigma, so write a comparison's threshold in plain decimal digits.
+  comparison can't be quoted: `DestinationPort|lt: 0443` is written as `(target.port < 291 AND target.port != 0)`, and
+  `'0443'` fails in pySigma, so write a comparison's threshold in plain decimal digits.
 
 A number on a **string** field is the other way round: SecOps has no number to compare it with, so the backend writes
 the number's digits as a quoted string with `nocase`, the same as those digits quoted in the rule
