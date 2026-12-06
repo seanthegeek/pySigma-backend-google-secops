@@ -396,7 +396,9 @@ def test_modified_date_and_date_time_are_written_like_date():
         pytest.param({"name": 5}, "Rule field 'name' must be a string, not int", id="name-number"),
         pytest.param({"taxonomy": 5}, "Rule field 'taxonomy' must be a string, not int", id="taxonomy-number"),
         pytest.param({"status": ["a"]}, "Rule field 'status' must be a status or a string, not list", id="status-list"),
-        pytest.param({"status": False}, "Rule field 'status' must be a status or a string, not bool", id="status-false"),
+        pytest.param(
+            {"status": False}, "Rule field 'status' must be a status or a string, not bool", id="status-false"
+        ),
         pytest.param({"status": 0}, "Rule field 'status' must be a status or a string, not int", id="status-zero"),
         pytest.param({"status": []}, "Rule field 'status' must be a status or a string, not list", id="status-empty"),
         pytest.param({"scope": "x"}, "Rule field 'scope' must be a list, not str", id="scope-string"),
