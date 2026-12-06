@@ -102,7 +102,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     rejects a quoted value and a regular expression there (#55, #83). The number text must fully match
     `_INTEGER_TEXT` (or `_DECIMAL_TEXT` on a float or double field) and lie within the type's range
     (`INTEGER_MAXIMUMS` and `FLOAT_MAXIMUMS` in `field_types.py`); negative numbers, and whole numbers above 2^53
-    that pySigma read as inexact floats, are rejected. `null`, an empty string and `|exists` compare with 0, the zero
+    that pySigma read as inexact floats, are rejected (an equality value's message says to quote the number; a
+    comparison's says the threshold can't be used, because `SigmaCompareModifier` accepts only an unquoted number,
+    #103). `null`, an empty string and `|exists` compare with 0, the zero
     value Google documents for numbers; a tenant check of `target.port` (#55) confirmed that `= 0` finds events
     without the field and `!= 0` every event with it, in UDM search and YARA-L. The same tenant check showed that a
     comparison treats an unset field as 0 (`target.port < 1` returns events without a port), while a Sigma

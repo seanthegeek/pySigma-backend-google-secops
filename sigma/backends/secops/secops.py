@@ -604,9 +604,11 @@ class SecOpsBackend(TextQueryBackend):
         branch too. Negation stays in convert_condition_field_eq_val, which writes the opposite operator.
 
         The digits written are the number's digits as pySigma read it, which match the rule's text for a plain
-        decimal number. Where they can't, a single number is rejected with a message that says to quote it: a whole
-        number that pySigma read as an inexact float (9007199254740993, read as 9007199254740992.0; see
-        _sigma_number_text), and a float that Python writes in exponent form (1e-07). Other spellings are changed
+        decimal number. Where they can't, a single number is rejected: a whole number that pySigma read as an inexact
+        float (9007199254740993, read as 9007199254740992.0; see _sigma_number_text), and a float that Python writes
+        in exponent form (1e-07). The message for an equality value says to quote it; the one for a comparison can't,
+        because pySigma 2.2.0's SigmaCompareModifier (sigma/modifiers.py) accepts only a SigmaNumber, so a quoted
+        threshold fails in pySigma with SigmaTypeError. Other spellings are changed
         before the backend sees them, and the backend can't tell: pySigma reads 10.0 as the whole number 10, and the
         YAML loader reads 0443 as 291, 0x10 as 16, 1_000 as 1000 and 1.0e+30 as all its digits. Quote such values.
         These checks don't reach a list of numbers, which keeps the list writers (#28): EventID: [9007199254740993, 1]
@@ -901,7 +903,7 @@ class SecOpsBackend(TextQueryBackend):
         if isinstance(value, SigmaNumber):
             return _Comparison(field, "=", self._sigma_number_text(value, field_type, described_field, source))
         if isinstance(value, SigmaCompareExpression):
-            number = self._sigma_number_text(value.number, field_type, described_field, source)
+            number = self._sigma_number_text(value.number, field_type, described_field, source, comparison=value.op)
             return self._number_comparison(field, value.op, number, field_type, described_field, source)
         raise SigmaFeatureNotSupportedByBackendError(
             f"A {type(value).__name__} value can't be used on {described_field}: the SecOps backend writes only "
@@ -1059,6 +1061,8 @@ class SecOpsBackend(TextQueryBackend):
         field_type: UDMFieldType,
         described_field: str,
         source: SigmaRuleLocation | None,
+        *,
+        comparison: CompareOperators | None = None,
     ) -> str:
         """The text of a number pySigma parsed from the rule, checked by _number_text.
 
@@ -1066,14 +1070,34 @@ class SecOpsBackend(TextQueryBackend):
         otherwise (SigmaNumber in sigma/types.py). So a whole number too large for a float to hold exactly, such as
         9007199254740993 or 18446744073709551615, arrives as a float that has lost its last digits
         (9007199254740992.0, 1.8446744073709552e+19). A float with no fraction can only come from such a number,
-        because pySigma turns every other whole-number float into an int; it is rejected on every numeric field
-        with a message that suggests quoting it, because a quoted number reaches the backend as its exact digits.
-        A float with a fraction that Python writes in exponent form (1e-07) is rejected here as well. A whole-number
+        because pySigma turns every other whole-number float into an int; it is rejected on every numeric field.
+        For an equality value the message suggests quoting it, because a quoted number reaches the backend as its
+        exact digits. A float with a fraction that Python writes in exponent form (1e-07) is rejected here as well.
+        comparison is the operator of a comparison (|lt, |lte, |gt, |gte), or None for an equality value. A
+        comparison can't be quoted: pySigma 2.2.0's SigmaCompareModifier (sigma/modifiers.py) accepts only a
+        SigmaNumber, so a quoted threshold fails in pySigma with SigmaTypeError. The messages for a comparison say
+        so and suggest no remedy. A whole-number
         float written with an exponent in the rule, such as 1.0e+30, is kept by pySigma as an int and reaches the
         backend as all its digits (1000000000000000019884624838656), which _number_text checks like any other.
         """
         n = number.number
         text = str(n)
+        if comparison is not None and isinstance(n, float) and (n.is_integer() or "e" in text):
+            prefix = f"The comparison |{comparison.name.lower()}: {text} can't be used on {described_field}: "
+            suffix = (
+                "and a comparison accepts only an unquoted number, so the rule can't be converted with this threshold"
+            )
+            if n.is_integer():
+                reason = (
+                    "the number is too large for pySigma to hold as a whole number, so it was read as an inexact "
+                    "floating-point number, "
+                )
+            else:
+                reason = (
+                    "pySigma read the number as a floating-point number that Python writes in exponent form, which "
+                    "the backend doesn't write, "
+                )
+            raise SigmaFeatureNotSupportedByBackendError(prefix + reason + suffix, source=source)
         if isinstance(n, float) and n.is_integer():
             raise SigmaFeatureNotSupportedByBackendError(
                 f"Value {text!r} can't be used on {described_field}: the number is too large for pySigma to hold "

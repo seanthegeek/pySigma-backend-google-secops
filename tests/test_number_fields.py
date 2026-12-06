@@ -19,7 +19,7 @@ import pytest
 
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
-from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaRuleLocation
+from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaRuleLocation, SigmaTypeError
 from sigma.pipelines.secops import secops_udm_pipeline
 
 FORMATS = pytest.mark.parametrize("output_format", ["default", "yara_l"])
@@ -325,6 +325,22 @@ def _exponent(text: str, field: str = FLOAT, schema_type: str = "float") -> str:
     )
 
 
+def _inexact_comparison(comparison: str, field: str, schema_type: str) -> str:
+    return (
+        f"The comparison |{comparison} can't be used on the numeric field {field!r} ({schema_type}): the number is too "
+        "large for pySigma to hold as a whole number, so it was read as an inexact floating-point number, and a "
+        "comparison accepts only an unquoted number, so the rule can't be converted with this threshold"
+    )
+
+
+def _exponent_comparison(comparison: str, field: str, schema_type: str) -> str:
+    return (
+        f"The comparison |{comparison} can't be used on the numeric field {field!r} ({schema_type}): pySigma read the "
+        "number as a floating-point number that Python writes in exponent form, which the backend doesn't write, and "
+        "a comparison accepts only an unquoted number, so the rule can't be converted with this threshold"
+    )
+
+
 def _no_value(comparison: str, field: str = UINT32, schema_type: str = "uint32") -> str:
     return (
         f"The comparison |{comparison} can't be used on the numeric field {field!r} ({schema_type}): no value the "
@@ -413,9 +429,36 @@ REJECTED: dict[str, tuple[str, str]] = {
         _inexact("1.8446744073709552e+19", UINT64, "uint64"),
     ),
     "int64 maximum unquoted": (f"{INT64}: 9223372036854775807", _inexact("9.223372036854776e+18", INT64, "int64")),
+    # A comparison can't be quoted (see test_a_quoted_threshold_is_rejected_by_pysigma), so its message gives no
+    # advice to quote.
     "comparison above 2**53": (
         f"{UINT64}|lt: 18446744073709551615",
-        _inexact("1.8446744073709552e+19", UINT64, "uint64"),
+        _inexact_comparison("lt: 1.8446744073709552e+19", UINT64, "uint64"),
+    ),
+    "gt just above 2**53 on uint64": (
+        f"{UINT64}|gt: 9007199254740993",
+        _inexact_comparison("gt: 9007199254740992.0", UINT64, "uint64"),
+    ),
+    "lte int64 maximum": (
+        f"{INT64}|lte: 9223372036854775807",
+        _inexact_comparison("lte: 9.223372036854776e+18", INT64, "int64"),
+    ),
+    "gt above 2**53 on a float field": (
+        f"{FLOAT}|gt: 9007199254740993",
+        _inexact_comparison("gt: 9007199254740992.0", FLOAT, "float"),
+    ),
+    "list of comparisons with one above 2**53": (
+        f"{UINT64}|lt: [18446744073709551615, 5]",
+        _inexact_comparison("lt: 1.8446744073709552e+19", UINT64, "uint64"),
+    ),
+    "lt a small float on a signed float field": (
+        f"{LATITUDE}|lt: 1.0e-7",
+        _exponent_comparison("lt: 1e-07", LATITUDE, "float"),
+    ),
+    "gte a small float": (f"{FLOAT}|gte: 0.0000001", _exponent_comparison("gte: 1e-07", FLOAT, "float")),
+    "gt a small float on an integer field": (
+        "DestinationPort|gt: 0.00001",
+        _exponent_comparison("gt: 1e-05", INT32, "int32"),
     ),
     # A whole number above 2**53 on a float field: pySigma's inexact float would be written as 9007199254740992.0.
     "float field above 2**53 unquoted": (f"{FLOAT}: 9007199254740993", _inexact("9007199254740992.0", FLOAT, "float")),
@@ -468,6 +511,25 @@ def test_number_value_is_rejected_with_a_clean_error(row: str, condition: str, o
 
 
 @pytest.mark.parametrize(
+    ("sel", "message"),
+    [
+        (
+            f"{UINT64}|lt: '18446744073709551615'",
+            "Modifier SigmaLessThanModifier incompatible to value type of '18446744073709551615'",
+        ),
+        (f"{FLOAT}|lt: '0.0000001'", "Modifier SigmaLessThanModifier incompatible to value type of '0.0000001'"),
+    ],
+)
+def test_a_quoted_threshold_is_rejected_by_pysigma(sel: str, message: str) -> None:
+    # pySigma 2.2.0's SigmaCompareModifier accepts only a number, so a comparison can't be quoted. This is why the
+    # comparison messages offer no remedy.
+    with pytest.raises(SigmaTypeError) as error:
+        SigmaCollection.from_yaml(RULE.format(sel=sel, condition="sel"))
+    assert type(error.value) is SigmaTypeError
+    assert str(error.value) == message
+
+
+@pytest.mark.parametrize(
     "sel",
     [
         "DestinationPort: '0443'",
@@ -476,6 +538,8 @@ def test_number_value_is_rejected_with_a_clean_error(row: str, condition: str, o
         "DestinationPort|re: '443'",
         f"{UINT64}: 18446744073709551615",
         f"{FLOAT}: 0.0000001",
+        f"{UINT64}|lt: 18446744073709551615",
+        f"{FLOAT}|gte: 0.0000001",
         f"{UINT64}: '18446744073709551616'",
         f"{UINT32}|lt: 0",
         f"{UINT32}|lte: 0",

@@ -34,12 +34,16 @@ writes every condition as `field <operator> <number>`, never quoted, never a reg
   `float` or `double` field a decimal point and fraction are allowed too (`1.5`), but not an exponent.
 - Negative numbers are rejected because Google's YARA-L documentation lists only "non-negative integers and floats"
   among its literals ([expressions](https://docs.cloud.google.com/chronicle/docs/yara-l/expressions)).
-- **Quote numbers above 2^53 (9007199254740992).** pySigma reads an unquoted whole number that a floating-point number
-  can't hold exactly as a floating-point number, which loses its last digits (`9007199254740993` becomes
-  `9007199254740992.0`, and `18446744073709551615` becomes `1.8446744073709552e+19`), so the backend rejects it on every
-  numeric field and suggests quoting it. A quoted number, such as `'18446744073709551615'`, keeps every digit. Very
-  small unquoted floats, which pySigma holds in exponent form (`0.0000001` becomes `1e-07`), are rejected the same way;
-  write them quoted in decimal digits (`'0.0000001'`). **An unquoted number with a decimal point and no fraction loses
+- **Quote numbers above 2^53 (9007199254740992) in an equality value.** pySigma reads an unquoted whole number that a
+  floating-point number can't hold exactly as a floating-point number, which loses its last digits
+  (`9007199254740993` becomes `9007199254740992.0`, and `18446744073709551615` becomes `1.8446744073709552e+19`), so
+  the backend rejects it on every numeric field and suggests quoting it. A quoted number, such as
+  `'18446744073709551615'`, keeps every digit. Very small unquoted floats, which pySigma holds in exponent form
+  (`0.0000001` becomes `1e-07`), are rejected the same way; write them quoted in decimal digits (`'0.0000001'`).
+  **A comparison (`|lt`, `|lte`, `|gt`, `|gte`) can't be quoted:** pySigma accepts only an unquoted number there, and
+  fails on a quoted one before the backend runs. So a comparison with a threshold of either kind is an error that says
+  the threshold can't be used. A whole number that a floating-point number holds exactly, such as
+  `9007199254740994`, does work as a threshold. **An unquoted number with a decimal point and no fraction loses
   its digits without an error:** YAML reads `12345678901234567890.0` as a floating-point number, and pySigma turns
   it into the whole number 12345678901234567168, which the backend can't tell from one the rule wrote. Quote it, or
   leave out the `.0`.

@@ -188,8 +188,10 @@ by AttackIQ as `pysigma-backend-secops`.
     documentation lists only "non-negative integers and floats"
     ([expressions](https://docs.cloud.google.com/chronicle/docs/yara-l/expressions)). An unquoted whole number above
     2^53 that pySigma reads as an inexact float (`9007199254740993` becomes `9007199254740992.0`) is rejected on
-    every numeric field with a message that suggests quoting it. An unquoted number with a decimal point and no
-    fraction, such as `12345678901234567890.0`, reaches the backend as pySigma's whole number
+    every numeric field. The message for an equality value suggests quoting it; a comparison can't be quoted, because
+    pySigma accepts only an unquoted number there, so its message says the threshold can't be used
+    ([#103](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/103)). An unquoted number with a
+    decimal point and no fraction, such as `12345678901234567890.0`, reaches the backend as pySigma's whole number
     (12345678901234567168) and isn't rejected; the documentation says to quote it;
   - a wildcard (including `contains`, `startswith` and `endswith`), `|re`, `|cidr`, boolean or field reference value
     on a numeric field raises `SigmaFeatureNotSupportedByBackendError`.
