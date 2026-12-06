@@ -1,9 +1,24 @@
-class InvalidUDMFieldError(Exception):
+from sigma.exceptions import SigmaRuleLocation, SigmaTransformationError
+
+
+class InvalidUDMFieldError(SigmaTransformationError):
     """
-    Exception raised for invalid UDM fields.
+    Raised for a field that isn't a UDM field and that the pipeline didn't map to one.
+
+    It is a pySigma error, so sigma-cli prints it as one line, and `collect_errors` (`sigma convert -s`) skips the
+    rule instead of stopping. `field` is the field name, and `message` is the text without the rule file.
+
+    `source` is where the rule came from. pySigma adds it to `str()` as " in <path>", so the message names the rule
+    file when the rule was loaded from a file (without a line number). A rule parsed from a string has no source:
+    `source` is `None` and the message has no suffix.
     """
 
-    def __init__(self, field: str):
+    def __init__(self, field: str, source: SigmaRuleLocation | None = None):
         self.field = field
-        self.message = f"Invalid UDM field: {field}"
-        super().__init__(self.message)
+        self.message = f"Field {field!r} isn't a UDM field, and the secops_udm pipeline didn't map it to one"
+        super().__init__(self.message, source=source)
+
+    def __reduce__(self):
+        # The default rebuilds the error from `args`, which holds the message and not `field`, so a copy or a
+        # pickle round trip would build a different message.
+        return (type(self), (self.field, self.source))

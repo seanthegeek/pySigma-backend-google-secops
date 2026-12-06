@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from sigma.exceptions import SigmaTransformationError
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.pipelines.secops.errors import InvalidUDMFieldError
 from sigma.pipelines.secops.transformations import (
@@ -54,8 +55,12 @@ def test_ensure_valid_udm_fields_transformation(udm_schema):
     )
 
     transform = EnsureValidUDMFieldsTransformation(udm_schema)
-    with pytest.raises(InvalidUDMFieldError):
+    with pytest.raises(InvalidUDMFieldError) as excinfo:
         transform.apply(rule)
+    assert isinstance(excinfo.value, SigmaTransformationError)
+    assert excinfo.value.field == "Image"
+    assert excinfo.value.source is None
+    assert str(excinfo.value) == "Field 'Image' isn't a UDM field, and the secops_udm pipeline didn't map it to one"
 
 
 def test_event_type_field_mapping_transformation(secops_pipeline):

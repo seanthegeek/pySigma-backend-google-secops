@@ -1,6 +1,7 @@
 import pytest
 
 from sigma.backends.secops import SecOpsBackend
+from sigma.pipelines.secops.errors import InvalidUDMFieldError
 from sigma.pipelines.secops.secops import secops_udm_pipeline
 from sigma.pipelines.secops.utils import get_rule_detection_fields
 from sigma.rule import SigmaRule
@@ -141,8 +142,11 @@ def test_udm_validation(secops_pipeline):
     """
     )
 
-    with pytest.raises(Exception, match="Invalid UDM field"):
+    with pytest.raises(InvalidUDMFieldError) as excinfo:
         secops_pipeline.apply(rule)
+    assert (
+        str(excinfo.value) == "Field 'InvalidField' isn't a UDM field, and the secops_udm pipeline didn't map it to one"
+    )
 
 
 def test_remove_hash_algo_from_hashes(secops_pipeline):

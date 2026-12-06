@@ -1,10 +1,13 @@
+import copy
+import pickle
 import re
+from pathlib import Path
 
 import pytest
 
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
-from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
+from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaRuleLocation
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.pipelines.secops.errors import InvalidUDMFieldError
 from sigma.processing.pipeline import ProcessingPipeline
@@ -760,8 +763,8 @@ def test_field_name_with_query_syntax_is_rejected_by_the_pipeline(output_format)
     with pytest.raises(InvalidUDMFieldError) as excinfo:
         backend.convert(_collection(f"        '{INJECTION_FIELD}': evil"), output_format)
     assert str(excinfo.value) == (
-        'Invalid UDM field: Field principal.hostname.x = "a" OR principal.hostname is not a valid UDM field'
-        " (while applying processing pipeline on rule None)"
+        "Field 'principal.hostname.x = \"a\" OR principal.hostname' isn't a UDM field,"
+        " and the secops_udm pipeline didn't map it to one"
     )
 
 
@@ -985,3 +988,78 @@ def test_backend_accepts_event_variable_prefixed_name(output_format, expected):
     field = "$event1.principal.hostname" if output_format == "default" else "principal.hostname"
     backend = SecOpsBackend(ProcessingPipeline())
     assert backend.convert(SigmaCollection([_rule_from_dict(field)]), output_format) == [expected]
+
+
+UNMAPPED_FIELD_MESSAGE = "Field 'Nope' isn't a UDM field, and the secops_udm pipeline didn't map it to one"
+LOGSOURCE_RULE = """title: {title}
+status: test
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    sel:
+        {field}: a
+    condition: sel
+"""
+
+
+@pytest.fixture
+def rule_directory(tmp_path):
+    """A rule with an unmapped field that sorts before a good rule."""
+    (tmp_path / "a_bad.yml").write_text(LOGSOURCE_RULE.format(title="Bad", field="Nope"), encoding="utf-8")
+    (tmp_path / "b_good.yml").write_text(LOGSOURCE_RULE.format(title="Good", field="CommandLine"), encoding="utf-8")
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    ("output_format", "expected"),
+    [
+        ("default", ['(metadata.event_type = "PROCESS_LAUNCH") AND (target.process.command_line = "a" nocase)']),
+        (
+            "yara_l",
+            [
+                '\nrule sigma_good {\n  meta:\n    rule_name = "Good"\n\n  events:\n'
+                '    ($event1.metadata.event_type = "PROCESS_LAUNCH")\n'
+                '    ($event1.target.process.command_line = "a" nocase)\n\n'
+                "  condition:\n    $event1\n}\n    "
+            ],
+        ),
+    ],
+)
+def test_an_unmapped_field_is_collected_and_the_next_rule_converts(rule_directory, output_format, expected):
+    backend = SecOpsBackend(secops_udm_pipeline())
+    backend.collect_errors = True
+    output = backend.convert(SigmaCollection.load_ruleset([rule_directory]), output_format)
+    assert output == expected
+    assert len(backend.errors) == 1
+    error = backend.errors[0][1]
+    assert type(error) is InvalidUDMFieldError
+    assert str(error) == f"{UNMAPPED_FIELD_MESSAGE} in {(rule_directory / 'a_bad.yml').resolve()}"
+
+
+@pytest.mark.parametrize("output_format", ["default", "yara_l"])
+def test_an_unmapped_field_without_collect_errors_raises_its_message_alone(output_format):
+    backend = SecOpsBackend(secops_udm_pipeline())
+    with pytest.raises(InvalidUDMFieldError) as excinfo:
+        backend.convert(SigmaCollection.from_yaml(LOGSOURCE_RULE.format(title="Bad", field="Nope")), output_format)
+    assert str(excinfo.value) == UNMAPPED_FIELD_MESSAGE
+
+
+def test_an_unmapped_field_error_keeps_its_message_attribute():
+    error = InvalidUDMFieldError("Nope")
+    assert error.message == UNMAPPED_FIELD_MESSAGE
+    assert str(error) == UNMAPPED_FIELD_MESSAGE
+
+
+@pytest.mark.parametrize("source", [None, SigmaRuleLocation(Path("rules/a.yml"))])
+@pytest.mark.parametrize("clone", [copy.copy, copy.deepcopy, lambda e: pickle.loads(pickle.dumps(e))])
+def test_an_unmapped_field_error_survives_copying_and_pickling(clone, source):
+    error = InvalidUDMFieldError("Nope", source=source)
+    expected = UNMAPPED_FIELD_MESSAGE if source is None else f"{UNMAPPED_FIELD_MESSAGE} in {source.path.resolve()}"
+    assert str(error) == expected
+    copied = clone(error)
+    assert type(copied) is InvalidUDMFieldError
+    assert str(copied) == expected
+    assert copied.field == "Nope"
+    assert copied.source == source
+    assert copied.message == UNMAPPED_FIELD_MESSAGE
