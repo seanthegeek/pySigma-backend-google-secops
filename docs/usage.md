@@ -9,9 +9,10 @@ sigma convert -t secops -p secops_udm -f default -s ~/sigma/rules
 ```
 
 With `-s`, sigma-cli skips each rule that fails with a pySigma error, such as one with a field the pipeline can't map
-to a UDM field, lists it, and converts the rest. A rule that uses a feature the backend can't express (keywords, field
-references, correlation rules) still stops the run
-([#136](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/136)).
+to a UDM field, lists it, and converts the rest. That includes a rule that uses a feature the backend can't express
+(keywords, field references, correlation rules): the backend reports it as a
+`SigmaFeatureNotSupportedByBackendError`, which sigma-cli skips like any other pySigma error. When you convert in
+Python with `collect_errors` on, `backend.errors` can hold a `SigmaCorrelationRule` as well as a `SigmaRule`.
 
 ## Python Script
 

@@ -713,7 +713,7 @@ def test_secops_case_sensitive_endswith(secops_backend: SecOpsBackend):
 
 def test_secops_unbound_keyword_string(secops_backend: SecOpsBackend):
     """Keywords (values with no field) are rejected; they used to be quoted twice (#25)."""
-    with pytest.raises(NotImplementedError) as excinfo:
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         secops_backend.convert_rule(
             SigmaRule.from_yaml(
                 """
@@ -732,7 +732,6 @@ def test_secops_unbound_keyword_string(secops_backend: SecOpsBackend):
         )
     assert str(excinfo.value) == (
         "Keyword searches (values without a field name) aren't supported by the SecOps backend"
-        " (while converting rule None)"
     )
 
 
@@ -1028,6 +1027,8 @@ def rule_directory(tmp_path):
 )
 def test_an_unmapped_field_is_collected_and_the_next_rule_converts(rule_directory, output_format, expected):
     backend = SecOpsBackend(secops_udm_pipeline())
+    # Set after construction: pySigma annotates TextQueryBackend.__new__(cls, *args, **kwargs: dict[str, Any])
+    # (base.py:1469), so pyright rejects the keyword. At runtime the two are equivalent.
     backend.collect_errors = True
     output = backend.convert(SigmaCollection.load_ruleset([rule_directory]), output_format)
     assert output == expected

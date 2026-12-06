@@ -95,10 +95,13 @@ by AttackIQ as `pysigma-backend-secops`.
   opposite operator (`=` and `!=`, `<` and `>=`, `>` and `<=`; for `|exists` and `null`, `= ""` and `!= ""`, or on an
   enum field `=` and `!=` of its first name), and a negated `|cidr` value as
   `(NOT net.ip_in_range_cidr(field, "..."))`. A negated query expression (the text a placeholder pipeline puts in for
-  `|expand`) raises `NotImplementedError`, because the backend has no way to write
+  `|expand`) raises `SigmaFeatureNotSupportedByBackendError`, because the backend has no way to write
   its opposite. A keyword (a value without a field name) of any value type other than a query expression, including
-  one with `|windash`, `|lt`, `|fieldref` or `null`, raises `NotImplementedError` with one message, negated or
-  not.
+  one with `|windash`, `|lt`, `|fieldref` or `null`, raises `SigmaFeatureNotSupportedByBackendError` with one message,
+  negated or not. Every feature the backend can't express (keywords, field references, a negated query expression,
+  a negated `EventType`, correlation rules and the like) is reported as a `SigmaFeatureNotSupportedByBackendError`
+  with the rule's file in the message, so sigma-cli's `-s` option skips the rule and converts the rest
+  ([#136](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/136)).
   A condition that a pipeline removes (for example with pySigma's `DropDetectionItemTransformation`) is left out of
   the query whether or not it is negated, as pySigma's base backend does, and so is an `and` or `or` whose
   conditions were all removed. Negated value lists keep the text they had (one `!=` regular expression per value,
@@ -149,7 +152,7 @@ by AttackIQ as `pysigma-backend-secops`.
   On SigmaHQ's `rules/` directory, two rules change: `net_connection_win_office_outbound_non_local_ip.yml` and
   `net_connection_win_rdp_outbound_over_non_standard_tools.yml`, where `network.ip_protocol != "tcp"` or `"udp"`
   becomes `"TCP"` or `"UDP"`, in both output formats. `net_connection_win_adws_unusual_connection.yml` failed before
-  and still fails, now with `SigmaFeatureNotSupportedByBackendError` instead of `NotImplementedError` (a boolean value
+  and still fails with `SigmaFeatureNotSupportedByBackendError` (a boolean value
   on `network.direction`; its cause is
   [#89](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/89)).
 - Conditions on numeric fields, the fields whose type in the UDM schema is `int32`, `int64`, `uint32`, `uint64`,
@@ -255,8 +258,9 @@ by AttackIQ as `pysigma-backend-secops`.
   wider than the Sysmon word, because several words give one type: `SetValue` also matches `RenameKey` events. Two
   kinds of rule now raise an error instead of writing a query that could not match: one with any other value (a
   different name, a wildcard, a regular expression, the `cased` modifier, a number, an empty list), which raises `SigmaTransformationError`, and one with a
-  negated `EventType` (`|neq`, `not`, or a section that the condition excludes), which raises `NotImplementedError`,
-  because excluding one type would also exclude the other words that give it. Of the nine SigmaHQ rules that use
+  negated `EventType` (`|neq`, `not`, or a section that the condition excludes), which raises
+  `SigmaFeatureNotSupportedByBackendError`, because excluding one type would also exclude the other words that give
+  it. Of the nine SigmaHQ rules that use
   `EventType`, eight now convert to a query that can match, and `registry_event_shell_open_keys_manipulation` fails with
   the negation error, because it excludes events with a `filter_main_exefile_default` section that tests
   `EventType: SetValue`.
@@ -295,8 +299,8 @@ by AttackIQ as `pysigma-backend-secops`.
     (`additional.fields["k"]`) or names with hyphens, now fail at the backend instead of producing a query.
 - Keywords (values without a field name) were quoted twice in UDM output (`""foo""`), so a keyword could add
   conditions of its own to the query, and in YARA-L output they became a search on a field named `$event1.None`.
-  Keywords now raise `NotImplementedError` in both formats, because the backend has no way to search every field for
-  a value. This affects 71 SigmaHQ rules, whose output was invalid before
+  Keywords now raise `SigmaFeatureNotSupportedByBackendError` in both formats, because the backend has no way to
+  search every field for a value. This affects 71 SigmaHQ rules, whose output was invalid before
   ([#25](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/25)).
 - Values could close their quotes or their `/.../` regular expression and add conditions of their own to the
   generated query, in both output formats. Every regular expression is now written by one helper,
@@ -312,8 +316,8 @@ by AttackIQ as `pysigma-backend-secops`.
   - `|cased` values with `contains`, `startswith` or `endswith` were quoted, then put inside a regular expression
     without escaping `/` (`/"abc"/`). They are now converted like other values, without `nocase`, so the literal
     quotes reported in [#29](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/29) are gone too.
-    A `|cased` value without wildcards now converts to a quoted string without `nocase` instead of raising
-    `NotImplementedError`, and `not` is kept for all `|cased` values instead of being dropped (the `|cased` part of
+    A `|cased` value without wildcards now converts to a quoted string without `nocase` instead of raising an
+    error, and `not` is kept for all `|cased` values instead of being dropped (the `|cased` part of
     [#30](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/30))
     ([#35](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/35));
   - several values were written as the empty regular expression `//`, which starts a comment in UDM search and
@@ -546,8 +550,7 @@ by AttackIQ as `pysigma-backend-secops`.
   the rule was loaded from a file, the rule file, so sigma-cli prints one line, and `sigma convert -s` skips that
   rule and converts the rest
   ([#107](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/107)). The error is
-  `InvalidUDMFieldError`, a `SigmaTransformationError`. A rule that uses a feature the backend can't express still
-  stops the run ([#136](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/136)).
+  `InvalidUDMFieldError`, a `SigmaTransformationError`.
 
 ### Added
 

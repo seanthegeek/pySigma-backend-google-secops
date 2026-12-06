@@ -71,6 +71,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
 
 - `sigma/backends/secops/secops.py`: `SecOpsBackend`, a pySigma `TextQueryBackend`.
   - It builds the query text: quoting, escaping, regular expressions and negation.
+  - Unsupported features: `convert_rule` and `convert_correlation_rule` call pySigma's and turn a
+    `NotImplementedError` into a `SigmaFeatureNotSupportedByBackendError` through `_unsupported`, which drops the one
+    "(while ... rule ...)" suffix pySigma added and, under `collect_errors`, collects the error and returns no queries.
+    Nothing else is caught (see "Errors" under "Python coding standards").
   - Negation: `convert_condition_not` (and `convert_condition_and`, for a `not` argument) hands the negated part of
     the condition to `_negation_of`, which never writes `NOT` in front of a group. It swaps AND and OR under a `not`
     (De Morgan's laws), cancels a double negation, and turns a negated expansion (`|windash`, `|base64offset`) into
@@ -81,7 +85,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     written as `(field = "A" OR field = "B")` and when negated as `field != "A" AND field != "B"`, an `_AllOf` (a
     comparison on a numeric field that also needs `field != 0`), written as `(field < N AND field != 0)` and when
     negated as `(field >= N OR field = 0)`, or a `_FunctionCall` (`|cidr`), written as `(NOT ...)`. A value whose writer
-    returns plain text (a query expression) raises `NotImplementedError` when negated. A negated value list goes through
+    returns plain text (a query expression) raises `NotImplementedError` when negated (see "Errors" under "Python
+    coding standards"). A negated value list goes through
     `convert_condition_as_in_not_expression`. A condition a pipeline removed (`None` in the tree) is left out, negated
     or not, as pySigma's base backend does.
   - Enum fields: `_field_condition` sends a condition on a field whose type in the UDM schema is an enum (looked up
@@ -465,8 +470,8 @@ These apply to all Python code in the repository, including tests and `utils/`.
 - **Pyright** for type checking, at the latest version (pinned in the dev dependencies and updated with each new
   release), over the package, the tests and `utils/` alike. The code has 51 known errors, which a planned
   typing change will fix before CI enforces pyright. New code adds no new errors. A targeted
-  `# pyright: ignore[<rule>]` is acceptable only for a mistake in a third-party annotation, with the reason on the
-  same line.
+  `# pyright: ignore[<rule>]` is acceptable only for a mistake in a third-party annotation, or where the backend
+  deliberately widens a pySigma type (as `_unsupported` does for `errors`), with the reason on the same line.
 - **Modern type annotations** throughout: `X | None`, built-in generics (`list[str]`, `dict[str, int]`). Use a
   `TypedDict` or a dataclass for structured results, not a plain `dict[str, object]`.
 - **pytest** for tests. The package builds with Poetry (`poetry-core`), which this project already uses.
@@ -478,8 +483,17 @@ These apply to all Python code in the repository, including tests and `utils/`.
 - **Errors:** raise pySigma's own error types, for example `sigma.exceptions.SigmaTransformationError`, rather than
   plain `Exception`. This project deliberately departs from the general rule that project-defined errors subclass
   `RuntimeError`: sigma-cli catches only `SigmaError` and `NotImplementedError` and turns them into a clean message,
-  and anything else reaches the user as a traceback. Use `NotImplementedError` for Sigma features the backend cannot
-  express. Raising it is better than writing a query that means something different from the rule.
+  and anything else reaches the user as a traceback. Raising an error is better than writing a query that means
+  something different from the rule.
+  - **Unsupported Sigma features:** backend code may raise `NotImplementedError` for a feature it cannot express, and
+    pySigma's base classes raise it too. Users never see that type from `convert()`: `SecOpsBackend.convert_rule` and
+    `convert_correlation_rule` turn it into a `SigmaFeatureNotSupportedByBackendError` with the same message, because
+    pySigma's `collect_errors` (and so sigma-cli's `-s`) collects only `SigmaError`, and an uncollected exception
+    isn't skipped and ends the run
+    ([#136](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/136)). Only `NotImplementedError` is
+    translated; any other exception is still a bug and propagates. New code should raise
+    `SigmaFeatureNotSupportedByBackendError` (or another pySigma error) directly; the overrides exist to catch
+    `NotImplementedError` from pySigma's base classes and from older code.
 - **Don't catch `Exception` broadly.** Catch only the exception types there is a recovery path for. Where a broad
   catch is deliberate, mark it with `# noqa: BLE001` and a reason (see `utils/compare_conversions.py`). Ruff doesn't
   enforce `BLE` rules today, so the marker documents intent.
@@ -520,8 +534,9 @@ These rules come from bugs that reviews found in this package.
 - **Reject by what the backend can write, not by a list of what it can't.** When a method takes any Sigma value
   type, check for the types it writes and reject everything else, so a type nobody listed (or one a later pySigma
   adds) gets a clean error rather than a `TypeError` that sigma-cli shows as a traceback.
-  `SecOpsBackend.convert_condition_val` writes a keyword only when it is a query expression and raises
-  `NotImplementedError` for every other value type; it once rejected only expansions, and keywords with `|lt`,
+  `SecOpsBackend.convert_condition_val` writes a keyword only when it is a query expression and rejects
+  every other value type (it raises `NotImplementedError`, which `convert()` reports as a
+  `SigmaFeatureNotSupportedByBackendError`); it once rejected only expansions, and keywords with `|lt`,
   `|fieldref` or `null` reached sigma-cli as a bare `TypeError`. `tests/test_negation.py` builds a keyword of every
   `SigmaType` subclass the installed pySigma has, and `test_every_value_type_has_a_keyword_case` fails for a type
   that has no case yet, so a new type is noticed but someone still has to add its case.
@@ -680,8 +695,9 @@ These rules come from bugs that reviews found in this package.
   `LINE_BREAK_CHARS` (in `quoting.py`): every character Python's `str.splitlines()` treats as a line boundary
   (U+000A to U+000D, U+001C to U+001E, U+0085, U+2028 and U+2029). `_regex_literal` checks for a line break
   before the trailing backslash, so a pattern with both reports the line break. Google doesn't document which
-  characters SecOps treats as the end of a line. Keywords (values without a field) raise `NotImplementedError`,
-  whatever their value type, except a query expression (see "Handling rule input safely").
+  characters SecOps treats as the end of a line. Keywords (values without a field) are rejected (the backend raises
+  `NotImplementedError`, which `convert()` reports as a `SigmaFeatureNotSupportedByBackendError`), whatever their
+  value type, except a query expression (see "Handling rule input safely").
   Google doesn't document how to write `/` inside a regex; the backend writes `\/`, which a test on a SecOps tenant
   confirmed is read as a plain `/` ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)).
 - **Field names:** the backend writes field names into the query without quoting or escaping, because Google's
