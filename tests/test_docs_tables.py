@@ -113,6 +113,7 @@ def test_reads_the_2024_layout() -> None:
     (enum_table,) = severity.tables
     assert enum_table.headers == ("Enum Value", "Enum Number", "Description")
     assert [(row["Enum Value"].text, row["Enum Number"].text) for row in enum_table.records()] == [
+        ("UNKNOWN_SEVERITY", "0"),
         ("LOW", "200"),
         ("HIGH", "400"),
     ]

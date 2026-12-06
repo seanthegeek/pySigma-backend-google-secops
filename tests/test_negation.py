@@ -41,7 +41,7 @@ from sigma.types import (
     SigmaTimestampPart,
     SigmaType,
 )
-from tests.query_oracle import UnsupportedQuery, compile_query, disagreements, sample_events
+from tests.query_oracle import Event, UnsupportedQuery, compile_query, disagreements, sample_events
 
 # The UDM fields the network_connection mappings give for the Sigma fields below. The expected text uses the short
 # names, which _expected replaces.
@@ -50,6 +50,7 @@ FIELDS = {
     "USER": "principal.user.userid",  # User
     "PORT": "target.port",  # DestinationPort
     "IP": "target.ip",  # DestinationIp
+    "PROTO": "network.ip_protocol",  # Protocol, an enum field
 }
 
 # The value shapes under test, each the body of the "sel" section. |neq negates the section itself.
@@ -80,6 +81,16 @@ SHAPES: dict[str, str] = {
     "windash": "Image|windash|contains: ' -c '",
     "number list": "DestinationPort: [80, 443]",
     "string list": "Image: ['a.exe', 'b.exe']",
+    "enum value": "Protocol: tcp",
+    "enum list": "Protocol: [tcp, udp]",
+    "enum startswith": "Protocol|startswith: ic",
+    "enum re": "Protocol|re: 'ICMP|IGMP'",
+    "enum any": "Protocol: '*'",
+    "enum null": "Protocol: null",
+    "enum empty string": "Protocol: ''",
+    "enum exists": "Protocol|exists: true",
+    "enum not exists": "Protocol|exists: false",
+    "enum re or unset": "Protocol|re: '^(TCP)?$'",
 }
 
 CONDITIONS = [
@@ -440,6 +451,69 @@ EXPECTED: dict[str, dict[str, str]] = {
 }
 
 
+def _enum_expected(names: list[str], *, double_parens: bool = False) -> dict[str, str]:
+    """The expected text for a shape that matches several enum names: an OR of = comparisons, one AND of != if negated.
+
+    The positive OR is written in parentheses. A rule that lists several values (double_parens) is an OR of separate
+    conditions, so under "other and not (not sel)" it gets a second pair of parentheses.
+    """
+    pos = "(" + " OR ".join(f'PROTO = "{name}"' for name in names) + ")"
+    neg = " AND ".join(f'PROTO != "{name}"' for name in names)
+    return _enum_texts(pos, neg, double_parens=double_parens)
+
+
+def _enum_texts(pos: str, neg: str, *, double_parens: bool = False) -> dict[str, str]:
+    """The expected text under each condition, given the text for sel (pos) and for not sel (neg)."""
+    return {
+        "sel": pos,
+        "not sel": neg,
+        "other and not sel": f'USER = "alice" nocase AND {neg}',
+        "other or not sel": f'USER = "alice" nocase OR ({neg})',
+        "not (sel and other)": f'({neg}) OR (USER != "alice" nocase)',
+        "not (sel or other)": f'{neg} AND USER != "alice" nocase',
+        "not 1 of sel*": f'{neg} AND USER != "bob" nocase',
+        "not all of sel*": f'({neg}) OR (USER != "bob" nocase)',
+        "not (not sel)": pos,
+        "not (other and not sel)": f'(USER != "alice" nocase) OR {pos}',
+        "other and not (not sel)": f'USER = "alice" nocase AND {"(" + pos + ")" if double_parens else pos}',
+    }
+
+
+# The names of the network.ip_protocol enum, in the schema's order.
+IP_PROTOCOLS = [
+    "UNKNOWN_IP_PROTOCOL", "EIGRP", "ESP", "ETHERIP", "GRE", "ICMP", "ICMP6", "IGMP", "IP6IN4", "PIM", "SCTP",
+    "TCP", "UDP", "VRRP",
+]  # fmt: skip
+
+# On an enum field SecOps rejects a regular expression and nocase (#79, #33), so the backend matches the rule's value
+# against the enum's names and writes the names it matches as = "NAME". The wrong-case value tcp becomes "TCP",
+# ic* matches ICMP and ICMP6, and * matches every name. The backend never writes "" on an enum field: it treats an
+# unset enum field as holding its first name (only network.ip_protocol was checked on a tenant, #55), so null and
+# exists compare with UNKNOWN_IP_PROTOCOL, and a pattern that matches the empty string matches that name too.
+EXPECTED["enum value"] = {
+    "sel": 'PROTO = "TCP"',
+    "not sel": 'PROTO != "TCP"',
+    "other and not sel": 'USER = "alice" nocase AND PROTO != "TCP"',
+    "other or not sel": 'USER = "alice" nocase OR (PROTO != "TCP")',
+    "not (sel and other)": '(PROTO != "TCP") OR (USER != "alice" nocase)',
+    "not (sel or other)": 'PROTO != "TCP" AND USER != "alice" nocase',
+    "not 1 of sel*": 'PROTO != "TCP" AND USER != "bob" nocase',
+    "not all of sel*": '(PROTO != "TCP") OR (USER != "bob" nocase)',
+    "not (not sel)": 'PROTO = "TCP"',
+    "not (other and not sel)": '(USER != "alice" nocase) OR PROTO = "TCP"',
+    "other and not (not sel)": 'USER = "alice" nocase AND PROTO = "TCP"',
+}
+EXPECTED["enum list"] = _enum_expected(["TCP", "UDP"], double_parens=True)
+EXPECTED["enum startswith"] = _enum_expected(["ICMP", "ICMP6"])
+EXPECTED["enum re"] = _enum_expected(["ICMP", "ICMP6", "IGMP"])
+EXPECTED["enum any"] = _enum_expected(IP_PROTOCOLS)
+EXPECTED["enum null"] = _enum_texts('PROTO = "UNKNOWN_IP_PROTOCOL"', 'PROTO != "UNKNOWN_IP_PROTOCOL"')
+EXPECTED["enum exists"] = _enum_texts('PROTO != "UNKNOWN_IP_PROTOCOL"', 'PROTO = "UNKNOWN_IP_PROTOCOL"')
+EXPECTED["enum empty string"] = EXPECTED["enum null"]
+EXPECTED["enum not exists"] = EXPECTED["enum null"]
+EXPECTED["enum re or unset"] = _enum_expected(["UNKNOWN_IP_PROTOCOL", "TCP"])
+
+
 def _rule(sel: str, condition: str, sel3: str | None = None) -> str:
     """A rule with the sections sel, sel2 and other, and sel3 only when it is given (so "1 of sel*" is unchanged)."""
     extra = "" if sel3 is None else f"\n    sel3:\n        {sel3}"
@@ -466,7 +540,7 @@ def _convert(rule: str, output_format: str, pipeline: ProcessingPipeline | None 
 
 
 def _fields(query: str, prefix: str) -> str:
-    return re.sub(r"\b(IMG|USER|PORT|IP)\b", lambda match: prefix + FIELDS[match[1]], query)
+    return re.sub(r"\b(IMG|USER|PORT|IP|PROTO)\b", lambda match: prefix + FIELDS[match[1]], query)
 
 
 def _template(events: str) -> str:
@@ -576,6 +650,15 @@ def test_query_matches_rule_on_sample_events(shape: str, condition: str):
     assert list(disagreements(tree, query, EVENTS)) == []
 
 
+# The positive conditions, checked for the enum shapes, whose positive text the backend writes in a way of its own.
+@pytest.mark.parametrize("condition", ["sel", "other and sel", "sel or other"])
+@pytest.mark.parametrize("shape", [shape for shape in SHAPES if shape.startswith("enum ")])
+def test_enum_query_matches_rule_on_sample_events_without_negation(shape: str, condition: str):
+    collection = SigmaCollection.from_yaml(_rule(SHAPES[shape], condition))
+    query = SecOpsBackend(secops_udm_pipeline()).convert(collection)[0]
+    assert list(disagreements(_parsed_tree(collection), query, EVENTS)) == []
+
+
 @pytest.mark.parametrize(
     "query",
     [
@@ -592,6 +675,21 @@ def test_query_matches_rule_on_sample_events(shape: str, condition: str):
 def test_the_evaluator_rejects_query_syntax_it_doesnt_understand(query: str):
     with pytest.raises(UnsupportedQuery):
         compile_query(query)({"a.b": 5, "c.d": "y"})
+
+
+@pytest.mark.parametrize("operator", ["=", "!="])
+def test_the_evaluator_rejects_an_empty_string_on_an_enum_field(operator: str):
+    # The backend never writes "" on an enum field; the oracle says so by name if it ever does, rather than only
+    # disagreeing with the rule on some events. A string field still compares with "" as usual.
+    query = f'network.ip_protocol {operator} ""'
+    event: Event = {"network.ip_protocol": "TCP", "principal.user.userid": ""}
+    with pytest.raises(UnsupportedQuery) as error:
+        compile_query(query)(event)
+    assert str(error.value) == (
+        'A comparison with "" on an enum field, which didn\'t compile for network.ip_protocol on a SecOps tenant '
+        f"(#55): {query!r}"
+    )
+    assert compile_query(f'principal.user.userid {operator} ""')(event) is (operator == "=")
 
 
 def _not_covered(types: Iterable[type], covered: Iterable[type]) -> list[type]:
@@ -631,7 +729,9 @@ TIMESTAMP_PART = SigmaTimestampPart
 # that the error came from that value's writer; the NotImplementedError type is what sigma-cli needs to report it
 # cleanly.
 REJECTED: dict[type, tuple[str, str]] = {
-    SigmaBool: ("Initiated: true", "Boolean value"),
+    # Initiated maps to network.direction, an enum field, which rejects a boolean with its own message
+    # (tests/test_enum_fields.py), so a string field is used here.
+    SigmaBool: ("Image: true", "Boolean value"),
     SigmaFieldReference: ("Image|fieldref: User", "Field reference"),
 }
 # A query expression is written positively and rejected when negated: test_negated_plain_text_condition_is_rejected.

@@ -29,17 +29,24 @@ SUBTYPES_BOTH_YEARS = {
 EXPECTED_2026 = {
     "Nouns": ["about", "principal", "src"],
     "Enums": {
-        # The page's new spellings, then the old ones the generator keeps (KEPT_ENUM_VALUES).
+        # Each type's value numbered 0 first. Then the page's new spellings, then the old ones the generator keeps
+        # (KEPT_ENUM_VALUES).
         "asset.deployment_status": [
+            "DEPLOYMENT_STATUS_UNSPECIFIED",
             "ACTIVE",
             "PENDING_DECOMISSION",
             "DECOMISSIONED",
             "PENDING_DECOMMISSION",
             "DECOMMISSIONED",
         ],
-        "metadata.event_type": ["PROCESS_LAUNCH", "ENTITY_RISK_CHANGE", "TRIAGE_AGENT_UPDATE_INVESTIGATION"],
-        "noun.platform": ["LINUX", "GCP", "Google Cloud"],
-        "security_result.product_severity": ["LOW", "HIGH"],
+        "metadata.event_type": [
+            "EVENTTYPE_UNSPECIFIED",
+            "PROCESS_LAUNCH",
+            "ENTITY_RISK_CHANGE",
+            "TRIAGE_AGENT_UPDATE_INVESTIGATION",
+        ],
+        "noun.platform": ["UNKNOWN_PLATFORM", "LINUX", "GCP", "Google Cloud"],
+        "security_result.product_severity": ["UNKNOWN_SEVERITY", "LOW", "HIGH"],
     },
     "Subtypes": {
         "metadata": {"id": "bytes", "event_type": "@enum:metadata.event_type", "base_labels": "@data_access_labels"},
@@ -63,10 +70,15 @@ EXPECTED_2024 = {
     "Nouns": ["about", "principal", "src"],
     "Enums": {
         # The kept values are already on the 2024 page, so nothing is added.
-        "asset.deployment_status": ["ACTIVE", "PENDING_DECOMMISSION", "DECOMMISSIONED"],
-        "metadata.event_type": ["PROCESS_LAUNCH"],
-        "noun.platform": ["LINUX", "Google Cloud"],
-        "security_result.product_severity": ["LOW", "HIGH"],
+        "asset.deployment_status": [
+            "DEPLOYMENT_STATUS_UNSPECIFIED",
+            "ACTIVE",
+            "PENDING_DECOMMISSION",
+            "DECOMMISSIONED",
+        ],
+        "metadata.event_type": ["EVENTTYPE_UNSPECIFIED", "PROCESS_LAUNCH"],
+        "noun.platform": ["UNKNOWN_PLATFORM", "LINUX", "Google Cloud"],
+        "security_result.product_severity": ["UNKNOWN_SEVERITY", "LOW", "HIGH"],
     },
     "Subtypes": {
         "metadata": {"id": "bytes", "event_type": "@enum:metadata.event_type", "base_labels": "data_access_labels"},
@@ -151,12 +163,13 @@ def test_camel_to_snake_keeps_the_existing_names(name: str, expected: str) -> No
     assert gen.camel_to_snake(name) == expected
 
 
-# The enumerated types that KEPT_ENUM_VALUES adds to, each with one value of its own.
+# The enumerated types that KEPT_ENUM_VALUES adds to, each with one value of its own. Each value is numbered 0, because
+# the generator requires each type's first value to be the one numbered 0.
 KEPT_ENUM_SECTIONS = [
     "<h3>Asset.DeploymentStatus</h3>",
-    "<table><tr><th>Enum Value</th></tr><tr><td>ACTIVE</td></tr></table>",
+    "<table><tr><th>Enum Value</th><th>Enum Number</th></tr><tr><td>ACTIVE</td><td>0</td></tr></table>",
     "<h3>Noun.Platform</h3>",
-    "<table><tr><th>Enum Value</th></tr><tr><td>LINUX</td></tr></table>",
+    "<table><tr><th>Enum Value</th><th>Enum Number</th></tr><tr><td>LINUX</td><td>0</td></tr></table>",
 ]
 
 
@@ -172,7 +185,7 @@ def page(*parts: str) -> str:
             "<h2>Event subtypes</h2>",
             "<h2>Event enumerated types</h2>",
             "<h3>Metadata.EventType</h3>",
-            "<table><tr><th>Enum value</th><th>Enum number</th></tr><tr><td>GENERIC_EVENT</td><td>1</td></tr></table>",
+            "<table><tr><th>Enum value</th><th>Enum number</th></tr><tr><td>GENERIC_EVENT</td><td>0</td></tr></table>",
             *KEPT_ENUM_SECTIONS,
             *parts,
         ]
@@ -196,7 +209,9 @@ def test_a_minimal_page_and_lower_case_headers() -> None:
 
 
 def test_kept_enum_values_are_added_once_and_only_to_their_own_type() -> None:
-    html = page().replace("<td>ACTIVE</td></tr>", "<td>ACTIVE</td></tr><tr><td>DECOMMISSIONED</td></tr>")
+    html = page().replace(
+        "<td>ACTIVE</td><td>0</td></tr>", "<td>ACTIVE</td><td>0</td></tr><tr><td>DECOMMISSIONED</td><td>3</td></tr>"
+    )
 
     enums = gen.extract_udm_schema(html)["Enums"]
 
@@ -324,7 +339,7 @@ def test_main_writes_the_schema_from_a_saved_page(tmp_path: pathlib.Path, caplog
     assert status == 0
     assert output.read_text(encoding="utf-8") == json.dumps(EXPECTED_2026, indent=2, ensure_ascii=False)
     assert caplog.messages == [
-        "Read 7 top-level fields, 7 types and 4 enumerated types (3 event types)",
+        "Read 7 top-level fields, 7 types and 4 enumerated types (4 event types)",
         f"Saved the schema to {output}",
     ]
 
@@ -402,3 +417,66 @@ def test_default_output_is_the_bundled_schema() -> None:
     bundled = pathlib.Path(__file__).resolve().parent.parent / "sigma/pipelines/secops/udm_field_schema.json"
 
     assert bundled == gen.DEFAULT_OUTPUT
+
+
+# The backend writes an enum field's first value where a rule asks for an unset field, so the generator requires each
+# enumerated type's first row to be the one the page numbers 0 in its "Enum Number" column.
+ENUM_TABLE = "<table><tr><th>Enum Value</th><th>Enum Number</th></tr>{rows}</table>"
+
+
+def _enum_rows(*rows: tuple[str, str]) -> str:
+    return ENUM_TABLE.format(rows="".join(f"<tr><td>{value}</td><td>{number}</td></tr>" for value, number in rows))
+
+
+def test_the_zero_value_first_is_accepted() -> None:
+    html = page("<h3>Network.Direction</h3>", _enum_rows(("UNKNOWN_DIRECTION", "0"), ("INBOUND", "1")))
+
+    assert gen.extract_udm_schema(html)["Enums"]["network.direction"] == ["UNKNOWN_DIRECTION", "INBOUND"]
+
+
+@pytest.mark.parametrize(
+    ("table", "message"),
+    [
+        (
+            _enum_rows(("INBOUND", "1"), ("UNKNOWN_DIRECTION", "0")),
+            "The enumerated type 'Network.Direction' lists 'INBOUND' (Enum Number 1) before 'UNKNOWN_DIRECTION', its "
+            "value with Enum Number 0, which must come first",
+        ),
+        (
+            _enum_rows(("INBOUND", "1"), ("OUTBOUND", "2")),
+            "The enumerated type 'Network.Direction' has no value with Enum Number 0",
+        ),
+        (
+            _enum_rows(("UNKNOWN_DIRECTION", "0"), ("INBOUND", "one")),
+            "The enumerated type 'Network.Direction' has no readable Enum Number for its value 'INBOUND' (found 'one')",
+        ),
+        (
+            "<table><tr><th>Enum Value</th></tr><tr><td>UNKNOWN_DIRECTION</td></tr></table>",
+            "The enumerated type 'Network.Direction' has no readable Enum Number for its value "
+            "'UNKNOWN_DIRECTION' (found '')",
+        ),
+    ],
+    ids=["zero-not-first", "no-zero", "unreadable-number", "no-number-column"],
+)
+def test_refuses_an_enum_whose_first_value_isnt_numbered_zero(table: str, message: str) -> None:
+    with pytest.raises(gen.SchemaPageError) as error:
+        gen.extract_udm_schema(page("<h3>Network.Direction</h3>", table))
+
+    assert str(error.value) == message
+
+
+def test_refuses_the_2026_page_with_its_zero_value_moved_last() -> None:
+    html = PAGE_2026.read_text(encoding="utf-8")
+    zero_row = "\n  <tr>\n    <td>UNKNOWN_SEVERITY</td>\n    <td>0</td>\n    <td></td>\n  </tr>"
+    start = html.index('<h3 id="securityresultproductseverity"')
+    assert html.count(zero_row, start) == 1
+    end = html.index("</tbody>", start)
+    moved = html[:start] + html[start:end].replace(zero_row, "") + zero_row + html[end:]
+
+    with pytest.raises(gen.SchemaPageError) as error:
+        gen.extract_udm_schema(moved)
+
+    assert str(error.value) == (
+        "The enumerated type 'SecurityResult.ProductSeverity' lists 'LOW' (Enum Number 200) before "
+        "'UNKNOWN_SEVERITY', its value with Enum Number 0, which must come first"
+    )

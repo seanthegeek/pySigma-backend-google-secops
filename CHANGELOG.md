@@ -62,9 +62,8 @@ by AttackIQ as `pysigma-backend-secops`.
   also lists `target.process.file.sha256`, as Google's search syntax reference does. The validator checks only
   grouped-field names, so this changes no output.
 
-  Which fields get `nocase` is unchanged: the backend now checks a fixed list of the 39 enumerated type names 1.0.0
-  had, instead of the schema's list, which now has field names such as `network.connection_state` among its type
-  names ([#33](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/33)).
+  Which fields get `nocase` is decided from each field's type in this schema, as the "Fixed" entry on enum fields
+  below describes ([#33](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/33)).
 - Development: the `beautifulsoup4` dev dependency is removed, since the schema generator no longer uses it. With it
   goes the `soupsieve` dependency that needed Python 3.11.5, so a development environment works on any Python 3.11.
 - README: Quick Start installs sigma-cli and this package together in a new virtual environment, which works whatever
@@ -90,9 +89,10 @@ by AttackIQ as `pysigma-backend-secops`.
   The backend now negates by the structure of the condition. `not (a and b)` is written as `(not a) or (not b)` and
   `not (a or b)` as `(not a) and (not b)` (De Morgan's laws), a double negation cancels, and a negated `|windash` or
   `|base64offset` value becomes an AND of its negated values. Each negated condition is then written with the
-  opposite operator (`=` and `!=`, `<` and `>=`, `>` and `<=`; for `|exists` and `null`, `= ""` and `!= ""`), and a
-  negated `|cidr` value as `(NOT net.ip_in_range_cidr(field, "..."))`. A negated query expression (the text a
-  placeholder pipeline puts in for `|expand`) raises `NotImplementedError`, because the backend has no way to write
+  opposite operator (`=` and `!=`, `<` and `>=`, `>` and `<=`; for `|exists` and `null`, `= ""` and `!= ""`, or on an
+  enum field `=` and `!=` of its first name), and a negated `|cidr` value as
+  `(NOT net.ip_in_range_cidr(field, "..."))`. A negated query expression (the text a placeholder pipeline puts in for
+  `|expand`) raises `NotImplementedError`, because the backend has no way to write
   its opposite. A keyword (a value without a field name) of any value type other than a query expression, including
   one with `|windash`, `|lt`, `|fieldref` or `null`, raises `NotImplementedError` with one message, negated or
   not.
@@ -113,6 +113,42 @@ by AttackIQ as `pysigma-backend-secops`.
   ([#76](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/76)). `nocase` is now written only for
   `|re|i`, which also keeps its inline `(?i)`. On SigmaHQ's `rules/` directory 106 conversions change (53 rules in
   each output format), each only by losing the word `nocase` after a regular expression.
+- Conditions on enum fields, the fields that hold one name from a fixed list such as `network.ip_protocol`
+  (Sigma's `Protocol`), were written in ways SecOps rejects, or not in the schema's spelling. Google SecOps rejects a
+  regular expression ([#79](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/79)) and `nocase`
+  ([#33](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/33)) on an enum field, in UDM search and
+  YARA-L, as a SecOps tenant showed
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). The backend now finds an enum field
+  from its type in the UDM schema and matches the rule's value against the field's names itself:
+  - a value is written as `field = "NAME"` in the schema's spelling, so `Protocol: tcp` is written
+    `network.ip_protocol = "TCP"` where it was `"tcp"`
+    ([#77](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/77));
+  - a list of values, a wildcard value (`contains`, `startswith`, `endswith`, `*`, `?`) and a `|re` pattern are
+    written as `(field = "A" OR field = "B")` for the names they match, or as `field != "A" AND field != "B"` when
+    negated, instead of one regular expression such as `/A|B/ nocase`;
+  - no `nocase` is written on an enum field. 1.0.0 left `nocase` out only of a quoted value without wildcards, and
+    only when the field's name was the name of one of the schema's enumerated types, which missed enum fields whose
+    type has a different name, such as `security_result.severity`; its regular expressions, `contains`,
+    `startswith`, `endswith` and value lists always had `nocase`;
+  - `""` is never written on an enum field. On a SecOps tenant `network.ip_protocol = ""` doesn't compile, and
+    `network.ip_protocol = "UNKNOWN_IP_PROTOCOL"` finds events that have no protocol (#55); Google documents that
+    "When fields are omitted, they default to their zero values"
+    ([yara-l-best-practices](https://docs.cloud.google.com/chronicle/docs/detection/yara-l-best-practices)) and
+    that an enumerated type's zero value is "the value in position `0`"
+    ([match-syntax](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax)). So `null`, an empty string
+    and `|exists` compare with the field's first name in the schema, and a wildcard or `|re` pattern that also matches
+    the empty string matches that first name too. Only `network.ip_protocol` was checked on a tenant; the backend
+    uses each enum field's first name the same way;
+  - a value that matches none of the field's names, a plain or wildcard value with a non-ASCII character that isn't
+    `|cased` (a `|re` pattern follows RE2's matching instead), and a number, comparison, boolean, `|cidr` or field
+    reference value on an enum field raise `SigmaFeatureNotSupportedByBackendError`.
+
+  On SigmaHQ's `rules/` directory, two rules change: `net_connection_win_office_outbound_non_local_ip.yml` and
+  `net_connection_win_rdp_outbound_over_non_standard_tools.yml`, where `network.ip_protocol != "tcp"` or `"udp"`
+  becomes `"TCP"` or `"UDP"`, in both output formats. `net_connection_win_adws_unusual_connection.yml` failed before
+  and still fails, now with `SigmaFeatureNotSupportedByBackendError` instead of `NotImplementedError` (a boolean value
+  on `network.direction`; its cause is
+  [#89](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/89)).
 - The `default` output format wrote `() AND (query)`, which isn't valid UDM search, for a rule with no event type, such
   as one with an unmapped log source. 1.0.0 did the same. Now the query is written without a prefix, the same as
   with `prepend_metadata=False`
@@ -399,7 +435,9 @@ by AttackIQ as `pysigma-backend-secops`.
   almost empty schema ([#50](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/50)). It now reads
   the tables however they are nested, stops without writing anything when the page lacks the tables it needs, and
   sends its progress messages to a logger. `--html FILE` reads a saved copy of the page and `--output FILE` writes
-  the schema elsewhere.
+  the schema elsewhere. It also stops when an enumerated type's first row on the page isn't the one the page's "Enum
+  Number" column numbers 0, or when a number can't be read, because the backend writes an enum field's first value
+  where a rule asks for an unset field (`null`, an empty string or `|exists`).
 - Field mappings from one rule carried over to the next rule converted by the same pipeline, so a rule's output
   depended on what was converted before it, and a field with no mapping for a rule could be accepted
   ([#32](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/32)). Each rule now gets only its own
@@ -410,7 +448,7 @@ by AttackIQ as `pysigma-backend-secops`.
 - `SECURITY.md`, `CHANGELOG.md` and `AGENTS.md`.
 - `utils/compare_conversions.py`, for checking that a change doesn't alter the generated queries.
 - `utils/compare_udm_schemas.py`, for reviewing a regenerated UDM schema: it lists every field name, enumerated type
-  and value that one schema accepts and the other doesn't.
+  and value that one schema accepts and the other doesn't, and each enumerated type whose first value changed.
 - `utils/docs_tables.py`, which reads the headings and tables of Google's documentation pages for the generator.
 
 ## 1.0.0 (2025-11-28)
