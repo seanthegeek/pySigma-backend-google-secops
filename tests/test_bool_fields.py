@@ -147,8 +147,15 @@ def test_bool_field_never_gets_not_equal_quotes_or_nocase(row: str, output_forma
             assert nocase is None, query
             found += 1
         assert found > 0, query
-    # No other text is added: removing the comparisons leaves no stray quotes, slashes or "nocase" after them.
-    assert "nocase" not in _convert(sel, "sel", output_format)
+    # No other text is added: in the part of the query written for sel, removing the bool comparisons leaves only
+    # parentheses, AND and OR, so no quotes, slashes or "nocase".
+    before, after = _expected("\0", output_format).split("\0")
+    for condition in ("sel", "not sel"):
+        query = _convert(sel, condition, output_format)
+        assert query.startswith(before) and query.endswith(after), query
+        body = query[len(before) : len(query) - len(after)]
+        rest = re.sub(r"(?:\$event1\.)?network\.is_proxy = (?:true|false)", "", body)
+        assert re.fullmatch(r"[() ]*(?:(?:AND|OR)[() ]*)*", rest), query
 
 
 def _rejected(shown: str) -> str:

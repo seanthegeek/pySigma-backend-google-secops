@@ -76,12 +76,14 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
     (De Morgan's laws), cancels a double negation, and turns a negated expansion (`|windash`, `|base64offset`) into
     an AND of negated values, until each negation applies to one field condition or one value list.
     `convert_condition_field_eq_val(cond, state, negated)` is the only place a field condition is negated: the value
-    writers in `_field_condition` return a `_Comparison`, written with the opposite operator when negated, an
-    `_AnyOf` (several names on an enum field), written as `(field = "A" OR field = "B")` and when negated as
-    `field != "A" AND field != "B"`, or a `_FunctionCall` (`|cidr`), written as `(NOT ...)`. A value whose writer
-    returns plain text (a query expression) raises `NotImplementedError` when negated. A negated value list goes
-    through `convert_condition_as_in_not_expression`. A condition a pipeline removed (`None` in the tree) is left out,
-    negated or not, as pySigma's base backend does.
+    writers in `_field_condition` return a `_Comparison`, written with the opposite operator when negated, a
+    `_BoolComparison` (a bool field), written with the opposite literal, an `_AnyOf` (several names on an enum field),
+    written as `(field = "A" OR field = "B")` and when negated as `field != "A" AND field != "B"`, an `_AllOf` (a
+    comparison on a numeric field that also needs `field != 0`), written as `(field < N AND field != 0)` and when
+    negated as `(field >= N OR field = 0)`, or a `_FunctionCall` (`|cidr`), written as `(NOT ...)`. A value whose writer
+    returns plain text (a query expression) raises `NotImplementedError` when negated. A negated value list goes through
+    `convert_condition_as_in_not_expression`. A condition a pipeline removed (`None` in the tree) is left out, negated
+    or not, as pySigma's base backend does.
   - Enum fields: `_field_condition` sends a condition on a field whose type in the UDM schema is an enum (looked up
     with `value_type`) to `_enum_condition`, which never writes a regular expression or `nocase`. It matches the
     rule's value against the field's enum names and writes each matching name as `field = "NAME"`, in the schema's
@@ -102,7 +104,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
     (`INTEGER_MAXIMUMS` and `FLOAT_MAXIMUMS` in `field_types.py`); negative numbers, and whole numbers above 2^53
     that pySigma read as inexact floats, are rejected. `null`, an empty string and `|exists` compare with 0, the zero
     value Google documents for numbers; a tenant check of `target.port` (#55) confirmed that `= 0` finds events
-    without the field and `!= 0` every event with it, in UDM search and YARA-L. Value lists and expansions go value
+    without the field and `!= 0` every event with it, in UDM search and YARA-L. The same tenant check showed that a
+    comparison treats an unset field as 0 (`target.port < 1` returns events without a port), while a Sigma
+    comparison doesn't match a missing field. So `_number_comparison` gives a comparison whose range includes 0 an
+    extra `field != 0`: `|lt: N` and `|lte: N` become an `_AllOf`, `|gte: 0` becomes `field != 0`, and `|lt: 0` and
+    `|lte: 0` are rejected. `|gt` and `|gte: N` above 0 are written as they are. Value lists and expansions go value
     by value, as on enum fields.
   - Boolean fields (#93): `_field_condition` sends a condition on a `bool` field to `_bool_condition`, which returns
     a `_BoolComparison` (`field = true` or `field = false`). Negation flips the literal, because `!=` is never written
@@ -115,7 +121,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
   - A number on a string field, or a grouped field whose members are all strings (#84): `_field_condition` sends a
     `SigmaNumber` or `SigmaCompareExpression` on a field whose `value_kind` is `"string"` to
     `_number_on_string_field`, which writes the digits as a quoted string with `nocase`, like the same digits quoted in
-    the rule, rejects a comparison, and rejects a float Python writes in exponent form. It is a branch, not a
+    the rule, rejects a comparison, and rejects a float Python writes in exponent form or one pySigma read inexactly
+    from a whole number above 2^53. It is a branch, not a
     `_TYPED_WRITERS` entry, because a `"string"` entry would also take string lists off the list writers (#28, #18).
   - The enum, numeric and bool kinds are dispatched through `_TYPED_WRITERS` (field kind to writer). It is read by
     the only two gates to a value writer: the top of `_field_condition` and
@@ -171,8 +178,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
   - `utils.py`: `get_rule_detection_fields`;
   - `field_types.py`: `udm_field_type()`, which finds a UDM field's type (string, number, enum, and so on) in the
     schema, and the `$event1.` prefix helper; `validators.py` uses it to check field names. `value_type()` and
-    `value_kind()` give a grouped name its members' shared type, and the backend uses them to find enum and numeric
-    fields. `INTEGER_MAXIMUMS` and `FLOAT_MAXIMUMS` give each numeric type's largest value;
+    `value_kind()` give a grouped name its members' shared type, and the backend uses them to find enum, numeric,
+    bool and string fields. `INTEGER_MAXIMUMS` and `FLOAT_MAXIMUMS` give each numeric type's largest value;
   - `validators.py`: UDM field-name checks;
   - `errors.py`: the package's error type.
 - `udm_field_schema.json`: the UDM field schema. `utils/get_field_schema_from_docs.py` generates it from Google's
@@ -610,7 +617,7 @@ These rules come from bugs that reviews found in this package.
     for `null`, an empty string and `|exists`;
   - a value on a bool field: `SecOpsBackend._bool_condition`, which writes only the fixed text `true` or `false`;
   - a number on a string field (including a grouped one): `SecOpsBackend._number_on_string_field`, which writes the
-    number's text through `_string_literal` and rejects a float in exponent form;
+    number's text through `_string_literal` and rejects a float in exponent form and an inexact whole number;
   - a number on any other field that isn't numeric (a timestamp, bytes and so on, #94): `str()` of the number;
   - a `|cidr` value: `SecOpsBackend.convert_condition_field_eq_val_cidr`, which writes the network in Python's
     notation and rejects an IPv6 scope ID.

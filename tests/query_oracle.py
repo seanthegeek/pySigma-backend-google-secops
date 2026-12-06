@@ -99,9 +99,13 @@ UNSET_ENUM_NAMES: dict[str, str] = {"network.ip_protocol": "UNKNOWN_IP_PROTOCOL"
 # SecOps tenant target.port = 0 finds events that have no target.port value, and target.port != 0 finds every event
 # that has one, in UDM search and YARA-L (#55). As for enum fields, a query can't tell an unset field from one set
 # to 0, so the Sigma side treats an event with 0 as possibly unset: null, an empty string and exists: false match it,
-# and exists: true doesn't. A number or a comparison treats 0 as a real 0, since the backend writes it as one. The
-# query side rejects a quoted value and a regular expression on these fields (_compare), which SecOps rejects on a
-# numeric field (#55, #83).
+# and exists: true doesn't. A comparison (|lt, |lte, |gt, |gte) treats it as unset and doesn't match it, because in
+# Sigma a comparison doesn't match a missing field, while in SecOps a comparison treats an unset numeric field as 0
+# (target.port < 1 returns events without a port, #55); the backend adds field != 0 to a comparison whose range
+# includes 0 for that reason. A plain number treats 0 as a real 0, since the backend writes field = 0 for it. The
+# query side compares 0 like any other number, as SecOps does. It rejects a quoted value and a regular expression on
+# these fields (_compare), which SecOps rejects on a numeric field (#55, #83), and a negative number, which the
+# backend never writes.
 UNSET_NUMBER_FIELDS: frozenset[str] = frozenset({"target.port"})
 
 
@@ -131,11 +135,13 @@ def _leaf_matches(cond: ConditionFieldEqualsValueExpression, event: Event) -> bo
             return not value
         return _value_matches(value, actual) or _value_matches(value, "")
     if cond.field in UNSET_NUMBER_FIELDS and actual == 0:
-        # The field may be unset (see UNSET_NUMBER_FIELDS). A number or comparison treats it as a real 0.
+        # The field may be unset (see UNSET_NUMBER_FIELDS). A comparison treats it as unset, and a number as a real 0.
         if isinstance(value, SigmaNull) or (isinstance(value, SigmaString) and not value.s):
             return True
         if isinstance(value, SigmaExists):
             return not value
+        if isinstance(value, SigmaCompareExpression):
+            return False
     return _value_matches(value, actual)
 
 
@@ -222,9 +228,13 @@ def _compare(match: re.Match[str], event: Event) -> bool:
             f'A comparison with "" on an enum field, which didn\'t compile for network.ip_protocol on a SecOps tenant '
             f"(#55): {match[0]!r}"
         )
-    if match["f"] in UNSET_NUMBER_FIELDS and not literal[0].isdigit():
+    if match["f"] in UNSET_NUMBER_FIELDS and literal[0] in '"/':
         raise UnsupportedQuery(
             f"A quoted value or a regular expression on a numeric field, which SecOps rejects (#55, #83): {match[0]!r}"
+        )
+    if literal.startswith("-"):
+        raise UnsupportedQuery(
+            f"A negative number, which Google documents no literal for and the backend never writes: {match[0]!r}"
         )
     if literal.startswith('"'):
         text = re.sub(r"\\(.)", r"\1", literal[1:-1])

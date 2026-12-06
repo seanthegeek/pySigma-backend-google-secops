@@ -4,7 +4,8 @@ are (#84).
 SecOps has no number to compare a string field with, so EventID: 4663 on metadata.product_event_type is the text
 "4663", written exactly like EventID: '4663'. This holds for a field the schema types as a string and for a grouped
 field whose members are all strings (process_id). A comparison (|lt, |lte, |gt, |gte) has no meaning on text and is
-rejected, and so is a float that Python writes in exponent form, whose digits aren't what the author wrote. A list of
+rejected, and so are a float that Python writes in exponent form and a whole number above 2**53 that pySigma read as
+an inexact float, whose digits aren't what the author wrote. A list of
 numbers keeps the regular expression it had (#28, #18), and so do null, exists, strings, wildcards, |re and |cidr.
 Fields the schema doesn't have, and fields of other types (#94), keep the writers they had.
 
@@ -167,6 +168,14 @@ def _exponent(text: str) -> str:
     )
 
 
+def _inexact(text: str, field: str = EVENT_TYPE) -> str:
+    return (
+        f"Value {text!r} can't be used on the string field {field!r}: the number is too large for pySigma to hold as "
+        "a whole number, so it was read as an inexact floating-point number; quote it in the rule so its exact digits "
+        "are used"
+    )
+
+
 def _comparison(operator: str, field: str = EVENT_TYPE) -> str:
     return (
         f"A comparison (|{operator}) can't be used on the string field {field!r}: SecOps compares a string field "
@@ -182,14 +191,21 @@ REJECTED: dict[str, tuple[str, str]] = {
     "comparison on a grouped field": ("ProcessId|gt: 5", _comparison("gt", PROCESS_ID)),
     "comparison with a float": ("EventID|lt: 1.5", _comparison("lt")),
     "small float": ("EventID: 0.0000001", _exponent("1e-07")),
-    "large number": ("EventID: 123456789012345678901234567890", _exponent("1.2345678901234568e+29")),
+    # A whole number that a float can't hold exactly: pySigma reads it as an inexact float, whose digits (here
+    # 9007199254740992.0, or in exponent form) aren't the rule's.
+    "whole number above 2**53": ("EventID: 9007199254740993", _inexact("9007199254740992.0")),
+    "whole number above 2**53 on a grouped field": (
+        "ProcessId: 9007199254740993",
+        _inexact("9007199254740992.0", PROCESS_ID),
+    ),
+    "large number": ("EventID: 123456789012345678901234567890", _inexact("1.2345678901234568e+29")),
 }
 
 
 @FORMATS
 @pytest.mark.parametrize("condition", CONDITIONS)
 @pytest.mark.parametrize("row", REJECTED)
-def test_a_comparison_or_an_exponent_float_is_rejected(row: str, condition: str, output_format: str) -> None:
+def test_a_comparison_or_a_number_without_its_digits_is_rejected(row: str, condition: str, output_format: str) -> None:
     sel, message = REJECTED[row]
     with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="^" + re.escape(message) + "$"):
         _convert(sel, condition, output_format)
@@ -215,3 +231,15 @@ def test_a_field_of_another_type_keeps_the_number_writer() -> None:
     assert _convert("metadata.event_timestamp: 5", "sel", "default") == (
         '(metadata.event_type = "NETWORK_CONNECTION") AND (metadata.event_timestamp = 5)'
     )
+
+
+@FORMATS
+@pytest.mark.parametrize("condition", CONDITIONS)
+def test_a_comparison_on_a_field_of_another_type_keeps_the_number_writer(condition: str, output_format: str) -> None:
+    # A comparison on a timestamp field is neither rejected, as on a string field, nor given the extra "!= 0" of a
+    # numeric field: it is written with its operator, and negated with the opposite one, as before (#94).
+    field = "metadata.event_timestamp"
+    expected = _under(condition, f"{field} < 4", f"{field} >= 4")
+    if output_format == "yara_l":
+        expected = expected.replace(field, "$event1." + field)
+    assert _convert(f"{field}|lt: 4", condition, output_format) == _expected(expected, output_format)

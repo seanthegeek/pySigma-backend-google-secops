@@ -160,6 +160,13 @@ by AttackIQ as `pysigma-backend-secops`.
   1.0.0 wrote `= "443"` for a quoted number, `= ""` for `null` and `|exists`, and a regular expression for a list of
   numbers. So:
   - a number, or a string of digits such as `'443'`, is written `target.port = 443`;
+  - a comparison is written with its operator, such as `target.port > 1024`, except where its range includes 0. On a
+    SecOps tenant a comparison treats an unset numeric field as 0 (`target.port < 1` returns events without a port,
+    #55), while a Sigma comparison doesn't match a missing field. So `|lt: 1024` is written
+    `(target.port < 1024 AND target.port != 0)` (negated, `(target.port >= 1024 OR target.port = 0)`), `|lte` the
+    same way, and `|gte: 0` as `target.port != 0`. A field that holds a real 0 is treated as unset by these
+    comparisons. `|lt: 0`, which can never match, and `|lte: 0`, which could match only a real 0, raise
+    `SigmaFeatureNotSupportedByBackendError`;
   - a list of numbers is written `(target.port = 80 OR target.port = 443)`, and
     `target.port != 80 AND target.port != 443` when negated. 1.0.0's `/80|443/ nocase` also matched 8080
     ([AttackIQ#10](https://github.com/AttackIQ/pySigma-backend-secops/issues/10));
@@ -173,27 +180,32 @@ by AttackIQ as `pysigma-backend-secops`.
     other scripts, a fraction on an integer field, and a number above the type's largest value. Google's YARA-L
     documentation lists only "non-negative integers and floats"
     ([expressions](https://docs.cloud.google.com/chronicle/docs/yara-l/expressions)). An unquoted whole number above
-    2^53 that pySigma reads as an inexact float is rejected with a message that suggests quoting it;
+    2^53 that pySigma reads as an inexact float (`9007199254740993` becomes `9007199254740992.0`) is rejected on
+    every numeric field with a message that suggests quoting it;
   - a wildcard (including `contains`, `startswith` and `endswith`), `|re`, `|cidr`, boolean or field reference value
     on a numeric field raises `SigmaFeatureNotSupportedByBackendError`.
 
-  On SigmaHQ's `rules/` directory, 72 conversions change (36 rules, in both output formats). In 10 rules a list of
-  ports on `target.port` is written as `=` or `!=` comparisons instead of regular expressions. 26 rules that test
-  `IntegrityLevel` (`High`, `System`, `Medium`), which is mapped to the `uint64` field
-  `target.process.integrity_level_rid`, raise `SigmaFeatureNotSupportedByBackendError` instead of writing a
-  regular expression that SecOps rejects; converting those names to Google's numbers is
-  [#92](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/92).
+  On SigmaHQ's `rules/` directory at commit 9688134, 72 conversions change (36 rules, in both output formats). In 10
+  rules a list of ports on `target.port` is written as `=` or `!=` comparisons instead of regular expressions. 26 rules
+  that test `IntegrityLevel` (`High`, `System`, `Medium`), which is mapped to the `uint64` field
+  `target.process.integrity_level_rid`, raise `SigmaFeatureNotSupportedByBackendError` instead of writing a regular
+  expression that SecOps rejects; converting those names to Google's numbers is
+  [#92](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/92). No rule there uses `|lt`, `|lte`, `|gt`
+  or `|gte`, so the handling of comparisons changes none of them.
 - A number on a string field, and on a grouped field whose members are all strings, is written as a quoted string
-  with `nocase`, exactly as the same digits quoted in the rule are
+  of its digits with `nocase`, exactly as the same digits quoted in the rule are
   ([#84](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/84)). 1.0.0 wrote the bare number, such
   as `metadata.product_event_type = 4663`, which compares text with a number. So `EventID: 4663` and
   `EventID: '4663'` both give `metadata.product_event_type = "4663" nocase`, and `ProcessId: 4` gives
   `process_id = "4" nocase`. A timestamp part such as `EventID|hour: 1` is a number to pySigma, so it is quoted too
   and is still compared with the whole field
   ([#64](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/64)). A comparison (`|lt`, `|lte`,
-  `|gt`, `|gte`) on a string field, and a number that Python writes in exponent form (`0.0000001`, which pySigma
-  reads as `1e-07`), raise `SigmaFeatureNotSupportedByBackendError`: quote the value for the second. A list of
-  numbers on a string field is unchanged (#28, #18). On SigmaHQ's `rules/` directory, the text changes in 67 rules:
+  `|gt`, `|gte`) on a string field, a number that Python writes in exponent form (`0.0000001`, which pySigma
+  reads as `1e-07`), and a whole number above 2^53 that pySigma reads as an inexact float (`9007199254740993`, read
+  as `9007199254740992.0`) raise `SigmaFeatureNotSupportedByBackendError`: quote the value for the last two. Some
+  spellings are changed before the backend sees them, so quote them too: pySigma reads `10.0` as 10, and the YAML
+  loader reads `0443` as 291, `0x10` as 16 and `1_000` as 1000. A list of numbers on a string field is unchanged
+  (#28, #18). On SigmaHQ's `rules/` directory at commit 9688134, the text changes in 67 rules:
   66 test `EventID` (one of them also tests `ProcessId`) and one tests a registry value's data.
 - Conditions on boolean fields, the fields whose type in the UDM schema is `bool`, such as `network.is_proxy`, are
   written as `field = true` or `field = false`, never quoted, never with `!=`, never as a regular expression and never
@@ -215,7 +227,7 @@ by AttackIQ as `pysigma-backend-secops`.
     string, a wildcard, `|re`, `|cidr`, a comparison, a field reference, or a spelling of `true` or `false` that
     isn't plain ASCII.
 
-  No SigmaHQ rule reaches a boolean field, so no conversion there changes.
+  No rule in SigmaHQ's `rules/` directory at commit 9688134 reaches a boolean field, so no conversion there changes.
 - The `default` output format wrote `() AND (query)`, which isn't valid UDM search, for a rule with no event type, such
   as one with an unmapped log source. 1.0.0 did the same. Now the query is written without a prefix, the same as
   with `prepend_metadata=False`

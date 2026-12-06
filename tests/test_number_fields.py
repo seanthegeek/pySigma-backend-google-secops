@@ -5,8 +5,10 @@ SecOps rejects a quoted value and a regular expression on a numeric field (#55),
 literals without quotes, non-negative only. So the backend writes every condition on a numeric field as
 field <operator> <number>, in plain decimal digits: a value list becomes one = comparison per value instead of a
 regular expression (which also matched 8080 for 80, AttackIQ#10), and null, an empty string and exists compare with
-0, a number's zero value. A value that isn't a non-negative number the field's type can hold, and every value type
-other than numbers, strings of digits, comparisons, null and exists, is rejected.
+0, a number's zero value. SecOps compares an unset numeric field as 0 (#55), so a comparison whose range includes 0
+(|lt, |lte, |gte: 0) also requires field != 0, and |lt: 0 and |lte: 0 are rejected. A value that isn't a
+non-negative number the field's type can hold, and every value type other than numbers, strings of digits,
+comparisons, null and exists, is rejected.
 
 Every expected query below is compared whole, in both output formats and under four conditions.
 """
@@ -103,11 +105,29 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
         "DestinationPort: [443, '8443']",
         (f"({INT32} = 443 OR {INT32} = 8443)", f"{INT32} != 443 AND {INT32} != 8443"),
     ),
-    "lt": ("DestinationPort|lt: 1024", (f"{INT32} < 1024", f"{INT32} >= 1024")),
-    "lte": ("DestinationPort|lte: 1024", (f"{INT32} <= 1024", f"{INT32} > 1024")),
+    # SecOps compares an unset numeric field as 0 (#55), and a Sigma comparison doesn't match a missing field. So a
+    # comparison whose range includes 0 also requires "!= 0", and its negation includes "= 0", in parentheses.
+    "lt": (
+        "DestinationPort|lt: 1024",
+        (f"({INT32} < 1024 AND {INT32} != 0)", f"({INT32} >= 1024 OR {INT32} = 0)"),
+    ),
+    "lt 1": ("DestinationPort|lt: 1", (f"({INT32} < 1 AND {INT32} != 0)", f"({INT32} >= 1 OR {INT32} = 0)")),
+    "lte": (
+        "DestinationPort|lte: 1024",
+        (f"({INT32} <= 1024 AND {INT32} != 0)", f"({INT32} > 1024 OR {INT32} = 0)"),
+    ),
+    "gte 0": ("DestinationPort|gte: 0", (f"{INT32} != 0", f"{INT32} = 0")),
+    # A range that doesn't include 0 is written as it is.
     "gt": ("DestinationPort|gt: 1024", (f"{INT32} > 1024", f"{INT32} <= 1024")),
+    "gt 0": ("DestinationPort|gt: 0", (f"{INT32} > 0", f"{INT32} <= 0")),
     "gte": ("DestinationPort|gte: 1024", (f"{INT32} >= 1024", f"{INT32} < 1024")),
+    "gte 1": ("DestinationPort|gte: 1", (f"{INT32} >= 1", f"{INT32} < 1")),
     "comparison on a float field": ("security_result.risk_score|gt: 0.5", (f"{FLOAT} > 0.5", f"{FLOAT} <= 0.5")),
+    "lt on a float field": (
+        "security_result.risk_score|lt: 0.5",
+        (f"({FLOAT} < 0.5 AND {FLOAT} != 0)", f"({FLOAT} >= 0.5 OR {FLOAT} = 0)"),
+    ),
+    "gte 0 on a double field": (f"{DOUBLE}|gte: 0", (f"{DOUBLE} != 0", f"{DOUBLE} = 0")),
     # null, an empty string and exists compare with 0, a number's zero value.
     "null": ("DestinationPort: null", _is(INT32, "0")),
     "empty string": ("DestinationPort: ''", _is(INT32, "0")),
@@ -241,6 +261,21 @@ def _exponent(text: str, field: str = FLOAT, schema_type: str = "float") -> str:
     )
 
 
+def _never_below_zero(field: str = INT32, schema_type: str = "int32") -> str:
+    return (
+        f"The comparison |lt: 0 can't be used on the numeric field {field!r} ({schema_type}): no value of the field "
+        "is below 0, so the condition could never match"
+    )
+
+
+def _only_a_real_zero(field: str = INT32, schema_type: str = "int32") -> str:
+    return (
+        f"The comparison |lte: 0 can't be used on the numeric field {field!r} ({schema_type}): it matches only a "
+        "field set to 0, and SecOps compares a numeric field that isn't set as 0, so a query can't tell the two "
+        "apart; use the value 0 to match a field that is 0 or not set"
+    )
+
+
 def _wildcards(text: str) -> str:
     return (
         f"Value {text!r} has wildcards, which can't be used on the numeric field {INT32!r} (int32): SecOps compares a "
@@ -317,6 +352,18 @@ REJECTED: dict[str, tuple[str, str]] = {
         f"{UINT64}|lt: 18446744073709551615",
         _inexact("1.8446744073709552e+19", UINT64, "uint64"),
     ),
+    # A whole number above 2**53 on a float field: pySigma's inexact float would be written as 9007199254740992.0.
+    "float field above 2**53 unquoted": (f"{FLOAT}: 9007199254740993", _inexact("9007199254740992.0", FLOAT, "float")),
+    "double field above 2**53 unquoted": (
+        f"{DOUBLE}: 9007199254740993",
+        _inexact("9007199254740992.0", DOUBLE, "double"),
+    ),
+    # |lt: 0 can never match, and |lte: 0 only a real 0, which SecOps can't tell from an unset field (#55).
+    "lt 0": ("DestinationPort|lt: 0", _never_below_zero()),
+    "lte 0": ("DestinationPort|lte: 0", _only_a_real_zero()),
+    # pySigma reads 0.0 as the whole number 0.
+    "lt 0.0 on a float field": (f"{FLOAT}|lt: 0.0", _never_below_zero(FLOAT, "float")),
+    "lte 0 on a float field": (f"{FLOAT}|lte: 0", _only_a_real_zero(FLOAT, "float")),
     # Wildcards, including contains, startswith and endswith.
     "wildcard": ("DestinationPort: '44*'", _wildcards("44*")),
     "single-character wildcard": ("DestinationPort: '44?'", _wildcards("44?")),

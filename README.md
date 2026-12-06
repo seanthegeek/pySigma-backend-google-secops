@@ -678,8 +678,12 @@ writes every condition as `field <operator> <number>`, never quoted, never a reg
 | `DestinationPort: 443` or `DestinationPort: '443'` | `target.port = 443` |
 | `DestinationPort: [443, 8443]` | `(target.port = 443 OR target.port = 8443)` |
 | `DestinationPort: [443, 8443]` under `not` | `target.port != 443 AND target.port != 8443` |
-| `DestinationPort\|lt: 1024` | `target.port < 1024` |
-| `DestinationPort\|lt: 1024` under `not` | `target.port >= 1024` |
+| `DestinationPort\|lt: 1024` | `(target.port < 1024 AND target.port != 0)` |
+| `DestinationPort\|lt: 1024` under `not` | `(target.port >= 1024 OR target.port = 0)` |
+| `DestinationPort\|lte: 1024` | `(target.port <= 1024 AND target.port != 0)` |
+| `DestinationPort\|gte: 0` | `target.port != 0` |
+| `DestinationPort\|gte: 0` under `not` | `target.port = 0` |
+| `DestinationPort\|gt: 1024` or `DestinationPort\|gte: 1024` | `target.port > 1024` or `target.port >= 1024` |
 | `DestinationPort: null`, `DestinationPort: ''` or `DestinationPort\|exists: false` | `target.port = 0` |
 | `DestinationPort\|exists: true` | `target.port != 0` |
 
@@ -690,10 +694,11 @@ writes every condition as `field <operator> <number>`, never quoted, never a reg
   `float` or `double` field a decimal point and fraction are allowed too (`1.5`), but not an exponent.
 - Negative numbers are rejected because Google's YARA-L documentation lists only "non-negative integers and floats"
   among its literals ([expressions](https://docs.cloud.google.com/chronicle/docs/yara-l/expressions)).
-- **Quote numbers above 2^53 (9007199254740992).** pySigma reads an unquoted number that large as a floating-point
-  number, which can lose its last digits (`18446744073709551615` becomes `1.8446744073709552e+19`), so the backend
-  rejects it and suggests quoting it. A quoted number, such as `'18446744073709551615'`, keeps every digit. Very small
-  unquoted floats, which pySigma holds in exponent form (`0.0000001` becomes `1e-07`), are rejected the same way;
+- **Quote numbers above 2^53 (9007199254740992).** pySigma reads an unquoted whole number that a floating-point number
+  can't hold exactly as a floating-point number, which loses its last digits (`9007199254740993` becomes
+  `9007199254740992.0`, and `18446744073709551615` becomes `1.8446744073709552e+19`), so the backend rejects it on every
+  numeric field and suggests quoting it. A quoted number, such as `'18446744073709551615'`, keeps every digit. Very
+  small unquoted floats, which pySigma holds in exponent form (`0.0000001` becomes `1e-07`), are rejected the same way;
   write them quoted in decimal digits (`'0.0000001'`).
 - `null`, an empty string and `|exists` compare with 0, the zero value Google's YARA-L documentation gives for
   numbers ("`0` for numbers", [match-syntax](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax)). On
@@ -703,14 +708,26 @@ writes every condition as `field <operator> <number>`, never quoted, never a reg
   on a tenant; on other numeric fields the backend relies on Google's documented zero value. **`field = 0` also
   matches an event whose field holds a real 0**, and `|exists: true` (`field != 0`) doesn't match one, because a
   query can't tell an unset numeric field from one set to 0.
+- **A comparison treats an unset numeric field as 0** in SecOps: on a SecOps tenant `target.port < 1` returns events
+  that have no `target.port` value
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). In Sigma a comparison doesn't
+  match an event that doesn't have the field. So a comparison whose range includes 0 also requires `field != 0`:
+  `|lt` and `|lte` add `AND field != 0`, and `|gte: 0` is written `field != 0`; under `not` they include
+  `field = 0`. **A field that holds a real 0 is treated as unset** by these comparisons, because a query can't tell
+  the two apart. `|gt`, and `|gte` with a number above 0, are written as they are. `|lt: 0` (no value is below 0)
+  and `|lte: 0` (which could match only a real 0) are errors; write `DestinationPort: 0` to match a field that is 0
+  or unset.
 - These are errors (`SigmaFeatureNotSupportedByBackendError`): a value with wildcards (including `contains`,
   `startswith` and `endswith`), and a `|re`, `|cidr`, boolean or field reference value.
 - A list of values on a numeric field is written as separate `=` conditions, not as one regular expression: a
   regular expression such as `/80|443/` would also match `8080`
   ([AttackIQ#10](https://github.com/AttackIQ/pySigma-backend-secops/issues/10)).
+- **Quote numbers written with a leading zero, a prefix or a separator.** The YAML loader reads them before the
+  backend sees the rule: unquoted, `0443` is read as 291 (an octal number), `0x10` as 16 and `1_000` as 1000. Quoted,
+  they reach the backend as written, where a numeric field rejects them and a string field keeps the text.
 
 A number on a **string** field is the other way round: SecOps has no number to compare it with, so the backend writes
-the digits as a quoted string with `nocase`, the same as the digits quoted in the rule
+the number's digits as a quoted string with `nocase`, the same as those digits quoted in the rule
 ([#84](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/84)). That covers a grouped field such as
 `process_id` (Sigma's `ProcessId`), whose members are all strings.
 
@@ -725,7 +742,8 @@ the digits as a quoted string with `nocase`, the same as the digits quoted in th
   (`SigmaFeatureNotSupportedByBackendError`), because it would compare text, not size.
 - **Quote version-like values.** pySigma reads an unquoted `10.0` as the whole number 10, so `EventID: 10.0` is
   written `"10"`. Write `'10.0'` to keep the text. A float that Python writes in exponent form (`0.0000001`, which
-  pySigma holds as `1e-07`) is an error that tells you to quote the value.
+  pySigma holds as `1e-07`), and a whole number above 2^53 that pySigma reads as an inexact floating-point number
+  (`9007199254740993`), are errors that tell you to quote the value.
 - A list of numbers on a string field is still written as one regular expression (`/4624|4625/ nocase`), which also
   matches `14624`
   ([#28](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/28),
