@@ -14,6 +14,7 @@ from sigma.pipelines.secops.errors import InvalidUDMFieldError
 from sigma.pipelines.secops.transformations import EventTypeFieldMappingTransformation
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.rule import SigmaRule
+from tests.query_oracle import query_line
 from tests.test_event_sources import UNDOCUMENTED_EVENT_ID
 
 HOST = "        principal.hostname: h"
@@ -36,12 +37,17 @@ def _event_id(event_ids: str) -> str:
 
 
 def _expected(event_types: list[str], query: str, yara_l_query: str) -> dict[str, list[str]]:
-    """The whole output in both formats: `query` with the given event types in front, or alone when there are none."""
+    """The whole output in both formats: `query` with the given event types in front, or alone when there are none.
+
+    Several event types are in parentheses; the query is in them when its text has an OR outside them (#102).
+    """
     default = " OR ".join(f'metadata.event_type = "{name}"' for name in event_types)
     yara_l = " OR ".join(f'$event1.metadata.event_type = "{name}"' for name in event_types)
-    events = (f"    ({yara_l})\n" if event_types else "") + f"    ({yara_l_query})"
+    if len(event_types) > 1:
+        default, yara_l = f"({default})", f"({yara_l})"
+    events = (f"    {yara_l}\n" if event_types else "") + f"    {query_line(yara_l_query)}"
     return {
-        "default": [f"({default}) AND ({query})" if event_types else query],
+        "default": [f"{default} AND {query_line(query)}" if event_types else query],
         "yara_l": [
             f'\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n{events}'
             "\n\n  condition:\n    $event1\n}\n    "

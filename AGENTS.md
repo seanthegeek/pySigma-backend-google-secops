@@ -76,11 +76,22 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     "(while ... rule ...)" suffix pySigma added and, under `collect_errors`, collects the error and returns no queries.
     Nothing else is caught (see "Errors" under "Python coding standards").
   - Condition writers: one recursive writer, `_written`, writes the whole condition tree, with `_and_written`,
-    `_or_written`, `_field_written` and `_negation_of`. Each returns a `_Written`: the text and the operator at its
-    top level, which tells the caller where to add parentheses. `convert_condition` and the public
-    `convert_condition_or`, `convert_condition_and`, `convert_condition_not` and `convert_condition_field_eq_val`
-    return the text it gives. A positive expansion (`|windash`, `|base64offset`) is built in `_field_written` as an OR
-    of its values with no parent, so, as in pySigma, it has no parentheses of its own (#16).
+    `_or_written`, `_field_written` and `_negation_of`. Each returns a `_Written`: the text, the operator at its
+    top level, which tells the caller where to add parentheses, and `bare_or`, whether the text has an OR outside
+    parentheses or the backend can't tell. `bare_or` is false for a single comparison or function call, for a
+    condition that writes its own parentheses (an `_AnyOf`, an `_AllOf`, a negated `|cidr` call, an OR below the
+    top of the tree), for a negated `_AnyOf`, for a value list and a negated one, and for an AND of parts that are
+    each false; it is true for an OR without parentheses of more than one part, and for plain text from pySigma's
+    writers (a query expression). `convert_condition` and the public `convert_condition_or`,
+    `convert_condition_and`, `convert_condition_not` and `convert_condition_field_eq_val` return the text it gives.
+    A positive expansion (`|windash`, `|base64offset`) is built in `_field_written` as an OR of its values with no
+    parent, so, as in pySigma, it has no parentheses of its own (#16), and an AND that contains it has an OR outside
+    parentheses although its top is an AND.
+  - Parentheses around the query (#102): the `convert_condition` override keeps the `_Written` of each of the
+    rule's conditions on its `ConversionState` (a plain attribute), and the `finish_query` override records the
+    finished text on the rule, through `grouping.py`, when `bare_or` is false and pySigma's `finish_query` left the
+    text unchanged. The `convert_rule` override clears the record first. The postprocessing steps leave out the
+    parentheses around a query only when its exact text is recorded (see `postprocessing.py` below).
   - Negation: `_written` (and `_and_written`, for a `not` argument) hands the negated part of
     the condition to `_negation_of`, which never writes `NOT` in front of a group. It swaps AND and OR under a `not`
     (De Morgan's laws), cancels a double negation, and turns a negated expansion (`|windash`, `|base64offset`) into
@@ -175,16 +186,24 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      are left as they are.
 
   When `prepend_metadata` is true (the default), a postprocessing step adds `metadata.event_type = ...` in front of
-  each query. When a rule has no event types (for example, an unmapped log source), it adds nothing, so the output
-  equals the `prepend_metadata=False` output.
+  each query, joined to it with AND: `metadata.event_type = "PROCESS_LAUNCH" AND <query>`. Several event types are
+  joined with OR in parentheses, and the query is put in parentheses unless the backend recorded that its text has
+  no OR outside them (#102). When a rule has no event types (for example, an unmapped log source), it adds nothing,
+  so the output equals the `prepend_metadata=False` output.
 - `sigma/pipelines/secops/yara_l.py`: the YARA-L output pipeline. It prefixes fields with `$event1.`, and
   `YaraLPostprocessingTransformation` wraps the query in the rule template.
 - `sigma/pipelines/secops/`:
   - `transformations.py`: the pipeline's transformations;
-  - `postprocessing.py`: the `metadata.event_type` prefix and the YARA-L rule template, with each line of `events:`
-    (the event type, then the query) written in its own parentheses by `_grouped_predicates`, the rule name built by
-    `_rule_name` and each `meta:` line written by `_meta_line`. The `meta:` keys are, in this order (the Sigma
-    specification's section order, except that `tags`, `severity`, `tactic` and `technique` stay together):
+  - `postprocessing.py`: the `metadata.event_type` prefix and the YARA-L rule template, with the lines of `events:`
+    (the event type, then the query) written by `_grouped_predicates`, the rule name built by `_rule_name` and each
+    `meta:` line written by `_meta_line`. A line, and the query after the default format's prefix, is put in
+    parentheses unless it can't have an OR outside them (#40, #102): the event-type line has none when it is a single
+    event type (it fully matches `$event1.metadata.event_type = "[A-Z0-9_]+"`) and keeps them for several; the query
+    has none only when its exact text is recorded by the backend (`grouping.py`), so a query that a callback, a query
+    template or another postprocessing step changed keeps them, and so does every query when the steps run without
+    this backend. `_grouped_predicates` still rejects a line break or a blank line in either line. The `meta:` keys
+    are, in this order (the Sigma specification's section order, except that `tags`, `severity`, `tactic` and
+    `technique` stay together):
     `rule_name`, `id`, `related`, `name`, `taxonomy`, `status`, `description`, `license`, `author`, `reference`,
     `date`, `modified`, `tags`, `severity`, `tactic`, `technique`, `fields`, `false_positives` and `scope`, each left
     out when the rule has no value, except `rule_name`, which is always written. A key never repeats. `status` is in
@@ -195,6 +214,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     and `_attack_ids` also finds the `technique` IDs;
   - `quoting.py`: `quoted_string`, which writes text between double quotes for both the backend and the YARA-L
     `meta:` block, and `LINE_BREAK_CHARS`. It imports nothing from the backend, so the pipeline modules can use it;
+  - `grouping.py`: the record of query texts the backend proved have no OR outside parentheses (#102): the name of
+    the plain attribute on the rule that holds it (a `frozenset` of exact texts), `record_query_without_bare_or`, which
+    the backend's `finish_query` calls, and `has_no_bare_or`, which the postprocessing steps call. Like `quoting.py`,
+    it imports nothing from the backend;
   - `mappings.py`: field mappings, `sysmon_registry_event_types` and `integrity_level_rids` (the integrity level
     names and SIDs, with the numbers they stand for);
   - `event_types.py`: two separate decisions. `resolve_event_types` chooses the `metadata.event_type` filter from
@@ -531,7 +554,8 @@ These rules come from bugs that reviews found in this package.
   `rule.custom_attributes`, so a rule can set any key there. Don't store bookkeeping in `custom_attributes`, in
   detection items, or in any other map a rule's YAML fills, unless the code checks or replaces the value on every
   pass (as it does for `event_types`). Use a plain Python attribute on the object (as
-  `_secops_own_event_types` in `transformations.py` does) or a separate store.
+  `_secops_own_event_types` in `transformations.py` does, and the record of query texts in `grouping.py`, which a
+  rule key of the same name doesn't touch) or a separate store.
 - **Save a snapshot, not a reference.** A value kept for a later conversion is stored as an immutable copy (a tuple
   or a `frozenset`; a shallow copy is enough while the items are strings), so a caller changing the original object
   can't change later output.

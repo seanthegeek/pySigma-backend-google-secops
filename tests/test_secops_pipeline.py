@@ -196,8 +196,8 @@ def test_prepend_metadata_postprocessing(secops_backend_prepend_metadata: SecOps
     )
 
     assert (
-        secops_backend_prepend_metadata.convert_rule(rule)[0]
-        == '(metadata.event_type = "PROCESS_LAUNCH") AND (target.process.file.full_path = "C:\\\\Windows\\\\System32\\\\cmd.exe" nocase)'
+        secops_backend_prepend_metadata.convert_rule(rule)[0] == 'metadata.event_type = "PROCESS_LAUNCH" AND '
+        'target.process.file.full_path = "C:\\\\Windows\\\\System32\\\\cmd.exe" nocase'
     )
 
 

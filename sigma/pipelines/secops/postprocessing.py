@@ -3,6 +3,7 @@ import re
 from collections.abc import Sequence
 
 from sigma.exceptions import SigmaRuleLocation, SigmaTransformationError
+from sigma.pipelines.secops.grouping import has_no_bare_or
 from sigma.pipelines.secops.quoting import LINE_BREAK_CHARS, quoted_string
 from sigma.processing.postprocessing import QueryPostprocessingTransformation
 from sigma.rule import SigmaRelated, SigmaRelatedItem, SigmaRule, SigmaStatus
@@ -14,6 +15,8 @@ _EVENT_TYPE_NAME = re.compile(r"[A-Z0-9_]+")
 _EVENT_TYPE_CONDITION = re.compile(
     r'\$event1\.metadata\.event_type = "[A-Z0-9_]+"(?: OR \$event1\.metadata\.event_type = "[A-Z0-9_]+")*'
 )
+# The same condition for a single event type, which has no OR and needs no parentheses.
+_SINGLE_EVENT_TYPE_CONDITION = re.compile(r'\$event1\.metadata\.event_type = "[A-Z0-9_]+"')
 
 # Characters a YARA-L rule name is built from. Google's YARA-L documentation gives no character
 # set for rule names, only examples such as "rule failed_logins_from_new_location {"
@@ -58,6 +61,15 @@ _ATTACK_TECHNIQUE = re.compile(r"t[0-9]{4}(\.[0-9]{3})?")
 
 
 class PrependMetadataPostprocessingTransformation(QueryPostprocessingTransformation):
+    """Put the rule's event types in front of its query, as a metadata.event_type condition.
+
+    In the default format the result is "<event types> AND <query>". Several event types are joined with OR in
+    parentheses, and a single one has none. The query is put in parentheses unless the backend recorded that its
+    exact text has no OR outside parentheses (grouping.py, #102), so an OR in the query can't group with the event
+    types. For YARA-L output the event types and the query are written on lines of their own, separated by a blank
+    line, for YaraLPostprocessingTransformation's events: section.
+    """
+
     def apply(self, rule: SigmaRule, query: str) -> str:  # type: ignore
         event_types = self._checked_event_types(rule.custom_attributes.get("event_types", set()))
         if not event_types:
@@ -71,7 +83,11 @@ class PrependMetadataPostprocessingTransformation(QueryPostprocessingTransformat
             return f"{metadata_eventtype}\n\n{query}"
         else:
             metadata_eventtype = " OR ".join([f'metadata.event_type = "{event_type}"' for event_type in event_types])
-            return f"({metadata_eventtype}) AND ({query})"
+            if len(event_types) > 1:
+                metadata_eventtype = f"({metadata_eventtype})"
+            if not has_no_bare_or(rule, query):
+                query = f"({query})"
+            return f"{metadata_eventtype} AND {query}"
 
     @staticmethod
     def _checked_event_types(value: object) -> list[str]:
@@ -106,7 +122,7 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
     def apply(self, rule: SigmaRule, query: str) -> str:  # type: ignore
         name = self._rule_name(rule.title, rule.source)
 
-        indented_query = "\n    ".join(self._grouped_predicates(query))
+        indented_query = "\n    ".join(self._grouped_predicates(rule, query))
 
         meta: list[tuple[str, object]] = [("rule_name", rule.title)]
         if rule.id:
@@ -174,15 +190,20 @@ rule {name} {{
     """
 
     @staticmethod
-    def _grouped_predicates(query: str) -> list[str]:
-        """Return the text for the events: section as parenthesised lines: the event type, if any, then the query.
+    def _grouped_predicates(rule: SigmaRule, query: str) -> list[str]:
+        """Return the lines of the events: section: the event type, if any, then the query.
 
         PrependMetadataPostprocessingTransformation writes the event-type condition, a blank line (two line feeds)
-        and the query. With prepend_metadata=False, or when no event type applies, there is only the query. Each
-        part is written as one line in parentheses, so a top-level OR inside it stays inside the group. Google
+        and the query. With prepend_metadata=False, or when no event type applies, there is only the query. Google
         documents that predicates on separate lines are joined with "and", and that a predicate on either side of
         an explicit "or" is grouped with it (https://docs.cloud.google.com/chronicle/docs/yara-l/expressions,
         "Logical expressions"), but not how a line with an OR in the middle groups with the line before it (#40).
+        So a line that could have an OR outside parentheses is written in parentheses, and the others aren't (#102):
+
+        - the event-type line has none when it is a single event type, and keeps them for several, joined with OR;
+        - the query line has none only when the backend recorded that its exact text has no OR outside parentheses
+          (grouping.py). Any other text keeps them, including one that a callback or another postprocessing step
+          changed, and every query when this step runs without the SecOps backend.
 
         The backend writes the query on one line, because values containing a line break are rejected
         (quoting.py). So a line break inside a part, or a first part that isn't an event-type condition, means an
@@ -199,7 +220,12 @@ rule {name} {{
                 raise SigmaTransformationError(
                     "The YARA-L query has a line break or is empty, so it can't be put in the events: section"
                 )
-        return [f"({part})" for part in parts]
+        lines = [f"({part})" for part in parts]
+        if len(parts) == 2 and _SINGLE_EVENT_TYPE_CONDITION.fullmatch(parts[0]):
+            lines[0] = parts[0]
+        if has_no_bare_or(rule, parts[-1]):
+            lines[-1] = parts[-1]
+        return lines
 
     @staticmethod
     def _attack_ids(tags: Sequence[object]) -> tuple[list[str], list[str]]:

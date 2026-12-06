@@ -30,6 +30,7 @@ from sigma.pipelines.secops.field_types import (
     value_kind,
     value_type,
 )
+from sigma.pipelines.secops.grouping import clear_recorded_queries, record_query_without_bare_or
 from sigma.pipelines.secops.quoting import _check_no_line_break, quoted_string
 from sigma.pipelines.secops.yara_l import yara_l_pipeline
 from sigma.policy.regex_engine import RE2RegexEngine
@@ -494,7 +495,11 @@ class SecOpsBackend(TextQueryBackend):
         output_format: str | None = None,
         callback: Callable[[SigmaRule | SigmaCorrelationRule, str | None, int, Any, Any], Any] | None = None,
     ) -> list[Any]:
-        """Convert one rule, reporting a NotImplementedError as a SigmaFeatureNotSupportedByBackendError."""
+        """Convert one rule, reporting a NotImplementedError as a SigmaFeatureNotSupportedByBackendError.
+
+        The query texts finish_query records for the rule's previous conversion are forgotten first.
+        """
+        clear_recorded_queries(rule)
         try:
             return super().convert_rule(rule, output_format, callback)
         except NotImplementedError as error:
@@ -1277,11 +1282,41 @@ class SecOpsBackend(TextQueryBackend):
         cond: ConditionItem | ConditionFieldEqualsValueExpression | ConditionValueExpression | None,
         state: ConversionState,
     ) -> str | DeferredQueryExpression:
-        """Write a condition, or None for one that a pipeline removed entirely. The text comes from _written."""
+        """Write a condition, or None for one that a pipeline removed entirely. The text comes from _written.
+
+        pySigma 2.2.0's convert_rule calls this once for each of the rule's conditions, with a new ConversionState for
+        each, and then finish_query with the same state. The result is kept on the state for finish_query (see
+        _WRITTEN_ATTRIBUTE). The backend's own writers don't call this method for the parts of a condition; if
+        something did, the outermost call would still set the state last.
+        """
         written = self._written(cond, state)
+        setattr(state, self._WRITTEN_ATTRIBUTE, written)
         # pySigma annotates the result as never None, but its own convert_condition returns None for a removed
         # condition, and convert_rule checks for it.
         return None if written is None else written.text  # pyright: ignore[reportReturnType]
+
+    # Name of the plain Python attribute of a ConversionState that holds the _Written result of the whole condition.
+    _WRITTEN_ATTRIBUTE: ClassVar[str] = "_secops_written"
+
+    def finish_query(self, rule: SigmaRule | SigmaCorrelationRule, query: Any, state: ConversionState) -> Any:
+        """Finish the query as pySigma 2.2.0 does, and record its text when it has no OR outside parentheses (#102).
+
+        pySigma's convert_rule calls this after convert_condition, with the same state, for each condition that
+        wrote a query. The text is recorded on the rule (grouping.py) only when the condition's _Written has
+        bare_or false and pySigma's finish_query returned exactly its text, so a query template or deferred parts
+        that change the text keep the parentheses. The postprocessing steps then leave the parentheses out only
+        for a query that still has exactly that text.
+        """
+        finished = super().finish_query(rule, query, state)
+        written = getattr(state, self._WRITTEN_ATTRIBUTE, None)
+        if (
+            isinstance(rule, SigmaRule)
+            and isinstance(written, _Written)
+            and not written.bare_or
+            and finished == written.text
+        ):
+            record_query_without_bare_or(rule, finished)
+        return finished
 
     def convert_condition_or(self, cond: ConditionOR, state: ConversionState) -> str | DeferredQueryExpression | None:
         """Write an OR condition. The text comes from _or_written."""

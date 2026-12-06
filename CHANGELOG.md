@@ -280,17 +280,27 @@ by AttackIQ as `pysigma-backend-secops`.
   the query had a top-level `OR`, Google's documentation doesn't say whether that means
   `type AND (a OR b)` or `(type AND a) OR b`, which would match every event type for `b`. Google says only that
   predicates on separate lines are joined with `and` and that an explicit `or` groups the predicates around it
-  ([expressions](https://docs.cloud.google.com/chronicle/docs/yara-l/expressions), "Logical expressions"). Each
-  line is now written in parentheses, so the output means `(type) AND (query)`. For example, the rule
-  `a or b` gives `($event1.metadata.event_type = "PROCESS_LAUNCH")` followed by
-  `($event1.target.process.file.full_path = "x.exe" nocase OR $event1.target.process.command_line = "y" nocase)`.
-  1.0.0 wrote the same unparenthesised lines. All 1,889 YARA-L rules converted from SigmaHQ's rules change, only
-  by the added parentheses; 199 of them have a top-level `OR` in the query. The default format is unchanged.
-  Google's documentation shows parenthesised groups in `events:` (the same page, "Logical expressions" and "Data
-  table lookups in logical expressions", and the "Suspicious process launch" example on the
-  [examples page](https://docs.cloud.google.com/chronicle/docs/yara-l/yara-l-2-0-examples)), but not a line that is
-  a single comparison in parentheses, or `nocase` inside parentheses. Those two haven't been confirmed on a SecOps
-  tenant ([#40](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/40)).
+  ([expressions](https://docs.cloud.google.com/chronicle/docs/yara-l/expressions), "Logical expressions"). A line
+  is now written in parentheses unless it can't have an `OR` outside them
+  ([#40](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/40),
+  [#102](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/102)):
+  - the event-type line has none for a single event type, and keeps them for several, which are joined with `OR`;
+  - the query line has none only when the backend wrote it from the rule's condition and knows its text has no `OR`
+    outside parentheses. It keeps them when the text has one (including an `AND` that contains a `|windash` or
+    `|base64offset` expansion, which is written as an `OR` without parentheses of its own, #16), when the backend
+    can't tell (a query expression), and when a conversion callback, a query template or another postprocessing
+    step changed the text.
+
+  For example, the rule `a or b` gives `$event1.metadata.event_type = "PROCESS_LAUNCH"` followed by
+  `($event1.target.process.file.full_path = "x.exe" nocase OR $event1.target.process.command_line = "y" nocase)`,
+  and `a and b` gives both lines without parentheses. The default format's prefix follows the same rule: 1.0.0 wrote
+  `(metadata.event_type = "PROCESS_LAUNCH") AND (target.process.command_line = /mimikatz\.exe/ nocase)`, and the
+  output is now `metadata.event_type = "PROCESS_LAUNCH" AND target.process.command_line = /mimikatz\.exe/ nocase`,
+  with parentheses around several event types and around a query that could have an `OR` outside them. Of the
+  1,888 rules converted from SigmaHQ's rules, the YARA-L event-type line has no parentheses in 1,794, keeps them in
+  the 33 with several event types, and is absent in 61; the query line has none in 1,689 and keeps them in 199. The
+  default format changes in 1,824 of the 1,827 rules with a prefix; the other 3 have several event types and a query
+  that keeps its parentheses, as before.
 - YARA-L output used the section keyword `conditions:`; YARA-L 2.0 uses `condition:` (AttackIQ#5, by
   @ryanplasma; fixes AttackIQ#3).
 - Loading the UDM field schema no longer raises a `DeprecationWarning` on Python 3.11 and 3.12.

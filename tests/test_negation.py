@@ -56,6 +56,7 @@ from tests.query_oracle import (
     UnsupportedQuery,
     compile_query,
     disagreements,
+    has_or_outside_parentheses,
     sample_events,
     sigma_matches,
 )
@@ -640,11 +641,19 @@ def _template(events: str) -> str:
     )
 
 
-def _expected(query: str, output_format: str) -> str:
-    """The whole output for a query written with the short field names of FIELDS."""
+def _expected(query: str, output_format: str, proved: bool = True) -> str:
+    """The whole output for a query written with the short field names of FIELDS.
+
+    The query is put in parentheses after the single event type when its text has an OR outside parentheses
+    (has_or_outside_parentheses, which reads the text without the backend's code), or when the backend can't prove
+    it hasn't (proved=False, for plain text such as a query expression) (#102).
+    """
+    prefix = "" if output_format == "default" else "$event1."
+    written = _fields(query, prefix)
+    line = f"({written})" if not proved or has_or_outside_parentheses(written) else written
     if output_format == "default":
-        return f'(metadata.event_type = "NETWORK_CONNECTION") AND ({_fields(query, "")})'
-    return _template(f'    ($event1.metadata.event_type = "NETWORK_CONNECTION")\n    ({_fields(query, "$event1.")})')
+        return f'metadata.event_type = "NETWORK_CONNECTION" AND {line}'
+    return _template(f'    $event1.metadata.event_type = "NETWORK_CONNECTION"\n    {line}')
 
 
 FORMATS = pytest.mark.parametrize("output_format", ["default", "yara_l"])
@@ -694,7 +703,8 @@ KEYWORD_EXPRESSION = ProcessingPipeline([ProcessingItem(QueryExpressionPlacehold
     ],
 )
 def test_negated_plain_text_condition_is_rejected(sel, pipeline, query, message, output_format):
-    assert _convert(_rule(sel, "sel"), output_format, pipeline) == [_expected(query, output_format)]
+    # A query expression is plain text, so the backend can't prove it has no OR and keeps the parentheses.
+    assert _convert(_rule(sel, "sel"), output_format, pipeline) == [_expected(query, output_format, proved=False)]
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         _convert(_rule(sel, "not sel"), output_format, pipeline)
     assert str(excinfo.value) == message

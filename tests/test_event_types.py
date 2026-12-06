@@ -34,8 +34,8 @@ detection:
 INJECTION = """'X") OR (principal.hostname = "y'"""
 
 YARA_L_TEMPLATE = (
-    '\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n    ({events})\n'
-    '    ($event1.principal.hostname = "x" nocase)'
+    '\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n    {events}\n'
+    '    $event1.principal.hostname = "x" nocase'
     "\n\n  condition:\n    $event1\n}}\n    "
 )
 
@@ -114,15 +114,13 @@ def test_event_types_falsy_values_are_rejected(value, message, output_format):
 
 @pytest.mark.parametrize("value", ["null", "~"])
 def test_event_types_null_means_not_set(value):
-    assert _convert(value, "default") == [
-        '(metadata.event_type = "PROCESS_LAUNCH") AND (principal.hostname = "x" nocase)'
-    ]
+    assert _convert(value, "default") == ['metadata.event_type = "PROCESS_LAUNCH" AND principal.hostname = "x" nocase']
 
 
 def test_event_types_missing_key_means_not_set():
     rule = RULE.replace("event_types: {event_types}\n", "").format()
     assert SecOpsBackend(secops_udm_pipeline()).convert(SigmaCollection.from_yaml(rule)) == [
-        '(metadata.event_type = "PROCESS_LAUNCH") AND (principal.hostname = "x" nocase)'
+        'metadata.event_type = "PROCESS_LAUNCH" AND principal.hostname = "x" nocase'
     ]
 
 
@@ -145,14 +143,14 @@ detection:
     assert first == [
         '(metadata.event_type = "FILE_OPEN" OR metadata.event_type = "PROCESS_OPEN"'
         ' OR metadata.event_type = "REGISTRY_UNCATEGORIZED" OR metadata.event_type = "USER_RESOURCE_ACCESS")'
-        ' AND (metadata.product_event_type = "4663" nocase)'
+        ' AND metadata.product_event_type = "4663" nocase'
     ]
     assert second == [
         '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n'
         '    ($event1.metadata.event_type = "FILE_OPEN" OR $event1.metadata.event_type = "PROCESS_OPEN"'
         ' OR $event1.metadata.event_type = "REGISTRY_UNCATEGORIZED"'
         ' OR $event1.metadata.event_type = "USER_RESOURCE_ACCESS")\n'
-        '    ($event1.metadata.product_event_type = "4663" nocase)\n\n  condition:\n    $event1\n}\n    '
+        '    $event1.metadata.product_event_type = "4663" nocase\n\n  condition:\n    $event1\n}\n    '
     ]
 
 
@@ -165,7 +163,7 @@ def test_one_parsed_collection_with_its_own_event_types_converts_twice():
         == second
         == [
             '(metadata.event_type = "NETWORK_CONNECTION" OR metadata.event_type = "PROCESS_LAUNCH")'
-            ' AND (principal.hostname = "x" nocase)'
+            ' AND principal.hostname = "x" nocase'
         ]
     )
 
@@ -182,7 +180,7 @@ def test_second_pass_still_rejects_a_bad_own_value():
 
 def test_event_types_single_value_default():
     assert _convert("PROCESS_LAUNCH", "default") == [
-        '(metadata.event_type = "PROCESS_LAUNCH") AND (principal.hostname = "x" nocase)'
+        'metadata.event_type = "PROCESS_LAUNCH" AND principal.hostname = "x" nocase'
     ]
 
 
@@ -196,14 +194,14 @@ def test_event_types_list_default():
     # #21: a list used to raise TypeError. The names are written in sorted order (#3).
     assert _convert("[PROCESS_LAUNCH, NETWORK_CONNECTION]", "default") == [
         '(metadata.event_type = "NETWORK_CONNECTION" OR metadata.event_type = "PROCESS_LAUNCH")'
-        ' AND (principal.hostname = "x" nocase)'
+        ' AND principal.hostname = "x" nocase'
     ]
 
 
 @pytest.mark.parametrize("name", ["ENTITY_RISK_CHANGE", "TRIAGE_AGENT_UPDATE_INVESTIGATION"])
 def test_event_types_new_names_from_the_regenerated_schema(name):
     # #50: added to Google's page after the schema was first generated, rejected before PR #67.
-    assert _convert(name, "default") == [f'(metadata.event_type = "{name}") AND (principal.hostname = "x" nocase)']
+    assert _convert(name, "default") == [f'metadata.event_type = "{name}" AND principal.hostname = "x" nocase']
     assert _convert(name, "yara_l") == [YARA_L_TEMPLATE.format(events=f'$event1.metadata.event_type = "{name}"')]
 
 
@@ -211,12 +209,12 @@ def test_event_types_list_of_the_new_names():
     names = "[TRIAGE_AGENT_UPDATE_INVESTIGATION, ENTITY_RISK_CHANGE]"
     assert _convert(names, "default") == [
         '(metadata.event_type = "ENTITY_RISK_CHANGE" OR metadata.event_type = "TRIAGE_AGENT_UPDATE_INVESTIGATION")'
-        ' AND (principal.hostname = "x" nocase)'
+        ' AND principal.hostname = "x" nocase'
     ]
     assert _convert(names, "yara_l") == [
         YARA_L_TEMPLATE.format(
-            events='$event1.metadata.event_type = "ENTITY_RISK_CHANGE"'
-            ' OR $event1.metadata.event_type = "TRIAGE_AGENT_UPDATE_INVESTIGATION"'
+            events='($event1.metadata.event_type = "ENTITY_RISK_CHANGE"'
+            ' OR $event1.metadata.event_type = "TRIAGE_AGENT_UPDATE_INVESTIGATION")'
         )
     ]
 
@@ -224,14 +222,15 @@ def test_event_types_list_of_the_new_names():
 def test_event_types_list_yara_l():
     assert _convert("[PROCESS_LAUNCH, NETWORK_CONNECTION]", "yara_l") == [
         YARA_L_TEMPLATE.format(
-            events='$event1.metadata.event_type = "NETWORK_CONNECTION" OR $event1.metadata.event_type = "PROCESS_LAUNCH"'
+            events='($event1.metadata.event_type = "NETWORK_CONNECTION"'
+            ' OR $event1.metadata.event_type = "PROCESS_LAUNCH")'
         )
     ]
 
 
 def test_event_types_list_with_a_repeated_name_writes_it_once():
     assert _convert("[PROCESS_LAUNCH, PROCESS_LAUNCH]", "default") == [
-        '(metadata.event_type = "PROCESS_LAUNCH") AND (principal.hostname = "x" nocase)'
+        'metadata.event_type = "PROCESS_LAUNCH" AND principal.hostname = "x" nocase'
     ]
 
 
@@ -246,7 +245,8 @@ def _postprocess(event_types: object, output_format: str) -> str:
 
 
 def test_postprocessing_accepts_a_bare_string_and_drops_repeats():
-    assert _postprocess("A_TYPE", "default") == '(metadata.event_type = "A_TYPE") AND (q)'
+    # Without the backend nothing records the query, so it keeps its parentheses; a single type has none (#102).
+    assert _postprocess("A_TYPE", "default") == 'metadata.event_type = "A_TYPE" AND (q)'
     assert _postprocess(["B_TYPE", "A_TYPE", "B_TYPE"], "default") == (
         '(metadata.event_type = "A_TYPE" OR metadata.event_type = "B_TYPE") AND (q)'
     )
@@ -339,7 +339,7 @@ print(
 EXPECTED_ORDER_OUTPUT = (
     '(metadata.event_type = "FILE_OPEN" OR metadata.event_type = "PROCESS_OPEN"'
     ' OR metadata.event_type = "REGISTRY_UNCATEGORIZED" OR metadata.event_type = "USER_RESOURCE_ACCESS")'
-    ' AND (metadata.product_event_type = "4663" nocase)'
+    ' AND metadata.product_event_type = "4663" nocase'
 )
 # FILE_CREATION is the alphabetically first of the five event types, so its mappings win: Image becomes
 # target.process.file.full_path (PROCESS_LAUNCH would give principal.process.file.full_path). The file mappings have
@@ -348,8 +348,8 @@ EXPECTED_ORDER_OUTPUT = (
 EXPECTED_MAPPING_OUTPUT = (
     '(metadata.event_type = "FILE_CREATION" OR metadata.event_type = "NETWORK_CONNECTION"'
     ' OR metadata.event_type = "PROCESS_LAUNCH" OR metadata.event_type = "REGISTRY_UNCATEGORIZED"'
-    ' OR metadata.event_type = "USER_LOGIN") AND (target.process.file.full_path = "a.exe" nocase'
-    ' AND principal.user.userid = "u" nocase)'
+    ' OR metadata.event_type = "USER_LOGIN") AND target.process.file.full_path = "a.exe" nocase'
+    ' AND principal.user.userid = "u" nocase'
 )
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
@@ -446,7 +446,7 @@ detection:
     condition: sel
 """
     assert SecOpsBackend(secops_udm_pipeline()).convert(SigmaCollection.from_yaml(rule)) == [
-        '(metadata.event_type = "NETWORK_CONNECTION") AND (principal.hostname = "x" nocase)'
+        'metadata.event_type = "NETWORK_CONNECTION" AND principal.hostname = "x" nocase'
     ]
 
 
@@ -510,7 +510,7 @@ def test_changing_the_callers_object_after_the_first_conversion_has_no_effect(co
     rule = SigmaRule.from_yaml(RULE.format(event_types="PROCESS_LAUNCH"))
     own_value = container(["PROCESS_LAUNCH"])
     rule.custom_attributes["event_types"] = own_value
-    expected = '(metadata.event_type = "PROCESS_LAUNCH") AND (principal.hostname = "x" nocase)'
+    expected = 'metadata.event_type = "PROCESS_LAUNCH" AND principal.hostname = "x" nocase'
     assert SecOpsBackend(secops_udm_pipeline()).convert_rule(rule) == [expected]
     if isinstance(own_value, list):
         own_value[:] = ["NETWORK_CONNECTION"]
@@ -551,7 +551,7 @@ def test_unmapped_log_source_with_a_top_level_or_writes_no_prefix():
 
 
 YARA_L_NO_TYPE_TEMPLATE = (
-    '\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n    ({events})\n\n'
+    '\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n    {events}\n\n'
     "  condition:\n    $event1\n}}\n    "
 )
 
@@ -582,7 +582,7 @@ YARA_L_NO_TYPE_TEMPLATE = (
             "yara_l",
             [
                 YARA_L_NO_TYPE_TEMPLATE.format(
-                    events='$event1.principal.hostname = "a" nocase OR $event1.principal.ip = "1.2.3.4" nocase'
+                    events='($event1.principal.hostname = "a" nocase OR $event1.principal.ip = "1.2.3.4" nocase)'
                 )
             ],
             id="or-yara_l",
@@ -623,7 +623,7 @@ def test_unmapped_log_source_yara_l_has_no_event_type_line():
     source = UNMAPPED.format(detection=UNMAPPED_SELECTION)
     assert _convert_source(source, "yara_l", True) == [
         '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n    status = "test"\n\n'
-        '  events:\n    ($event1.principal.hostname = "h" nocase)'
+        '  events:\n    $event1.principal.hostname = "h" nocase'
         "\n\n  condition:\n    $event1\n}\n    "
     ]
 
@@ -631,10 +631,10 @@ def test_unmapped_log_source_yara_l_has_no_event_type_line():
 @pytest.mark.parametrize("output_format", ["default", "yara_l"])
 def test_a_typed_rule_still_gets_its_prefix(output_format):
     expected = {
-        "default": ['(metadata.event_type = "PROCESS_LAUNCH") AND (principal.hostname = "x" nocase)'],
+        "default": ['metadata.event_type = "PROCESS_LAUNCH" AND principal.hostname = "x" nocase'],
         "yara_l": [
             '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n'
-            '    ($event1.metadata.event_type = "PROCESS_LAUNCH")\n    ($event1.principal.hostname = "x" nocase)'
+            '    $event1.metadata.event_type = "PROCESS_LAUNCH"\n    $event1.principal.hostname = "x" nocase'
             "\n\n  condition:\n    $event1\n}\n    "
         ],
     }[output_format]

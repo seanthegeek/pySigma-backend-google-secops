@@ -20,6 +20,7 @@ from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaRuleLo
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.policy import SigmaPolicy
 from sigma.policy.profiles import TrustedPolicy
+from tests.query_oracle import query_line
 
 FORMATS = pytest.mark.parametrize("output_format", ["default", "yara_l"])
 CONDITIONS = ["sel", "not sel", "other and sel", "other or not sel"]
@@ -40,7 +41,7 @@ detection:
 
 YARA_L = (
     '\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n'
-    '    ($event1.metadata.event_type = "NETWORK_CONNECTION")\n    ({query})'
+    '    $event1.metadata.event_type = "NETWORK_CONNECTION"\n    {query}'
     "\n\n  condition:\n    $event1\n}}\n    "
 )
 
@@ -66,8 +67,8 @@ def _with_prefix(text: str, output_format: str) -> str:
 def _expected(query: str, output_format: str) -> str:
     query = _with_prefix(query, output_format)
     if output_format == "default":
-        return f'(metadata.event_type = "NETWORK_CONNECTION") AND ({query})'
-    return YARA_L.format(query=query)
+        return f'metadata.event_type = "NETWORK_CONNECTION" AND {query_line(query)}'
+    return YARA_L.format(query=query_line(query))
 
 
 def _one_of(field: str, *names: str) -> tuple[str, str]:
@@ -222,7 +223,7 @@ def test_yara_l_query_for_several_names_in_full() -> None:
     # One case written out without the helpers above.
     assert _convert("Protocol|re: '^IP|^PIM'", "other or not sel", "yara_l") == (
         '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n'
-        '    ($event1.metadata.event_type = "NETWORK_CONNECTION")\n'
+        '    $event1.metadata.event_type = "NETWORK_CONNECTION"\n'
         '    ($event1.principal.user.userid = "alice" nocase OR '
         '($event1.network.ip_protocol != "IP6IN4" AND $event1.network.ip_protocol != "PIM"))'
         "\n\n  condition:\n    $event1\n}\n    "
