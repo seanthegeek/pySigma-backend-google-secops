@@ -137,8 +137,10 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         taxonomy = self._text_field(rule, "taxonomy")
         if taxonomy and taxonomy != "sigma":
             meta.append(("taxonomy", taxonomy))
-        if rule.status:
-            meta.append(("status", self._status_value(rule)))
+        # Every status except None is checked, so a falsy wrong value (false, 0, []) raises rather than being dropped.
+        status = None if rule.status is None else self._status_value(rule)
+        if status:
+            meta.append(("status", status))
         if rule.description:
             meta.append(("description", rule.description))
         rule_license = self._text_field(rule, "license")
