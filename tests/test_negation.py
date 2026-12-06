@@ -20,6 +20,7 @@ import pytest
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
 from sigma.conditions import ConditionFieldEqualsValueExpression, ConditionValueExpression
+from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.processing.conditions import IncludeFieldCondition
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
@@ -685,10 +686,12 @@ KEYWORD_EXPRESSION = ProcessingPipeline([ProcessingItem(QueryExpressionPlacehold
 )
 def test_negated_plain_text_condition_is_rejected(sel, pipeline, query, message, output_format):
     assert _convert(_rule(sel, "sel"), output_format, pipeline) == [_expected(query, output_format)]
-    with pytest.raises(NotImplementedError, match=re.escape(message)):
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         _convert(_rule(sel, "not sel"), output_format, pipeline)
-    with pytest.raises(NotImplementedError, match=re.escape(message)):
+    assert str(excinfo.value) == message
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         _convert(_rule(sel, "other and not sel"), output_format, pipeline)
+    assert str(excinfo.value) == message
 
 
 def _leaf_types(cond: object) -> Iterable[type]:
@@ -861,16 +864,14 @@ NEGATED_BY_SHAPE: dict[type, str] = {
 # A timestamp part is a SigmaNumber, so it is written as a number (the known bug #64).
 TIMESTAMP_PART = SigmaTimestampPart
 # These two have no negated or positive form in the backend: both raise NotImplementedError from pySigma's own
-# writer. Each is the shape and the start of that writer's message. The whole message is pySigma's text (pySigma
-# 2.2.0: "Boolean value True not supported by the backend." and "Field reference expression is not supported by
-# backend."), which a later pySigma 2.x may reword, so only the words naming the value kind are matched. They show
-# that the error came from that value's writer; the NotImplementedError type is what sigma-cli needs to report it
-# cleanly.
+# writer, and the backend reports it as a SigmaFeatureNotSupportedByBackendError (see _unsupported). Each is the shape
+# and that writer's whole message. The message is pySigma 2.2.0's text, which a later pySigma 2.x may reword. It
+# shows that the error came from that value's writer; the error type is what sigma-cli needs to skip the rule with -s.
 REJECTED: dict[type, tuple[str, str]] = {
     # Initiated maps to network.direction, an enum field, which rejects a boolean with its own message
     # (tests/test_enum_fields.py), so a string field is used here.
-    SigmaBool: ("Image: true", "Boolean value"),
-    SigmaFieldReference: ("Image|fieldref: User", "Field reference"),
+    SigmaBool: ("Image: true", "Boolean value True not supported by the backend."),
+    SigmaFieldReference: ("Image|fieldref: User", "Field reference expression is not supported by backend."),
 }
 # A query expression is written positively and rejected when negated: test_negated_plain_text_condition_is_rejected.
 REJECTED_WHEN_NEGATED = SigmaQueryExpression
@@ -910,11 +911,13 @@ def test_a_negated_timestamp_part_is_written_as_a_number():
 @FORMATS
 @pytest.mark.parametrize("value_type", REJECTED, ids=lambda t: t.__name__)
 def test_a_value_type_without_a_negated_form_is_rejected(value_type: type, output_format: str):
-    sel, message_start = REJECTED[value_type]
-    with pytest.raises(NotImplementedError, match="^" + re.escape(message_start)):
+    sel, message = REJECTED[value_type]
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         _convert(_rule(sel, "sel"), output_format)
-    with pytest.raises(NotImplementedError, match="^" + re.escape(message_start)):
+    assert str(excinfo.value) == message
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         _convert(_rule(sel, "not sel"), output_format)
+    assert str(excinfo.value) == message
 
 
 # A keyword (a value without a field) is rejected with the backend's own message, negated or not, for every value
@@ -980,15 +983,46 @@ def test_the_keyword_case_for_a_value_type_uses_that_type(value_type: type):
 @pytest.mark.parametrize("condition", ["sel", "not sel", "other and sel", "other and not sel"])
 @pytest.mark.parametrize("value_type", KEYWORD_TYPES, ids=lambda t: t.__name__)
 def test_a_keyword_is_rejected_as_a_keyword(value_type: type, condition: str, output_format: str):
-    with pytest.raises(NotImplementedError, match="^" + re.escape(KEYWORD_ERROR)):
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         SecOpsBackend(secops_udm_pipeline()).convert(_keyword_rule(value_type, condition), output_format)
+    assert str(excinfo.value) == KEYWORD_ERROR
+
+
+@FORMATS
+@pytest.mark.parametrize("condition", ["sel", "not sel"])
+@pytest.mark.parametrize("value_type", KEYWORD_TYPES, ids=lambda t: t.__name__)
+def test_a_rejected_keyword_is_collected_when_errors_are_collected(
+    value_type: type, condition: str, output_format: str
+):
+    # sigma-cli's -s option skips a rule only when the error is a SigmaError that pySigma collects (#136).
+    backend = SecOpsBackend(secops_udm_pipeline())
+    backend.collect_errors = True
+    assert backend.convert(_keyword_rule(value_type, condition), output_format) == []
+    assert [(type(error), str(error)) for _, error in backend.errors] == [
+        (SigmaFeatureNotSupportedByBackendError, KEYWORD_ERROR)
+    ]
+
+
+@FORMATS
+@pytest.mark.parametrize("value_type", REJECTED, ids=lambda t: t.__name__)
+def test_a_value_type_without_a_negated_form_is_collected_when_errors_are_collected(
+    value_type: type, output_format: str
+):
+    sel, message = REJECTED[value_type]
+    backend = SecOpsBackend(secops_udm_pipeline())
+    backend.collect_errors = True
+    assert backend.convert(SigmaCollection.from_yaml(_rule(sel, "sel")), output_format) == []
+    assert [(type(error), str(error)) for _, error in backend.errors] == [
+        (SigmaFeatureNotSupportedByBackendError, message)
+    ]
 
 
 @FORMATS
 @pytest.mark.parametrize("condition", ["not (sel or other)", "other or not sel"])
 def test_a_keyword_with_windash_is_rejected_as_a_keyword(condition: str, output_format: str):
-    with pytest.raises(NotImplementedError, match="^" + re.escape(KEYWORD_ERROR)):
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         _convert(_rule("'|windash': '-a'", condition), output_format)
+    assert str(excinfo.value) == KEYWORD_ERROR
 
 
 # A pipeline can remove a detection item with DropDetectionItemTransformation. pySigma 2.2.0 leaves a removed item

@@ -18,6 +18,7 @@ from sigma.conditions import (
 from sigma.conversion.base import TextQueryBackend
 from sigma.conversion.deferred import DeferredQueryExpression
 from sigma.conversion.state import ConversionState
+from sigma.correlations import SigmaCorrelationRule
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaPlaceholderError, SigmaRuleLocation
 from sigma.pipelines.secops.field_types import (
     FLOAT_MAXIMUMS,
@@ -366,7 +367,11 @@ class SecOpsBackend(TextQueryBackend):
       condition on a bool field with the opposite literal (= true and = false), a comparison that also needs
       field != 0 (an _AllOf) by De Morgan's law as the opposite comparisons joined with OR, a negated |cidr value
       as (NOT net.ip_in_range_cidr(...)), and a negated value list as one != regex per value, joined with AND. A
-      condition with no opposite form raises NotImplementedError.
+      condition with no opposite form can't be written.
+    - A rule the backend can't express (a keyword, a field reference, a negated condition with no opposite form, a
+      correlation rule, and so on) raises SigmaFeatureNotSupportedByBackendError, which the backend collects when
+      collect_errors is on, so sigma-cli's -s option skips the rule. The code inside the backend raises
+      NotImplementedError, and convert_rule and convert_correlation_rule translate it (see _unsupported).
     - The notes inherited from AttackIQ say that UDM search matches only the first condition
       under a NOT and gives inconsistent results for NOT compared with !=. That is why the
       backend writes != rather than NOT wherever it can, and splits a negated value list into
@@ -433,6 +438,72 @@ class SecOpsBackend(TextQueryBackend):
 
     def __init__(self, processing_pipeline=None, **kwargs):
         super().__init__(processing_pipeline, **kwargs)
+
+    # pySigma's convert_rule collects only SigmaError when collect_errors is on (sigma/conversion/base.py, the
+    # `except SigmaError` handler in convert_rule). Any other exception, NotImplementedError included, gets a
+    # "(while <stage> rule <source>)" suffix and is raised again, so sigma-cli's -s option can't skip the rule.
+    # convert_correlation_rule has no handler at all. This backend, and pySigma's base classes, raise
+    # NotImplementedError for Sigma features that can't be written as a query, so the two overrides below turn it
+    # into SigmaFeatureNotSupportedByBackendError, which _unsupported collects and sigma-cli's -s option skips. The
+    # stage names are the three strings convert_rule puts in that suffix. Only NotImplementedError is translated;
+    # any other exception is a bug and still propagates.
+    _PYSIGMA_STAGES: ClassVar[tuple[str, ...]] = (
+        "applying processing pipeline on",
+        "converting",
+        "finalizing query for",
+    )
+
+    def _unsupported(self, rule: SigmaRule | SigmaCorrelationRule, error: NotImplementedError) -> list[Any]:
+        """Report a rule the backend can't express as a SigmaFeatureNotSupportedByBackendError.
+
+        With collect_errors on, the new error is added to self.errors and no queries are returned; otherwise it is
+        raised, with the original error as its cause. For a rule, the message is the original one without the one
+        "(while ... rule ...)" suffix that pySigma's convert_rule adds, because the new error already names the rule
+        file. The suffix is removed only when the error has exactly one argument and it is a string; a correlation
+        rule gets no suffix from pySigma, so its message is kept whole.
+
+        With collect_errors on, `errors` can hold a SigmaCorrelationRule as well as a SigmaRule, although pySigma
+        annotates it for SigmaRule only. sigma-cli reads only `rule.source` from each entry.
+        """
+        message = str(error)
+        if isinstance(rule, SigmaRule) and len(error.args) == 1 and isinstance(error.args[0], str):
+            for stage in self._PYSIGMA_STAGES:
+                suffix = f" (while {stage} rule {rule.source})"
+                if message.endswith(suffix):
+                    message = message.removesuffix(suffix)
+                    break
+        translated = SigmaFeatureNotSupportedByBackendError(message, source=rule.source)
+        if self.collect_errors:
+            translated.__cause__ = error
+            # Deliberately widens pySigma's `errors` type to hold a correlation rule (sigma-cli reads only .source).
+            self.errors.append((rule, translated))  # pyright: ignore[reportArgumentType]  # deliberate widening
+            return []
+        raise translated from error
+
+    def convert_rule(
+        self,
+        rule: SigmaRule,
+        output_format: str | None = None,
+        callback: Callable[[SigmaRule | SigmaCorrelationRule, str | None, int, Any, Any], Any] | None = None,
+    ) -> list[Any]:
+        """Convert one rule, reporting a NotImplementedError as a SigmaFeatureNotSupportedByBackendError."""
+        try:
+            return super().convert_rule(rule, output_format, callback)
+        except NotImplementedError as error:
+            return self._unsupported(rule, error)
+
+    def convert_correlation_rule(
+        self,
+        rule: SigmaCorrelationRule,
+        output_format: str | None = None,
+        method: str | None = None,
+        callback: Callable[[SigmaRule | SigmaCorrelationRule, str | None, int, Any, Any], Any] | None = None,
+    ) -> list[Any]:
+        """Convert one correlation rule, reporting a NotImplementedError like convert_rule does."""
+        try:
+            return super().convert_correlation_rule(rule, output_format, method, callback)
+        except NotImplementedError as error:
+            return self._unsupported(rule, error)
 
     def convert_value_re(self, r: SigmaRegularExpression, state: ConversionState) -> str:
         r"""Write a |re pattern for the /.../ literal without changing what it matches.

@@ -7,7 +7,7 @@ import pytest
 
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
-from sigma.exceptions import SigmaTransformationError
+from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaTransformationError
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.pipelines.secops.errors import InvalidUDMFieldError
 from sigma.pipelines.secops.mappings import sysmon_registry_event_types
@@ -229,10 +229,10 @@ detection:
     ],
     ids=["neq", "not-selection", "not-filter", "one-of-two"],
 )
-def test_a_negated_event_type_is_not_implemented(rule, output_format):
-    with pytest.raises(NotImplementedError) as excinfo:
+def test_a_negated_event_type_is_not_supported(rule, output_format):
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         _convert(rule, output_format)
-    assert str(excinfo.value) == f"{NEGATED_MESSAGE} (while applying processing pipeline on rule None)"
+    assert str(excinfo.value) == f"{NEGATED_MESSAGE}"
 
 
 @pytest.mark.parametrize("output_format", ["default", "yara_l"])
@@ -340,9 +340,9 @@ def test_every_condition_of_a_list_is_checked_for_negation(conditions, message, 
     if message is None:
         assert len(_convert(rule, output_format)) == 2
         return
-    with pytest.raises(NotImplementedError) as excinfo:
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         _convert(rule, output_format)
-    assert str(excinfo.value) == f"{message} (while applying processing pipeline on rule None)"
+    assert str(excinfo.value) == f"{message}"
 
 
 @pytest.mark.parametrize("output_format", ["default", "yara_l"])
@@ -350,9 +350,9 @@ def test_a_double_negation_is_rejected_too(output_format):
     rule = RULE.format(category="registry_set", value="SetValue").replace(
         "condition: selection", "condition: not (not selection)"
     )
-    with pytest.raises(NotImplementedError) as excinfo:
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         _convert(rule, output_format)
-    assert str(excinfo.value) == f"{NEGATED_MESSAGE} (while applying processing pipeline on rule None)"
+    assert str(excinfo.value) == f"{NEGATED_MESSAGE}"
 
 
 @pytest.mark.parametrize("output_format", ["default", "yara_l"])

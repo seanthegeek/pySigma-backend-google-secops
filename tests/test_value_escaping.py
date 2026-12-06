@@ -294,9 +294,7 @@ def test_regex_quote_escape_is_rejected(value, condition, output_format):
     assert str(excinfo.value) == QE_ERROR
 
 
-KEYWORD_ERROR = (
-    "Keyword searches (values without a field name) aren't supported by the SecOps backend (while converting rule None)"
-)
+KEYWORD_ERROR = "Keyword searches (values without a field name) aren't supported by the SecOps backend"
 
 
 @FORMATS
@@ -312,7 +310,7 @@ KEYWORD_ERROR = (
 )
 def test_keywords_are_rejected(keywords, condition, output_format):
     """#25: keywords were quoted twice in UDM output, and became "$event1.None" in YARA-L."""
-    with pytest.raises(NotImplementedError) as excinfo:
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         _convert(keywords, condition, output_format)
     assert str(excinfo.value) == KEYWORD_ERROR
 

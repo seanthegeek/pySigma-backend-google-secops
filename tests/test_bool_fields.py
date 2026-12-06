@@ -223,5 +223,6 @@ def test_the_field_used_in_these_tests_is_a_bool_in_the_schema() -> None:
 def test_a_boolean_on_a_string_field_still_takes_the_generic_path() -> None:
     # Only bool fields have a writer for a boolean value: another field keeps the existing error (#89 covers the
     # enum case).
-    with pytest.raises(NotImplementedError, match="Boolean value"):
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         _convert("Image: true", "sel", "default")
+    assert str(excinfo.value) == "Boolean value True not supported by the backend."
