@@ -339,6 +339,15 @@ _INTEGRITY_LEVEL_FIELD = "integrity_level_rid"
 _PLAIN_NUMBER = re.compile(r"0|[1-9][0-9]*")
 
 
+# The names and SIDs for the error message, built from the table so they can't go stale: names with a capital first
+# letter and SIDs in upper case, each in the table's order.
+_NAMES = tuple(key.capitalize() for key in integrity_level_rids if not key.startswith("s-1-16-"))
+_SIDS = tuple(key.upper() for key in integrity_level_rids if key.startswith("s-1-16-"))
+# More digits than any number the field can hold (a uint64 has 20), so a longer string is never turned into a number
+# here, and the backend's own "too large" error still reaches the rule's author.
+_MAX_MERGED_DIGITS = 20
+
+
 @dataclass
 class ConvertIntegrityLevelTransformation(DetectionItemTransformation):
     """Turns integrity level names and SIDs into the numbers UDM stores, on fields named `integrity_level_rid`.
@@ -349,15 +358,31 @@ class ConvertIntegrityLevelTransformation(DetectionItemTransformation):
     after the field mappings, so `IntegrityLevel`, `principal.process.integrity_level_rid` and
     `target.process.parent_process.integrity_level_rid` are all converted.
 
-    Only a plain ASCII string is looked up, without regard to case. A string of plain decimal digits and an empty string
-    are left for the backend's number writer. Any other string raises `SigmaTransformationError`: another name, a
-    wildcard (also from `|contains`, `|startswith` and `|endswith`), a placeholder, a `|cased` string, a number with a
-    leading zero or a sign, and non-ASCII text. Values that are not strings (numbers, `null`, `|exists`, comparisons,
-    regular expressions, `|cidr`, booleans, field references, expansions) are left alone, so the backend writes them or
-    gives its own error.
+    Only a plain ASCII string is looked up, without regard to case. A string of plain decimal digits and an empty
+    string (cased or not) are left for the backend's number writer. Any other string raises
+    `SigmaTransformationError`: another name, a wildcard (also from `|contains`, `|startswith` and `|endswith`), a
+    placeholder, a `|cased` string, a number with a leading zero or a sign, and non-ASCII text. Values that are not
+    strings (numbers, `null`, `|exists`, comparisons, regular expressions, `|cidr`, booleans, field references,
+    expansions) are left alone, so the backend writes them or gives its own error.
 
-    Several values that give the same number become one value, in the order they first appear, also with `|all`.
+    Several values that stand for the same number become one value, in the order they first appear, also with `|all`.
+    That covers a converted name or SID, a number (`12288`) and a string of plain digits (`'12288'`), so `[High, 12288]`
+    gives one `= 12288`. A string of plain digits is compared by its whole-number value, so a digit string too large for
+    the field still reaches the backend's own error. Other values that are passed on (`null`, `''`, `|exists`,
+    comparisons, regular expressions and so on) are not merged.
     """
+
+    @staticmethod
+    def _number_of(value: SigmaType) -> int | None:
+        """The whole number a passed-on value stands for, or None when it isn't one that can be merged."""
+        if isinstance(value, SigmaNumber):
+            number = value.number
+            return int(number) if number == int(number) else None
+        if type(value) is SigmaString and value.s and all(isinstance(part, str) for part in value.s):
+            plain = value.to_plain()
+            if len(plain) <= _MAX_MERGED_DIGITS and plain.isascii() and _PLAIN_NUMBER.fullmatch(plain):
+                return int(plain)
+        return None
 
     def apply_detection_item(self, detection_item: SigmaDetectionItem) -> SigmaDetectionItem | None:
         field = detection_item.field
@@ -367,25 +392,40 @@ class ConvertIntegrityLevelTransformation(DetectionItemTransformation):
         seen: set[int] = set()
         modified = False
         for value in detection_item.value:
-            # An exact type check: SigmaCasedString is a subclass of SigmaString, and it is rejected, not looked up.
             if not isinstance(value, SigmaString):
+                number = self._number_of(value)
+                if number is not None and number in seen:
+                    modified = True
+                    continue
+                if number is not None:
+                    seen.add(number)
+                results.append(value)
+                continue
+            # An empty string, cased or not, has no case to keep: it is passed on for the number writer, as `''` is.
+            if not value.s:
                 results.append(value)
                 continue
             plain = value.to_plain()
-            if type(value) is SigmaString and not value.s:
-                results.append(value)
-                continue
+            # An exact type check: SigmaCasedString is a subclass of SigmaString, and it is rejected, not looked up.
+            # The other two clauses can't change an outcome today, because the table lookup rejects such a string
+            # anyway. They stay as a defence, so the lookup is never the only thing between a placeholder or non-ASCII
+            # text and the table.
             is_plain = type(value) is SigmaString and all(isinstance(part, str) for part in value.s) and plain.isascii()
             if is_plain and _PLAIN_NUMBER.fullmatch(plain):
+                number = self._number_of(value)
+                if number is not None and number in seen:
+                    modified = True
+                    continue
+                if number is not None:
+                    seen.add(number)
                 results.append(value)
                 continue
             rid = integrity_level_rids.get(plain.lower()) if is_plain else None
             if rid is None:
                 raise SigmaTransformationError(
-                    f"The value {plain!r} can't be used on {field!r}: write an integrity level name (Untrusted, Low, "
-                    "Medium, High, System, Protected), a SID (S-1-16-0, S-1-16-4096, S-1-16-8192, S-1-16-8448, "
-                    "S-1-16-12288, S-1-16-16384, S-1-16-20480) or the RID as a number, without wildcards or the "
-                    "cased modifier",
+                    f"The value {plain!r} can't be used on {field!r}: write an integrity level name ("
+                    f"{', '.join(_NAMES)}), a SID ({', '.join(_SIDS)}) or the RID as a number, without wildcards or "
+                    "the cased modifier",
                     source=detection_item.source,
                 )
             modified = True

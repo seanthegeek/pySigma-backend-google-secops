@@ -14,7 +14,10 @@ from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaRuleLocation, SigmaTransformationError
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.pipelines.secops.mappings import integrity_level_rids
-from sigma.rule import SigmaRule
+from sigma.pipelines.secops.transformations import ConvertIntegrityLevelTransformation
+from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
+from sigma.rule import SigmaDetectionItem, SigmaRule
+from sigma.types import SigmaNumber, SigmaString, SigmaType
 from tests.query_oracle import disagreements
 
 FORMATS = pytest.mark.parametrize("output_format", ["default", "yara_l"])
@@ -140,6 +143,20 @@ def test_every_name_and_sid_becomes_its_number(text: str, output_format: str) ->
             f"{FIELD} != 16384 AND {FIELD} != 12288 AND {FIELD} != 8192",
         ),
         ("IntegrityLevel|all: [High, S-1-16-12288]", *_is("12288")),
+        # A number or a string of digits for the same level is merged with the name too, whichever comes first.
+        ("IntegrityLevel: [High, 12288]", *_is("12288")),
+        ("IntegrityLevel: [High, '12288']", *_is("12288")),
+        ("IntegrityLevel: [12288, High]", *_is("12288")),
+        ("IntegrityLevel: ['12288', High]", *_is("12288")),
+        ("IntegrityLevel: [12288, S-1-16-12288]", *_is("12288")),
+        ("IntegrityLevel: [12288, '12288', 12288]", *_is("12288")),
+        (
+            "IntegrityLevel: [High, 12288, System, '16384', 8192]",
+            f"({FIELD} = 12288 OR {FIELD} = 16384 OR {FIELD} = 8192)",
+            f"{FIELD} != 12288 AND {FIELD} != 16384 AND {FIELD} != 8192",
+        ),
+        ("IntegrityLevel|all: [High, 12288]", *_is("12288")),
+        ("IntegrityLevel|all: ['12288', S-1-16-12288]", *_is("12288")),
         (
             "IntegrityLevel|all: [High, System]",
             f"{FIELD} = 12288 AND {FIELD} = 16384",
@@ -167,10 +184,12 @@ def test_conversion(
         ("IntegrityLevel: 0", *_is("0")),
         ("IntegrityLevel: null", *_is("0")),
         ("IntegrityLevel: ''", *_is("0")),
+        # An empty string has no case to keep, so the cased modifier doesn't reject it.
+        ("IntegrityLevel|cased: ''", *_is("0")),
         ("IntegrityLevel|exists: true", f"{FIELD} != 0", f"{FIELD} = 0"),
         ("IntegrityLevel|exists: false", *_is("0")),
         ("IntegrityLevel|gte: 12288", f"{FIELD} >= 12288", f"{FIELD} < 12288"),
-        # A number and a name for the same level aren't merged: only converted values are.
+        # Two different numbers are both kept.
         (
             "IntegrityLevel: [12288, 8192]",
             f"({FIELD} = 12288 OR {FIELD} = 8192)",
@@ -237,6 +256,7 @@ REJECTED = {
     "endswith": ("IntegrityLevel|endswith: High", _message("*High")),
     "cased": ("IntegrityLevel|cased: High", _message("High")),
     "cased digits": ("IntegrityLevel|cased: '12288'", _message("12288")),
+    "placeholder": ("IntegrityLevel|expand: '%x%'", _message("%x%")),
     # A long s (U+017F) lower-cases to itself and not to "s", so it doesn't spell System or Low.
     "non-ASCII": ("IntegrityLevel: 'Syſtem'", _message("Syſtem")),
     "one bad value in a list": ("IntegrityLevel: [High, 'Medium Plus', System]", _message("Medium Plus")),
@@ -280,6 +300,17 @@ BACKEND_REJECTED = {
     "cidr": ("IntegrityLevel|cidr: 10.0.0.0/8", _not_numeric("SigmaCIDRExpression")),
     "boolean": ("IntegrityLevel: true", _not_numeric("SigmaBool")),
     "field reference": ("IntegrityLevel|fieldref: User", _not_numeric("SigmaFieldReference")),
+    # A digit string too large for the field isn't merged or turned into a number: the backend's error reaches the rule.
+    "too large": (
+        "IntegrityLevel: ['99999999999999999999999', High]",
+        f"Value '99999999999999999999999' can't be used on the numeric field {FIELD!r} (uint64): it is larger than "
+        "18446744073709551615, the largest value the field's type can hold",
+    ),
+    "very long digit string": (
+        f"IntegrityLevel: ['{'9' * 5000}', High]",
+        f"Value '{'9' * 5000}' can't be used on the numeric field {FIELD!r} (uint64): it is larger than "
+        "18446744073709551615, the largest value the field's type can hold",
+    ),
     # The names inside an expansion aren't converted: pySigma expands them after this step.
     "windash": (
         "IntegrityLevel|windash: High",
@@ -310,11 +341,32 @@ def test_only_integrity_level_fields_are_converted(output_format: str) -> None:
     )
 
 
-@FORMATS
-def test_a_field_that_only_ends_like_it_is_not_converted(output_format: str) -> None:
-    # The last dot-separated part must be the whole name, and an unknown name is refused by the field check.
-    with pytest.raises(Exception, match="not a valid UDM field"):
-        _convert("principal.process.not_integrity_level_rid: High", "sel", output_format)
+def _apply_transformation(field: str, value: str) -> list[SigmaType]:
+    """Run only `ConvertIntegrityLevelTransformation` on a rule whose one condition is `field: value`."""
+    rule = SigmaRule.from_yaml(
+        f"title: t\nlogsource:\n    category: process_creation\ndetection:\n    sel:\n        {field}: {value}\n"
+        "    condition: sel\n"
+    )
+    ProcessingPipeline([ProcessingItem(ConvertIntegrityLevelTransformation())]).apply(rule)
+    item = rule.detection.detections["sel"].detection_items[0]
+    assert isinstance(item, SigmaDetectionItem)
+    return item.value
+
+
+@pytest.mark.parametrize("field", ["integrity_level_rid", "principal.process.integrity_level_rid"])
+def test_a_field_whose_last_part_is_the_name_is_converted(field: str) -> None:
+    assert _apply_transformation(field, "High") == [SigmaNumber(12288)]
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["principal.process.not_integrity_level_rid", "not_integrity_level_rid", "integrity_level_rid.other"],
+)
+def test_a_field_that_only_ends_like_it_is_not_converted(field: str) -> None:
+    # The last dot-separated part must be the whole name: an `endswith` check would convert the first two.
+    value = _apply_transformation(field, "High")
+    assert value == [SigmaString("High")]
+    assert type(value[0]) is SigmaString
 
 
 @FORMATS
@@ -364,6 +416,7 @@ EVENTS: list[dict[str, str | int]] = [
         "IntegrityLevel: Untrusted",
         "IntegrityLevel: [System, High, S-1-16-16384]",
         "IntegrityLevel: [High, S-1-16-12288]",
+        "IntegrityLevel: [High, 12288, System]",
         "IntegrityLevel: [Low, S-1-16-4096, Medium]",
         "IntegrityLevel|all: [High, S-1-16-12288]",
         "IntegrityLevel: '12288'",

@@ -197,8 +197,8 @@ by AttackIQ as `pysigma-backend-secops`.
   On SigmaHQ's `rules/` directory at commit 9688134, 72 conversions change (36 rules, in both output formats). In 10
   rules a list of ports on `target.port` is written as `=` or `!=` comparisons instead of regular expressions. 26 rules
   that test `IntegrityLevel` (`High`, `System`, `Medium`), which is mapped to the `uint64` field
-  `target.process.integrity_level_rid`, are written as number comparisons instead of regular expressions that SecOps
-  rejects: the names and SIDs become Google's numbers
+  `target.process.integrity_level_rid`, are written as number comparisons instead of quoted strings or regular
+  expressions that SecOps rejects: the names and SIDs become Google's numbers
   ([#92](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/92)). No rule there uses `|lt`, `|lte`,
   `|gt` or `|gte`, so the handling of comparisons changes none of them.
 - A number on a string field, and on a grouped field whose members are all strings, is written as a quoted string

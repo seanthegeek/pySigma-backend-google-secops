@@ -152,9 +152,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   5. checks field names against the UDM schema;
   6. on a field whose name ends in `integrity_level_rid` (`IntegrityLevel`, or the UDM field written directly), turns
      the six integrity level names and seven `S-1-16-` SIDs into the number UDM stores, ignoring case
-     (`ConvertIntegrityLevelTransformation`, using `integrity_level_rids` in `mappings.py`), and writes values that give
-     the same number once. Digit strings, numbers, `''`, `null`, `|exists` and comparisons go on to the numeric
-     writer; any other string is an error;
+     (`ConvertIntegrityLevelTransformation`, using `integrity_level_rids` in `mappings.py`), and writes values that
+     stand for the same number once, whether a name, a SID, a number or a string of plain digits. Digit strings,
+     numbers, `''`, `null`, `|exists` and comparisons go on to the numeric writer; any other string is an error;
   7. converts enum values;
   8. in values of fields mapped to the UDM `hash` field (`Hashes`, `md5`, `sha1`, `sha256`, `sha512`, `imphash`),
      keeps only the part after the last `|`. This turns `MD5|abc` into `abc`; values written as `ALGO=value`
