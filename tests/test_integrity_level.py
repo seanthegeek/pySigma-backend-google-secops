@@ -205,6 +205,60 @@ def test_other_values_are_left_for_the_number_writer(
     )
 
 
+def _inexact(text: str) -> str:
+    return (
+        f"Value {text!r} can't be used on the numeric field {FIELD!r} (uint64): the number is too large for pySigma to "
+        "hold as a whole number, so it was read as an inexact floating-point number; quote it in the rule so its exact "
+        "digits are used"
+    )
+
+
+def _too_large(text: str) -> str:
+    return (
+        f"Value {text!r} can't be used on the numeric field {FIELD!r} (uint64): it is larger than "
+        "18446744073709551615, the largest value the field's type can hold"
+    )
+
+
+# A number that pySigma read inexactly (as a float) is never merged with the whole number it rounds to: merging would
+# drop a value the backend rejects, and the outcome would depend on the order.
+NOT_MERGED = {
+    "above 2^53": ("IntegrityLevel: [9007199254740992, 9007199254740993]", _inexact("9007199254740992.0")),
+    "above 2^53, reversed": ("IntegrityLevel: [9007199254740993, 9007199254740992]", _inexact("9007199254740992.0")),
+    "above 2^53, all": ("IntegrityLevel|all: [9007199254740992, 9007199254740993]", _inexact("9007199254740992.0")),
+    "above 2^63": ("IntegrityLevel: [10000000000000000000, 10000000000000000001]", _inexact("1e+19")),
+    "21 digits": (
+        "IntegrityLevel: ['123456789012345678901', '123456789012345678901']",
+        _too_large("123456789012345678901"),
+    ),
+}
+
+
+@FORMATS
+@pytest.mark.parametrize("condition", CONDITIONS)
+@pytest.mark.parametrize("row", NOT_MERGED)
+def test_an_inexact_or_too_large_number_is_not_merged(row: str, condition: str, output_format: str) -> None:
+    sel, message = NOT_MERGED[row]
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
+        _convert(sel, condition, output_format)
+    assert str(error.value) == message
+
+
+@FORMATS
+@pytest.mark.parametrize(
+    ("sel", "number"),
+    [
+        # pySigma keeps 12288.0 as the int 12288, so it is the same number as High.
+        ("IntegrityLevel: [12288.0, High]", "12288"),
+        ("IntegrityLevel: [High, 12288.0]", "12288"),
+        # 20 digits is the longest string that is compared by value.
+        ("IntegrityLevel: ['18446744073709551615', '18446744073709551615']", "18446744073709551615"),
+    ],
+)
+def test_exact_whole_numbers_are_merged(sel: str, number: str, output_format: str) -> None:
+    assert _convert(sel, "sel", output_format) == _expected(f"{FIELD} = {number}", output_format)
+
+
 @FORMATS
 @pytest.mark.parametrize(
     ("sel", "positive"),

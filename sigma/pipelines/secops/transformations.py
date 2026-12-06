@@ -343,8 +343,8 @@ _PLAIN_NUMBER = re.compile(r"0|[1-9][0-9]*")
 # letter and SIDs in upper case, each in the table's order.
 _NAMES = tuple(key.capitalize() for key in integrity_level_rids if not key.startswith("s-1-16-"))
 _SIDS = tuple(key.upper() for key in integrity_level_rids if key.startswith("s-1-16-"))
-# More digits than any number the field can hold (a uint64 has 20), so a longer string is never turned into a number
-# here, and the backend's own "too large" error still reaches the rule's author.
+# As many digits as the largest number the field can hold (a uint64 has 20), so a longer string is never turned into a
+# number here, and the backend's own "too large" error still reaches the rule's author.
 _MAX_MERGED_DIGITS = 20
 
 
@@ -361,23 +361,26 @@ class ConvertIntegrityLevelTransformation(DetectionItemTransformation):
     Only a plain ASCII string is looked up, without regard to case. A string of plain decimal digits and an empty
     string (cased or not) are left for the backend's number writer. Any other string raises
     `SigmaTransformationError`: another name, a wildcard (also from `|contains`, `|startswith` and `|endswith`), a
-    placeholder, a `|cased` string, a number with a leading zero or a sign, and non-ASCII text. Values that are not
-    strings (numbers, `null`, `|exists`, comparisons, regular expressions, `|cidr`, booleans, field references,
-    expansions) are left alone, so the backend writes them or gives its own error.
+    placeholder, a `|cased` string, a quoted number with a leading zero or a sign, and non-ASCII text. Values that
+    are not strings (numbers, `null`, `|exists`, comparisons, regular expressions, `|cidr`, booleans, field
+    references, expansions) are left alone, so the backend writes them or gives its own error.
 
-    Several values that stand for the same number become one value, in the order they first appear, also with `|all`.
-    That covers a converted name or SID, a number (`12288`) and a string of plain digits (`'12288'`), so `[High, 12288]`
-    gives one `= 12288`. A string of plain digits is compared by its whole-number value, so a digit string too large for
-    the field still reaches the backend's own error. Other values that are passed on (`null`, `''`, `|exists`,
-    comparisons, regular expressions and so on) are not merged.
+    Names, SIDs, numbers and strings of plain digits that stand for the same number are written once, in the order
+    they first appear, also with `|all`, so `[High, 12288]` gives one `= 12288`. Only an exact whole number merges: a
+    float is never merged, so a number above 2^53 that pySigma read inexactly still reaches the backend's error. A
+    string of plain digits is compared by its whole-number value, and one too large for the field still reaches the
+    backend's own error. `''`, `null`, `|exists` and comparisons are passed on to the numeric writer and never
+    merged.
     """
 
     @staticmethod
     def _number_of(value: SigmaType) -> int | None:
         """The whole number a passed-on value stands for, or None when it isn't one that can be merged."""
         if isinstance(value, SigmaNumber):
-            number = value.number
-            return int(number) if number == int(number) else None
+            # pySigma 2.2.0 keeps an int whenever the value is exact (SigmaNumber in sigma/types.py: 12288.0 arrives as
+            # the int 12288). A float is a fraction, or a whole number above 2^53 that lost its last digits, and the
+            # backend must see that one to give its error, so a float is never merged.
+            return value.number if isinstance(value.number, int) else None
         if type(value) is SigmaString and value.s and all(isinstance(part, str) for part in value.s):
             plain = value.to_plain()
             if len(plain) <= _MAX_MERGED_DIGITS and plain.isascii() and _PLAIN_NUMBER.fullmatch(plain):

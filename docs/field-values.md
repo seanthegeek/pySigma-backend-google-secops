@@ -77,18 +77,17 @@ page lists these as the values of "Mandatory Label", and the
 for it, so UDM may never hold 8448, and a rule that asks for it may match nothing.
 
 - Case doesn't matter, as everywhere in Sigma, but only ASCII letters count.
-- Values in one list that stand for the same number become one condition, in the order they first appear, also with
-  `|all`. A name, a SID, a number and a string of plain digits all count: `[High, S-1-16-12288, 12288, '12288']`
-  becomes a single `= 12288`. A digit string is compared by its whole-number value, and one too large for the field
-  is not merged and gets the numeric field's own error.
-- A number, a string of plain digits (`'12288'`), `''` (cased or not), `null` and `|exists` go on to the numeric
-  writer unchanged, and so do comparisons (`IntegrityLevel|gte: 12288` gives `>= 12288`). Only the values above, which
-  stand for a number, are merged; these others are not.
+- Names, SIDs, numbers and strings of plain digits that stand for the same number are written once, in the order
+  they first appear, also with `|all`: `[High, S-1-16-12288, 12288, '12288']` becomes a single `= 12288`. A digit
+  string is compared by its whole-number value, and one too large for the field still reaches the numeric field's
+  own error. `''` (cased or not), `null`, `|exists` and comparisons (`IntegrityLevel|gte: 12288` gives
+  `>= 12288`) go on to the numeric writer and are never merged.
 - Negation works. A name and its SID give one number, so `not High` is `!= 12288`.
 - These are errors: any other name (`AppContainer`, `Medium Plus`), any other SID, a wildcard (also from `|contains`,
-  `|startswith` and `|endswith`), the `cased` modifier on any text but `''`, a placeholder, a number with a leading
-  zero or a sign, and non-ASCII text. The message lists what is accepted. Other value kinds (`|re`, `|cidr`,
-  booleans, field references) get the numeric field's own error.
+  `|startswith` and `|endswith`), the `cased` modifier on any text but `''`, a placeholder, a quoted number with a
+  leading zero or a sign, and non-ASCII text. The message lists what is accepted. Other value kinds (`|re`, `|cidr`,
+  booleans, field references) get the numeric field's own error. A value written without quotes is read by YAML
+  first: `-5` gets the numeric field's own error, `+5` is `= 5`, `017` is `= 15` and `0x3000` is `= 12288`.
 
 **`Untrusted` also matches events that have no integrity level.** It is written `= 0`, and an unset numeric field
 reads as 0 ([the caveat on the numeric page](numeric-and-boolean-fields.md)). Those events include `PROCESS_LAUNCH`

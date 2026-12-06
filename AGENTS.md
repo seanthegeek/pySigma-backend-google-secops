@@ -152,9 +152,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   5. checks field names against the UDM schema;
   6. on a field whose name ends in `integrity_level_rid` (`IntegrityLevel`, or the UDM field written directly), turns
      the six integrity level names and seven `S-1-16-` SIDs into the number UDM stores, ignoring case
-     (`ConvertIntegrityLevelTransformation`, using `integrity_level_rids` in `mappings.py`), and writes values that
-     stand for the same number once, whether a name, a SID, a number or a string of plain digits. Digit strings,
-     numbers, `''`, `null`, `|exists` and comparisons go on to the numeric writer; any other string is an error;
+     (`ConvertIntegrityLevelTransformation`, using `integrity_level_rids` in `mappings.py`), and writes names, SIDs,
+     numbers and strings of plain digits that stand for the same number once (an exact whole number only; a float
+     is never merged). `''`, `null`, `|exists` and comparisons go on to the numeric writer and are never merged; any
+     other string is an error;
   7. converts enum values;
   8. in values of fields mapped to the UDM `hash` field (`Hashes`, `md5`, `sha1`, `sha256`, `sha512`, `imphash`),
      keeps only the part after the last `|`. This turns `MD5|abc` into `abc`; values written as `ALGO=value`
@@ -643,7 +644,9 @@ These rules come from bugs that reviews found in this package.
   Python's `re`. A pattern that engine can't compile, or that can't be encoded as UTF-8 (a lone surrogate), raises
   `SigmaFeatureNotSupportedByBackendError`. Elsewhere the package's own regexes have fixed patterns:
   `FIELD_NAME_PATTERN` in `sigma/backends/secops/secops.py`, and `_EVENT_TYPE_NAME`, `_EVENT_TYPE_CONDITION`,
-  `_RULE_NAME_OTHER_CHARS` and `_ATTACK_TECHNIQUE` in `sigma/pipelines/secops/postprocessing.py`.
+  `_RULE_NAME_OTHER_CHARS` and `_ATTACK_TECHNIQUE` in `sigma/pipelines/secops/postprocessing.py`, `_PLAIN_NUMBER` in
+  `sigma/pipelines/secops/transformations.py`, and `_INTEGER_TEXT` and `_DECIMAL_TEXT` in
+  `sigma/backends/secops/secops.py`.
 - **Escaping:** the code that writes text from a rule's values into the query, all in
   `sigma/backends/secops/secops.py` unless noted (the same list is in a comment above the helpers there):
   - a string value without wildcards: `_string_literal`, a double-quoted string escaping `\` and `"`, written by
