@@ -145,14 +145,14 @@ detection:
     assert first == [
         '(metadata.event_type = "FILE_OPEN" OR metadata.event_type = "PROCESS_OPEN"'
         ' OR metadata.event_type = "REGISTRY_UNCATEGORIZED" OR metadata.event_type = "USER_RESOURCE_ACCESS")'
-        " AND (metadata.product_event_type = 4663)"
+        ' AND (metadata.product_event_type = "4663" nocase)'
     ]
     assert second == [
         '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n\n  events:\n'
         '    ($event1.metadata.event_type = "FILE_OPEN" OR $event1.metadata.event_type = "PROCESS_OPEN"'
         ' OR $event1.metadata.event_type = "REGISTRY_UNCATEGORIZED"'
         ' OR $event1.metadata.event_type = "USER_RESOURCE_ACCESS")\n'
-        "    ($event1.metadata.product_event_type = 4663)\n\n  condition:\n    $event1\n}\n    "
+        '    ($event1.metadata.product_event_type = "4663" nocase)\n\n  condition:\n    $event1\n}\n    '
     ]
 
 
@@ -339,7 +339,7 @@ print(
 EXPECTED_ORDER_OUTPUT = (
     '(metadata.event_type = "FILE_OPEN" OR metadata.event_type = "PROCESS_OPEN"'
     ' OR metadata.event_type = "REGISTRY_UNCATEGORIZED" OR metadata.event_type = "USER_RESOURCE_ACCESS")'
-    " AND (metadata.product_event_type = 4663)"
+    ' AND (metadata.product_event_type = "4663" nocase)'
 )
 # FILE_CREATION is the alphabetically first of the five event types, so its mappings win: Image becomes
 # target.process.file.full_path (PROCESS_LAUNCH would give principal.process.file.full_path). The file mappings have
@@ -610,11 +610,11 @@ detection:
 @pytest.mark.parametrize("prepend_metadata", [True, False])
 def test_windows_service_with_an_unmapped_event_id_writes_no_prefix(prepend_metadata):
     assert _convert_source(UNMAPPED_EVENT_ID, "default", prepend_metadata) == [
-        'metadata.product_event_type = 99999 AND principal.hostname = "h" nocase'
+        'metadata.product_event_type = "99999" nocase AND principal.hostname = "h" nocase'
     ]
     assert _convert_source(UNMAPPED_EVENT_ID, "yara_l", prepend_metadata) == [
         YARA_L_NO_TYPE_TEMPLATE.format(
-            events='$event1.metadata.product_event_type = 99999 AND $event1.principal.hostname = "h" nocase'
+            events='$event1.metadata.product_event_type = "99999" nocase AND $event1.principal.hostname = "h" nocase'
         )
     ]
 

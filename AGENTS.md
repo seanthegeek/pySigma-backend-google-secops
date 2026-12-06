@@ -76,14 +76,16 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
     (De Morgan's laws), cancels a double negation, and turns a negated expansion (`|windash`, `|base64offset`) into
     an AND of negated values, until each negation applies to one field condition or one value list.
     `convert_condition_field_eq_val(cond, state, negated)` is the only place a field condition is negated: the value
-    writers in `_field_condition` return a `_Comparison`, written with the opposite operator when negated, an
-    `_AnyOf` (several names on an enum field), written as `(field = "A" OR field = "B")` and when negated as
-    `field != "A" AND field != "B"`, or a `_FunctionCall` (`|cidr`), written as `(NOT ...)`. A value whose writer
-    returns plain text (a query expression) raises `NotImplementedError` when negated. A negated value list goes
-    through `convert_condition_as_in_not_expression`. A condition a pipeline removed (`None` in the tree) is left out,
-    negated or not, as pySigma's base backend does.
+    writers in `_field_condition` return a `_Comparison`, written with the opposite operator when negated, a
+    `_BoolComparison` (a bool field), written with the opposite literal, an `_AnyOf` (several names on an enum field),
+    written as `(field = "A" OR field = "B")` and when negated as `field != "A" AND field != "B"`, an `_AllOf` (a
+    comparison on a numeric field that also needs `field != 0`), written as `(field < N AND field != 0)` and when
+    negated as `(field >= N OR field = 0)`, or a `_FunctionCall` (`|cidr`), written as `(NOT ...)`. A value whose writer
+    returns plain text (a query expression) raises `NotImplementedError` when negated. A negated value list goes through
+    `convert_condition_as_in_not_expression`. A condition a pipeline removed (`None` in the tree) is left out, negated
+    or not, as pySigma's base backend does.
   - Enum fields: `_field_condition` sends a condition on a field whose type in the UDM schema is an enum (looked up
-    with `udm_field_type`) to `_enum_condition`, which never writes a regular expression or `nocase`. It matches the
+    with `value_type`) to `_enum_condition`, which never writes a regular expression or `nocase`. It matches the
     rule's value against the field's enum names and writes each matching name as `field = "NAME"`, in the schema's
     order, in parentheses joined with OR when there are several. A value list on an enum field is kept off the list
     writers by the `decide_convert_condition_as_in_expression` override, so each value comes back through
@@ -94,6 +96,42 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
     treats an unset enum field as holding its first name. That rests on a tenant check of `network.ip_protocol` only
     (#55: `= ""` doesn't compile, and `= "UNKNOWN_IP_PROTOCOL"` finds events with no protocol) and on Google's pages,
     quoted in `_enum_condition`'s docstring.
+  - Numeric fields: `_field_condition` sends a condition on a field whose type in the UDM schema is `int32`,
+    `int64`, `uint32`, `uint64`, `float` or `double` to `_number_condition`, which writes
+    `field <operator> <number>` in plain decimal digits, never quoted, a regular expression or `nocase`: SecOps
+    rejects a quoted value and a regular expression there (#55, #83). The number text must fully match
+    `_INTEGER_TEXT` (or `_DECIMAL_TEXT` on a float or double field) and lie within the type's range
+    (`INTEGER_MAXIMUMS` and `FLOAT_MAXIMUMS` in `field_types.py`); negative numbers, and whole numbers above 2^53
+    that pySigma read as inexact floats, are rejected. `null`, an empty string and `|exists` compare with 0, the zero
+    value Google documents for numbers; a tenant check of `target.port` (#55) confirmed that `= 0` finds events
+    without the field and `!= 0` every event with it, in UDM search and YARA-L. The same tenant check showed that a
+    comparison treats an unset field as 0 (`target.port < 1` returns events without a port), while a Sigma
+    comparison doesn't match a missing field. So `_number_comparison` treats 0 as "not set", using the values the
+    field's type can hold (`INTEGER_MINIMUMS` and `INTEGER_MAXIMUMS`, or plus and minus `FLOAT_MAXIMUMS`): a
+    comparison whose range includes 0 gets an extra `field != 0` (an `_AllOf`; `field != 0` alone for `|gte: 0`
+    on an unsigned field only), and one whose range holds only 0, or nothing, is rejected (on an unsigned field
+    `|lt: 0`, `|lt: 1` and `|lte: 0`; on any field `|gt` of the type's largest value). Signed fields can hold
+    negative values, so `|lt: 0` there is `field < 0` and `|gte: 0` is `(field >= 0 AND field != 0)`. Value lists
+    and expansions go value by value, as on enum fields.
+  - Boolean fields (#93): `_field_condition` sends a condition on a `bool` field to `_bool_condition`, which returns
+    a `_BoolComparison` (`field = true` or `field = false`). Negation flips the literal, because `!=` is never written
+    with a bool; `convert_condition_field_eq_val` is still the only place that negates. `true` and the strings
+    `'true'` and `'false'` (ASCII, any case) are those literals; `false`, `null`, an empty string and
+    `|exists: false` are `= false`, Google's documented zero value for a bool, and `|exists: true` is `= true`. A
+    tenant check of `network.is_proxy` (#55) confirmed that `= false` finds events where it is unset, `= true` finds
+    only events where it is true, and a quoted `"true"` is rejected. Every other value is rejected. Lists and
+    expansions go value by value. No Sigma field mapping targets a `bool` field.
+  - A number on a string field, or a grouped field whose members are all strings (#84): `_field_condition` sends a
+    `SigmaNumber` or `SigmaCompareExpression` on a field whose `value_kind` is `"string"` to
+    `_number_on_string_field`, which writes the digits as a quoted string with `nocase`, like the same digits quoted in
+    the rule, rejects a comparison, and rejects a float Python writes in exponent form or one pySigma read inexactly
+    from a whole number above 2^53. It is a branch, not a
+    `_TYPED_WRITERS` entry, because a `"string"` entry would also take string lists off the list writers (#28, #18).
+  - The enum, numeric and bool kinds are dispatched through `_TYPED_WRITERS` (field kind to writer). It is read by
+    the only two gates to a value writer: the top of `_field_condition` and
+    `decide_convert_condition_as_in_expression`, which
+    returns False for every kind in the table. A grouped name such as `process_id` takes its members' shared kind
+    (`value_type` and `value_kind` in `field_types.py`); in the bundled schema all members are strings.
   - `output_format_processing_pipeline` adds the YARA-L pipeline when the `yara_l` format is requested.
   - It does not add the SecOps pipeline by itself (`requires_pipeline = True`). Callers pass
     `secops_udm_pipeline()`, or `-p secops_udm` in sigma-cli.
@@ -142,8 +180,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
     `event_types` value replaces both; `SetRuleEventSourceTransformation` in `transformations.py` handles that value;
   - `utils.py`: `get_rule_detection_fields`;
   - `field_types.py`: `udm_field_type()`, which finds a UDM field's type (string, number, enum, and so on) in the
-    schema, and the `$event1.` prefix helper; `validators.py` uses it to check field names, and the backend uses it
-    to find enum fields;
+    schema, and the `$event1.` prefix helper; `validators.py` uses it to check field names. `value_type()` and
+    `value_kind()` give a grouped name its members' shared type, and the backend uses them to find enum, numeric,
+    bool and string fields. `INTEGER_MAXIMUMS` and `FLOAT_MAXIMUMS` give each numeric type's largest value;
   - `validators.py`: UDM field-name checks;
   - `errors.py`: the package's error type.
 - `udm_field_schema.json`: the UDM field schema. `utils/get_field_schema_from_docs.py` generates it from Google's
@@ -223,8 +262,13 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md
     `AND` or `OR`; in UDM search `NOT` binds tighter than `AND` and `OR` (it applies only to the next comparison
     unless that group is in parentheses), as the YARA-L expressions page says for `not`; and `!=` with an unquoted
     number (`target.port != 80`) works in both formats. The backend still puts the negated call in parentheses.
-- **Lists of numbers become unanchored regular expressions:** `DestinationPort: [80, 443]` becomes `/80|443/`, which
-  also matches 8080 ([AttackIQ#10](https://github.com/AttackIQ/pySigma-backend-secops/issues/10)).
+- **Lists of numbers on string fields become unanchored regular expressions:** on a field whose type in the UDM
+  schema is a string, such as `metadata.product_event_type` (Sigma's `EventID`), `EventID: [4624, 4625]` becomes
+  `/4624|4625/ nocase`, which also matches 14624
+  ([#28](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/28),
+  [#18](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/18)). On a numeric field a list is
+  written as one `=` comparison per value instead (see "Numeric fields" under Architecture), which fixed
+  [AttackIQ#10](https://github.com/AttackIQ/pySigma-backend-secops/issues/10).
 - **YARA-L's section keyword is `condition:`** (singular), per Google's YARA-L 2.0 syntax documentation.
 
 ## Sources of truth
@@ -571,7 +615,15 @@ These rules come from bugs that reviews found in this package.
     backslash before a `"` or `/` that isn't already escaped; it rejects `\Q...\E`;
   - a value on an enum field: `SecOpsBackend._enum_condition`, which writes only names from the field's list in
     `udm_field_schema.json`, through `quoted_string`, and never `""`;
-  - a number: `str()` of the number;
+  - a value on a numeric field: `SecOpsBackend._number_condition`, which writes only text that fully matches
+    `_INTEGER_TEXT` or `_DECIMAL_TEXT` (ASCII digits and at most one `.`), never quotes, a regex or `nocase`, and `0`
+    for `null`, an empty string and `|exists`;
+  - a value on a bool field: `SecOpsBackend._bool_condition`, which writes only the fixed text `true` or `false`;
+  - a number on a string field (including a grouped one): `SecOpsBackend._number_on_string_field`, which writes the
+    number's text through `_string_literal` and rejects a float in exponent form and an inexact whole number;
+  - a number on any other field with no typed writer (a timestamp, bytes and so on, #94, or a field the schema
+    doesn't have), and a number in a value list on such a field or a string field: `str()` of the number. A list on
+    an enum, numeric or bool field goes value by value to that field's typed writer;
   - a `|cidr` value: `SecOpsBackend.convert_condition_field_eq_val_cidr`, which writes the network in Python's
     notation and rejects an IPv6 scope ID.
 

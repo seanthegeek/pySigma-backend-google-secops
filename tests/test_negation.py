@@ -41,7 +41,15 @@ from sigma.types import (
     SigmaTimestampPart,
     SigmaType,
 )
-from tests.query_oracle import Event, UnsupportedQuery, compile_query, disagreements, sample_events
+from tests.query_oracle import (
+    SAMPLES,
+    Event,
+    UnsupportedQuery,
+    compile_query,
+    disagreements,
+    sample_events,
+    sigma_matches,
+)
 
 # The UDM fields the network_connection mappings give for the Sigma fields below. The expected text uses the short
 # names, which _expected replaces.
@@ -61,6 +69,7 @@ SHAPES: dict[str, str] = {
     "cidr list": "DestinationIp|cidr: [10.0.0.0/8, 192.168.0.0/16]",
     "lt": "DestinationPort|lt: 1024",
     "gte": "DestinationPort|gte: 1024",
+    "gte zero": "DestinationPort|gte: 0",
     "gt": "DestinationPort|gt: 1024",
     "lte": "DestinationPort|lte: 1024",
     "exists true": "Image|exists: true",
@@ -80,6 +89,10 @@ SHAPES: dict[str, str] = {
     "two maps": "- Image: 'a.exe'\n        - DestinationPort: 80",
     "windash": "Image|windash|contains: ' -c '",
     "number list": "DestinationPort: [80, 443]",
+    "number null": "DestinationPort: null",
+    "number empty string": "DestinationPort: ''",
+    "number exists": "DestinationPort|exists: true",
+    "number not exists": "DestinationPort|exists: false",
     "string list": "Image: ['a.exe', 'b.exe']",
     "enum value": "Protocol: tcp",
     "enum list": "Protocol: [tcp, udp]",
@@ -163,17 +176,17 @@ EXPECTED: dict[str, dict[str, str]] = {
         "other and not (not sel)": 'USER = "alice" nocase AND ((net.ip_in_range_cidr(IP, "10.0.0.0/8") OR net.ip_in_range_cidr(IP, "192.168.0.0/16")))',
     },
     "lt": {
-        "sel": "PORT < 1024",
-        "not sel": "PORT >= 1024",
-        "other and not sel": 'USER = "alice" nocase AND PORT >= 1024',
-        "other or not sel": 'USER = "alice" nocase OR (PORT >= 1024)',
-        "not (sel and other)": '(PORT >= 1024) OR (USER != "alice" nocase)',
-        "not (sel or other)": 'PORT >= 1024 AND USER != "alice" nocase',
-        "not 1 of sel*": 'PORT >= 1024 AND USER != "bob" nocase',
-        "not all of sel*": '(PORT >= 1024) OR (USER != "bob" nocase)',
-        "not (not sel)": "PORT < 1024",
-        "not (other and not sel)": '(USER != "alice" nocase) OR PORT < 1024',
-        "other and not (not sel)": 'USER = "alice" nocase AND PORT < 1024',
+        "sel": "(PORT < 1024 AND PORT != 0)",
+        "not sel": "(PORT >= 1024 OR PORT = 0)",
+        "other and not sel": 'USER = "alice" nocase AND (PORT >= 1024 OR PORT = 0)',
+        "other or not sel": 'USER = "alice" nocase OR ((PORT >= 1024 OR PORT = 0))',
+        "not (sel and other)": '((PORT >= 1024 OR PORT = 0)) OR (USER != "alice" nocase)',
+        "not (sel or other)": '(PORT >= 1024 OR PORT = 0) AND USER != "alice" nocase',
+        "not 1 of sel*": '(PORT >= 1024 OR PORT = 0) AND USER != "bob" nocase',
+        "not all of sel*": '((PORT >= 1024 OR PORT = 0)) OR (USER != "bob" nocase)',
+        "not (not sel)": "(PORT < 1024 AND PORT != 0)",
+        "not (other and not sel)": '(USER != "alice" nocase) OR (PORT < 1024 AND PORT != 0)',
+        "other and not (not sel)": 'USER = "alice" nocase AND (PORT < 1024 AND PORT != 0)',
     },
     "gte": {
         "sel": "PORT >= 1024",
@@ -187,6 +200,19 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not (not sel)": "PORT >= 1024",
         "not (other and not sel)": '(USER != "alice" nocase) OR PORT >= 1024',
         "other and not (not sel)": 'USER = "alice" nocase AND PORT >= 1024',
+    },
+    "gte zero": {
+        "sel": "(PORT >= 0 AND PORT != 0)",
+        "not sel": "(PORT < 0 OR PORT = 0)",
+        "other and not sel": 'USER = "alice" nocase AND (PORT < 0 OR PORT = 0)',
+        "other or not sel": 'USER = "alice" nocase OR ((PORT < 0 OR PORT = 0))',
+        "not (sel and other)": '((PORT < 0 OR PORT = 0)) OR (USER != "alice" nocase)',
+        "not (sel or other)": '(PORT < 0 OR PORT = 0) AND USER != "alice" nocase',
+        "not 1 of sel*": '(PORT < 0 OR PORT = 0) AND USER != "bob" nocase',
+        "not all of sel*": '((PORT < 0 OR PORT = 0)) OR (USER != "bob" nocase)',
+        "not (not sel)": "(PORT >= 0 AND PORT != 0)",
+        "not (other and not sel)": '(USER != "alice" nocase) OR (PORT >= 0 AND PORT != 0)',
+        "other and not (not sel)": 'USER = "alice" nocase AND (PORT >= 0 AND PORT != 0)',
     },
     "gt": {
         "sel": "PORT > 1024",
@@ -202,17 +228,17 @@ EXPECTED: dict[str, dict[str, str]] = {
         "other and not (not sel)": 'USER = "alice" nocase AND PORT > 1024',
     },
     "lte": {
-        "sel": "PORT <= 1024",
-        "not sel": "PORT > 1024",
-        "other and not sel": 'USER = "alice" nocase AND PORT > 1024',
-        "other or not sel": 'USER = "alice" nocase OR (PORT > 1024)',
-        "not (sel and other)": '(PORT > 1024) OR (USER != "alice" nocase)',
-        "not (sel or other)": 'PORT > 1024 AND USER != "alice" nocase',
-        "not 1 of sel*": 'PORT > 1024 AND USER != "bob" nocase',
-        "not all of sel*": '(PORT > 1024) OR (USER != "bob" nocase)',
-        "not (not sel)": "PORT <= 1024",
-        "not (other and not sel)": '(USER != "alice" nocase) OR PORT <= 1024',
-        "other and not (not sel)": 'USER = "alice" nocase AND PORT <= 1024',
+        "sel": "(PORT <= 1024 AND PORT != 0)",
+        "not sel": "(PORT > 1024 OR PORT = 0)",
+        "other and not sel": 'USER = "alice" nocase AND (PORT > 1024 OR PORT = 0)',
+        "other or not sel": 'USER = "alice" nocase OR ((PORT > 1024 OR PORT = 0))',
+        "not (sel and other)": '((PORT > 1024 OR PORT = 0)) OR (USER != "alice" nocase)',
+        "not (sel or other)": '(PORT > 1024 OR PORT = 0) AND USER != "alice" nocase',
+        "not 1 of sel*": '(PORT > 1024 OR PORT = 0) AND USER != "bob" nocase',
+        "not all of sel*": '((PORT > 1024 OR PORT = 0)) OR (USER != "bob" nocase)',
+        "not (not sel)": "(PORT <= 1024 AND PORT != 0)",
+        "not (other and not sel)": '(USER != "alice" nocase) OR (PORT <= 1024 AND PORT != 0)',
+        "other and not (not sel)": 'USER = "alice" nocase AND (PORT <= 1024 AND PORT != 0)',
     },
     "exists true": {
         "sel": 'IMG != ""',
@@ -422,18 +448,73 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not (other and not sel)": '(USER != "alice" nocase) OR IMG = / -c / nocase OR IMG = / \\/c / nocase OR IMG = / \u2013c / nocase OR IMG = / \u2014c / nocase OR IMG = / \u2015c / nocase',
         "other and not (not sel)": 'USER = "alice" nocase AND (IMG = / -c / nocase OR IMG = / \\/c / nocase OR IMG = / \u2013c / nocase OR IMG = / \u2014c / nocase OR IMG = / \u2015c / nocase)',
     },
+    # A list on a numeric field is written as one = comparison per value, never as a regular expression, which
+    # SecOps rejects on a numeric field (#83). The old /80|443/ also matched 8080 (AttackIQ#10).
     "number list": {
-        "sel": "PORT = /80|443/ nocase",
-        "not sel": "(PORT != /80/ nocase AND PORT != /443/ nocase)",
-        "other and not sel": 'USER = "alice" nocase AND (PORT != /80/ nocase AND PORT != /443/ nocase)',
-        "other or not sel": 'USER = "alice" nocase OR ((PORT != /80/ nocase AND PORT != /443/ nocase))',
-        "not (sel and other)": '((PORT != /80/ nocase AND PORT != /443/ nocase)) OR (USER != "alice" nocase)',
-        "not (sel or other)": '(PORT != /80/ nocase AND PORT != /443/ nocase) AND USER != "alice" nocase',
-        "not 1 of sel*": '(PORT != /80/ nocase AND PORT != /443/ nocase) AND USER != "bob" nocase',
-        "not all of sel*": '((PORT != /80/ nocase AND PORT != /443/ nocase)) OR (USER != "bob" nocase)',
-        "not (not sel)": "PORT = /80|443/ nocase",
-        "not (other and not sel)": '(USER != "alice" nocase) OR PORT = /80|443/ nocase',
-        "other and not (not sel)": 'USER = "alice" nocase AND PORT = /80|443/ nocase',
+        "sel": "(PORT = 80 OR PORT = 443)",
+        "not sel": "PORT != 80 AND PORT != 443",
+        "other and not sel": 'USER = "alice" nocase AND PORT != 80 AND PORT != 443',
+        "other or not sel": 'USER = "alice" nocase OR (PORT != 80 AND PORT != 443)',
+        "not (sel and other)": '(PORT != 80 AND PORT != 443) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'PORT != 80 AND PORT != 443 AND USER != "alice" nocase',
+        "not 1 of sel*": 'PORT != 80 AND PORT != 443 AND USER != "bob" nocase',
+        "not all of sel*": '(PORT != 80 AND PORT != 443) OR (USER != "bob" nocase)',
+        "not (not sel)": "(PORT = 80 OR PORT = 443)",
+        "not (other and not sel)": '(USER != "alice" nocase) OR (PORT = 80 OR PORT = 443)',
+        "other and not (not sel)": 'USER = "alice" nocase AND ((PORT = 80 OR PORT = 443))',
+    },
+    # null, an empty string and exists on a numeric field compare with 0, a number's zero value (#83).
+    "number null": {
+        "sel": "PORT = 0",
+        "not sel": "PORT != 0",
+        "other and not sel": 'USER = "alice" nocase AND PORT != 0',
+        "other or not sel": 'USER = "alice" nocase OR (PORT != 0)',
+        "not (sel and other)": '(PORT != 0) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'PORT != 0 AND USER != "alice" nocase',
+        "not 1 of sel*": 'PORT != 0 AND USER != "bob" nocase',
+        "not all of sel*": '(PORT != 0) OR (USER != "bob" nocase)',
+        "not (not sel)": "PORT = 0",
+        "not (other and not sel)": '(USER != "alice" nocase) OR PORT = 0',
+        "other and not (not sel)": 'USER = "alice" nocase AND PORT = 0',
+    },
+    "number empty string": {
+        "sel": "PORT = 0",
+        "not sel": "PORT != 0",
+        "other and not sel": 'USER = "alice" nocase AND PORT != 0',
+        "other or not sel": 'USER = "alice" nocase OR (PORT != 0)',
+        "not (sel and other)": '(PORT != 0) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'PORT != 0 AND USER != "alice" nocase',
+        "not 1 of sel*": 'PORT != 0 AND USER != "bob" nocase',
+        "not all of sel*": '(PORT != 0) OR (USER != "bob" nocase)',
+        "not (not sel)": "PORT = 0",
+        "not (other and not sel)": '(USER != "alice" nocase) OR PORT = 0',
+        "other and not (not sel)": 'USER = "alice" nocase AND PORT = 0',
+    },
+    "number exists": {
+        "sel": "PORT != 0",
+        "not sel": "PORT = 0",
+        "other and not sel": 'USER = "alice" nocase AND PORT = 0',
+        "other or not sel": 'USER = "alice" nocase OR (PORT = 0)',
+        "not (sel and other)": '(PORT = 0) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'PORT = 0 AND USER != "alice" nocase',
+        "not 1 of sel*": 'PORT = 0 AND USER != "bob" nocase',
+        "not all of sel*": '(PORT = 0) OR (USER != "bob" nocase)',
+        "not (not sel)": "PORT != 0",
+        "not (other and not sel)": '(USER != "alice" nocase) OR PORT != 0',
+        "other and not (not sel)": 'USER = "alice" nocase AND PORT != 0',
+    },
+    "number not exists": {
+        "sel": "PORT = 0",
+        "not sel": "PORT != 0",
+        "other and not sel": 'USER = "alice" nocase AND PORT != 0',
+        "other or not sel": 'USER = "alice" nocase OR (PORT != 0)',
+        "not (sel and other)": '(PORT != 0) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'PORT != 0 AND USER != "alice" nocase',
+        "not 1 of sel*": 'PORT != 0 AND USER != "bob" nocase',
+        "not all of sel*": '(PORT != 0) OR (USER != "bob" nocase)',
+        "not (not sel)": "PORT = 0",
+        "not (other and not sel)": '(USER != "alice" nocase) OR PORT = 0',
+        "other and not (not sel)": 'USER = "alice" nocase AND PORT = 0',
     },
     "string list": {
         "sel": "IMG = /a.exe|b.exe/ nocase",
@@ -690,6 +771,63 @@ def test_the_evaluator_rejects_an_empty_string_on_an_enum_field(operator: str):
         f"(#55): {query!r}"
     )
     assert compile_query(f'principal.user.userid {operator} ""')(event) is (operator == "=")
+
+
+@pytest.mark.parametrize("literal", ['"80"', "/80/"])
+def test_the_evaluator_rejects_a_quoted_value_or_regex_on_a_numeric_field(literal: str):
+    # SecOps rejects both on a numeric field (#55, #83); the oracle says so by name if the backend ever writes one.
+    query = f"target.port = {literal}"
+    with pytest.raises(UnsupportedQuery) as error:
+        compile_query(query)({"target.port": 80})
+    assert str(error.value) == (
+        f"A quoted value or a regular expression on a numeric field, which SecOps rejects (#55, #83): {query!r}"
+    )
+    assert compile_query("target.port = 80")({"target.port": 80}) is True
+
+
+# Lists of comparisons on target.port, each value of which is written by itself, some with the extra "!= 0".
+@pytest.mark.parametrize("condition", CONDITIONS)
+@pytest.mark.parametrize(
+    "sel", ["DestinationPort|lt: [5, 1024]", "DestinationPort|lt|all: [1024, 2000]", "DestinationPort|gte: [0, 1024]"]
+)
+def test_a_list_of_comparisons_matches_rule_on_sample_events(sel: str, condition: str):
+    collection = SigmaCollection.from_yaml(_rule(sel, condition))
+    query = SecOpsBackend(secops_udm_pipeline()).convert(collection)[0]
+    assert list(disagreements(_parsed_tree(collection), query, EVENTS)) == []
+
+
+@pytest.mark.parametrize(("condition", "matches"), [("sel", False), ("not sel", True)])
+def test_a_negative_value_on_a_signed_field_is_below_gte_zero(condition: str, matches: bool):
+    # target.port is a signed int32, so an event can hold -1. -1 is below |gte: 0, so the rule and the query both
+    # leave it out, and both keep it under not. A query written as target.port != 0 would match it.
+    collection = SigmaCollection.from_yaml(_rule("DestinationPort|gte: 0", condition))
+    query = SecOpsBackend(secops_udm_pipeline()).convert(collection)[0]
+    tree = _parsed_tree(collection)
+    negative = [event for event in EVENTS if event["target.port"] == -1]
+    assert negative
+    assert all(sigma_matches(tree, event) is matches for event in negative)
+    assert all(compile_query(query)(event) is matches for event in negative)
+    assert compile_query("target.port != 0")(negative[0]) is True
+
+
+def test_the_evaluator_rejects_a_negative_number_by_name():
+    # The backend never writes a negative number; the message says so rather than calling it a quoted value.
+    query = "target.port = -1"
+    with pytest.raises(UnsupportedQuery) as error:
+        compile_query(query)({"target.port": 80})
+    assert str(error.value) == (
+        f"A negative number, which Google documents no literal for and the backend never writes: {query!r}"
+    )
+
+
+def test_the_evaluator_treats_a_port_of_0_as_unset_in_a_comparison():
+    # A comparison doesn't match a missing field in Sigma, and the oracle's 0 stands for an unset port, so the rule
+    # side of |lt: 1024 is false for it. The query side follows SecOps, where target.port < 1024 is true for it (#55).
+    tree = _tree(_rule(SHAPES["lt"], "sel"))
+    assert [d.event["target.port"] for d in disagreements(tree, "target.port < 1024", EVENTS)] == [0] * (
+        len(EVENTS) // len(SAMPLES["target.port"])
+    )
+    assert list(disagreements(tree, "(target.port < 1024 AND target.port != 0)", EVENTS)) == []
 
 
 def _not_covered(types: Iterable[type], covered: Iterable[type]) -> list[type]:
