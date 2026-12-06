@@ -1,14 +1,14 @@
 # Event types
 
-The field mappings are on [Field mappings](field-mappings.md), and the conversion of Sysmon `EventType` values is on
-[Field values](field-values.md).
-
 When an event type applies, the query starts with a `metadata.event_type` filter, so that it only looks at the kind of
 events the rule is about. For example, a `process_creation` rule gets
 `(metadata.event_type = "PROCESS_LAUNCH") AND (...)`. The rule's field mappings (which UDM field each Sigma field
 becomes) are chosen separately, so a rule that gets no filter keeps its field mappings. `resolve_event_types` and
 `resolve_field_groups` in `sigma/pipelines/secops/event_types.py` make the two choices. A rule's own `event_types` key
 replaces both; `SetRuleEventSourceTransformation` in `sigma/pipelines/secops/transformations.py` handles it.
+
+The field mappings are on [Field mappings](field-mappings.md), and the conversion of Sysmon `EventType` values is on
+[Field values](field-values.md).
 
 ## How the filter is chosen
 

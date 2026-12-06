@@ -117,7 +117,7 @@ Details are in these pages:
 - [Usage](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/usage.md): sigma-cli, Python scripts, output formats, the processing pipeline and its arguments.
 - [Event types](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/event-types.md): how the `metadata.event_type` filter is chosen.
 - [Field mappings](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md): how the field mapping groups are chosen.
-- [Field values](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-values.md): how the values of one named Sigma field are converted.
+- [Field values](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-values.md): how the backend converts the values of particular Sigma fields, one section per field.
 - [Enum fields](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/enum-fields.md): fields that hold one name from a fixed list.
 - [Numeric and boolean fields](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/numeric-and-boolean-fields.md): conversion of numbers and true or false values.
 - [Google SecOps limitations](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/limitations.md): what SecOps itself cannot do, whatever the query says.

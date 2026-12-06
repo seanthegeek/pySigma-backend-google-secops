@@ -46,7 +46,7 @@ uvx --python 3.14 --from 'poetry==2.5.2' poetry run ruff check .
 uvx --python 3.14 --from 'poetry==2.5.2' poetry run ruff format --check .
 uvx --python 3.14 --from 'poetry==2.5.2' poetry run pyright
 uvx --python 3.14 --from 'poetry==2.5.2' poetry check --lock
-npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs/*.md
+npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
 ```
 
 - **Tests** run from the repository root (pytest's `pythonpath = ["."]` is set in `pyproject.toml`). CI runs them
@@ -348,9 +348,18 @@ third. Read the detail page, not only an overview, because overviews leave out e
   `docs/field-values.md`, one `##` section per field; a section over about 100 lines moves to its own page under
   `docs/field-values/`.
 - **Tests that read the pages:** `tests/test_event_types_pages.py` compares the tables in `docs/event-types.md` and
-  `docs/field-mappings.md` with the tables in `event_types.py`. `tests/test_doc_links.py` checks that every link and
-  `#anchor` in the README and `docs/` resolves, and that the README has no relative links.
-- **markdownlint covers `docs/`:** run it over `*.md docs/*.md`, as in "Commands". CI runs it in the `lint` job.
+  `docs/field-mappings.md` with the tables in `event_types.py`; `test_page_tables_match_the_code` reads every table
+  on those two pages, so any other table added to them fails it. `tests/test_doc_links.py` checks that every inline
+  link and `#anchor` in the README and `docs/` resolves, that the README has no relative links, that links to this
+  repository's files use `blob/main`, and that each `docs/` page is linked (see below). It reports as an error any
+  link-like text it can't read (reference-style links, HTML `<a href>` and `<img src>`, link titles in single quotes
+  or parentheses, angle-bracket targets, brackets inside link text), so write links in the plain
+  `[text](target "title")` form.
+- **Every `docs/` page has at least one link and is linked from the README or from another `docs/` page.** The
+  README links each page directly under `docs/`; a page under `docs/field-values/` is linked from
+  `docs/field-values.md` instead. `tests/test_doc_links.py` checks both.
+- **markdownlint covers `docs/`:** run it over `*.md docs` (the command descends into subdirectories of `docs/`), as
+  in "Commands". CI runs it in the `lint` job.
 
 ## Verifying a change
 
@@ -473,8 +482,8 @@ These apply to all Python code in the repository, including tests and `utils/`.
   comparison lists, are fine.
 - **Docs move with behaviour, in the same commit.** Where the same fact appears in two places (the README or a
   `docs/` page and the code, a docstring and AGENTS.md), update both.
-- **Markdown** (the root `*.md` files and `docs/*.md`) passes markdownlint's default rules with MD013 (line length)
-  disabled. Keep each inline code span and each link's `[text](target)` on one line.
+- **Markdown** (the root `*.md` files and every page under `docs/`) passes markdownlint's default rules with MD013
+  (line length) disabled. Keep each inline code span and each link's `[text](target)` on one line.
 - **Changelog:** a change users would notice (behaviour, output, supported versions, dependencies, documented
   usage) adds an entry to the top section of `CHANGELOG.md` in the same PR, under Added, Changed or Fixed.
   The top section stays marked `(unreleased)` until the release.

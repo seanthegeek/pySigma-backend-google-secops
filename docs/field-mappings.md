@@ -14,6 +14,7 @@ Field mappings are chosen as in version 1.0.0, apart from the changes the [chang
 The groups are `process`, `file`, `network`, `registry`, `authentication` and `common`, from `mappings.py`. A group
 maps Sigma field names to UDM fields for that kind of event, and the common mappings (shared by every kind) are
 applied to the fields the group doesn't map. "common only" means the rule has no group of its own.
+The `metadata.event_type` filter and the rule's `event_types` key are explained on [Event types](event-types.md).
 
 When several EventIDs have different groups, the groups are merged. Where two groups map the same Sigma field
 differently, the first of `file`, `network`, `process`, `registry`, `common` and `authentication` wins. That is the
