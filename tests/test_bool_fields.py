@@ -40,7 +40,7 @@ detection:
 """
 
 YARA_L = (
-    '\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n\n  events:\n'
+    '\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n'
     '    ($event1.metadata.event_type = "NETWORK_CONNECTION")\n    ({query})'
     "\n\n  condition:\n    $event1\n}}\n    "
 )
@@ -119,7 +119,7 @@ def test_all_modifier_joins_the_values_with_and(condition: str, output_format: s
 def test_yara_l_query_for_a_negated_bool_in_full() -> None:
     # One case written out without the helpers above.
     assert _convert(f"{B}: true", "other or not sel", "yara_l") == (
-        '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n\n  events:\n'
+        '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n'
         '    ($event1.metadata.event_type = "NETWORK_CONNECTION")\n'
         '    ($event1.principal.user.userid = "alice" nocase OR ($event1.network.is_proxy = false))'
         "\n\n  condition:\n    $event1\n}\n    "

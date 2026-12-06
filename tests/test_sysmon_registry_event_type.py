@@ -56,7 +56,8 @@ def _expected(filter_types: list[str], query_default: str, query_yara_l: str) ->
     return {
         "default": [f"({default}) AND ({query_default})"],
         "yara_l": [
-            f'\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n\n  events:\n    ({yara_l})\n    ({query_yara_l})'
+            f'\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n    status = "test"\n\n'
+            f"  events:\n    ({yara_l})\n    ({query_yara_l})"
             "\n\n  condition:\n    $event1\n}\n    "
         ],
     }
@@ -132,7 +133,7 @@ def test_without_the_filter_only_the_converted_value_is_written(output_format):
     expected = {
         "default": [f'metadata.event_type = "REGISTRY_DELETION" AND {KEY}'],
         "yara_l": [
-            '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n\n  events:\n'
+            '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n'
             f'    ($event1.metadata.event_type = "REGISTRY_DELETION" AND $event1.{KEY})'
             "\n\n  condition:\n    $event1\n}\n    "
         ],
@@ -239,6 +240,7 @@ def test_a_negated_event_type_is_not_supported(rule, output_format):
 def test_a_negated_test_of_another_field_is_not_affected(output_format):
     rule = """
 title: t
+status: test
 logsource: {category: registry_set, product: windows}
 detection:
     selection:
@@ -431,6 +433,7 @@ SIGMAHQ_SHAPES = {
     "add": (
         """
 title: t
+status: test
 logsource: {product: windows, category: registry_add}
 detection:
     selection:
@@ -452,6 +455,7 @@ detection:
     "recycle": (
         """
 title: t
+status: test
 logsource: {product: windows, category: registry_event}
 detection:
     selection_create:
@@ -472,6 +476,7 @@ detection:
     "minint": (
         """
 title: t
+status: test
 logsource: {product: windows, category: registry_event}
 detection:
     selection:
@@ -490,6 +495,7 @@ detection:
     "mstsc": (
         """
 title: t
+status: test
 logsource: {product: windows, category: registry_delete}
 detection:
     selection1:

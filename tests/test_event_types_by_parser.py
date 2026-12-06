@@ -43,7 +43,7 @@ def _expected(event_types: list[str], query: str, yara_l_query: str) -> dict[str
     return {
         "default": [f"({default}) AND ({query})" if event_types else query],
         "yara_l": [
-            f'\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n\n  events:\n{events}'
+            f'\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n{events}'
             "\n\n  condition:\n    $event1\n}\n    "
         ],
     }

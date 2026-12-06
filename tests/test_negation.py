@@ -627,7 +627,8 @@ def _fields(query: str, prefix: str) -> str:
 
 def _template(events: str) -> str:
     return (
-        f'\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n\n  events:\n{events}\n\n  condition:\n    $event1\n}}\n    '
+        f'\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n    status = "test"\n\n'
+        f"  events:\n{events}\n\n  condition:\n    $event1\n}}\n    "
     )
 
 

@@ -24,14 +24,26 @@ by AttackIQ as `pysigma-backend-secops`.
 - pySigma 2.x checks rule regular expressions with Google's RE2 engine by default, which rejects some Python regex
   features such as lookarounds and backreferences. Rules using them converted with 1.0.0 (on pySigma 1.x) and now
   fail to convert.
-- YARA-L `meta:` has a new layout ([#22](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/22)).
+- YARA-L `meta:` has a new layout ([#22](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/22),
+  [#101](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/101)).
   1.0.0 wrote `id`, `title`, `description`, `author`, `reference`, `date`, `tags`, `severity` and `falsepositives`,
   with `"None"` or `""` for fields the rule doesn't set, and `falsepositives = "Unknown"` when a rule listed none.
   Now:
-  - the keys, in this order, are `rule_name`, `id`, `description`, `author`, `reference`, `date`, `tags`, `severity`,
-    `tactic`, `technique` and `false_positives`. `title` is now `rule_name`, `falsepositives` is now
-    `false_positives`, and `rule_name` is written first, before `id`;
+  - the keys, in this order, are `rule_name`, `id`, `related`, `name`, `taxonomy`, `status`, `description`,
+    `license`, `author`, `reference`, `date`, `modified`, `tags`, `severity`, `tactic`, `technique`, `fields`,
+    `false_positives` and `scope`: every field of a Sigma rule that is metadata, with `tactic` and
+    `technique` read from the tags. The keys follow the order of the Sigma specification's sections, except that
+    `tags`, `severity`, `tactic` and `technique` stay together. `title` is now `rule_name`, `falsepositives`
+    is now `false_positives`, and `rule_name` is written first, before `id`. A key never appears twice;
   - a key is left out when the rule doesn't set it (AttackIQ#6, by @Anwesh-Mahapatra);
+  - `status` is in lower case, as Sigma writes it (`test`);
+  - `related` lists each related rule as `<id> (<type>)`, joined with a comma and a space;
+  - `taxonomy` is left out when it is `sigma`, because pySigma gives every rule that value unless the rule names
+    another;
+  - `modified` is written like `date`, as `YYYY-MM-DD`;
+  - `fields` and `scope` list their values joined with a comma and a space. In YARA-L output `fields` holds the UDM
+    field names, each with `$event1.` in front, because the pipeline maps the rule's field names;
+  - `logsource` and `detection` aren't metadata and aren't written;
   - `severity` is capitalized: `High` instead of `high`;
   - `tactic` lists the MITRE ATT&CK tactic IDs of the rule's `attack.` tags, in tag order and without repeats
     (`attack.execution` gives `TA0002`, so `attack.persistence` and `attack.execution` give `TA0003, TA0002`);

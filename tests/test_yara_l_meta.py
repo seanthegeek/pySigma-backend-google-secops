@@ -325,6 +325,14 @@ ASSIGNED_FIELDS = [
     pytest.param("tags", "tags", lambda t: [SigmaRuleTag("x", t)], "x.{t}", id="tag"),
     pytest.param("level", "severity", lambda t: t, "{T}", id="level"),
     pytest.param("falsepositives", "false_positives", lambda t: [t, "f"], "{t}, f", id="falsepositive"),
+    pytest.param("name", "name", lambda t: t, "{t}", id="name"),
+    pytest.param("taxonomy", "taxonomy", lambda t: t, "{t}", id="taxonomy"),
+    pytest.param("status", "status", lambda t: t, "{t}", id="status"),
+    pytest.param("license", "license", lambda t: t, "{t}", id="license"),
+    pytest.param("modified", "modified", lambda t: t, "{t}", id="modified"),
+    # The YARA-L pipeline maps field names and puts $event1. in front of each one.
+    pytest.param("fields", "fields", lambda t: [t, "f"], "$event1.{t}, $event1.f", id="fields"),
+    pytest.param("scope", "scope", lambda t: [t, "f"], "{t}, f", id="scope"),
 ]
 
 

@@ -39,7 +39,7 @@ detection:
 """
 
 YARA_L = (
-    '\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n\n  events:\n'
+    '\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n'
     '    ($event1.metadata.event_type = "NETWORK_CONNECTION")\n    ({query})'
     "\n\n  condition:\n    $event1\n}}\n    "
 )
@@ -160,7 +160,7 @@ def test_a_number_and_the_same_digits_quoted_give_the_same_query(condition: str,
 def test_yara_l_query_for_a_number_in_full() -> None:
     # One case written out without the helpers above.
     assert _convert("EventID: 4663", "other or not sel", "yara_l") == (
-        '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n\n  events:\n'
+        '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n'
         '    ($event1.metadata.event_type = "NETWORK_CONNECTION")\n'
         '    ($event1.principal.user.userid = "alice" nocase OR '
         '($event1.metadata.product_event_type != "4663" nocase))'

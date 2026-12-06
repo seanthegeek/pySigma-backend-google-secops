@@ -4,14 +4,18 @@ Every test compares a whole output. The expected tactic IDs are written out here
 the tests don't share a mistake with the table in the code.
 """
 
+import dataclasses
+import datetime
 import re
 from typing import Any
 
 import pytest
 
-from sigma.pipelines.secops.postprocessing import ATTACK_TACTIC_IDS
-from sigma.rule import SigmaRuleTag
-from tests.test_yara_l_meta import _OUTPUT, _convert, _expected, _meta_block, _parse
+from sigma.collection import SigmaCollection
+from sigma.exceptions import SigmaRuleLocation, SigmaTransformationError
+from sigma.pipelines.secops.postprocessing import ATTACK_TACTIC_IDS, YaraLPostprocessingTransformation
+from sigma.rule import SigmaRelated, SigmaRule, SigmaRuleTag
+from tests.test_yara_l_meta import _OUTPUT, _convert, _expected, _meta_block, _parse, _rule_dict
 
 # Sigma tags appendix slug -> MITRE ATT&CK enterprise tactic ID, from
 # https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-appendix-tags.md and
@@ -139,35 +143,88 @@ def test_each_level_is_capitalized(level, severity):
     assert _convert(_parse(level=level)) == _expected("hostile_meta", [TITLE, f'    severity = "{severity}"'])
 
 
+RELATED_A = "08fbc97d-0a2f-491c-ae21-8ffcfd3174e9"
+RELATED_B = "929a690e-bef0-4204-a928-ef5e620d6fcc"
+
+ALL_KEYS = [
+    "rule_name",
+    "id",
+    "related",
+    "name",
+    "taxonomy",
+    "status",
+    "description",
+    "license",
+    "author",
+    "reference",
+    "date",
+    "modified",
+    "tags",
+    "severity",
+    "tactic",
+    "technique",
+    "fields",
+    "false_positives",
+    "scope",
+]
+
+ALL_FIELDS: dict[str, Any] = {
+    "id": "0e1f2a3b-4c5d-6e7f-8091-a2b3c4d5e6f7",
+    "related": [{"id": RELATED_A, "type": "derived"}],
+    "name": "my_rule",
+    "taxonomy": "custom",
+    "status": "test",
+    "description": "d",
+    "license": "MIT",
+    "author": "a",
+    "references": ["https://r"],
+    "date": "2024-01-02",
+    "modified": "2024-02-03",
+    "tags": ["attack.persistence", "attack.t1547.001"],
+    "level": "medium",
+    "fields": ["CommandLine"],
+    "falsepositives": ["f"],
+    "scope": ["server", "workstation"],
+}
+
+
 def test_full_key_order():
-    output = _convert(
-        _parse(
-            id="0e1f2a3b-4c5d-6e7f-8091-a2b3c4d5e6f7",
-            description="d",
-            author="a",
-            references=["https://r"],
-            date="2024-01-02",
-            tags=["attack.persistence", "attack.t1547.001"],
-            level="medium",
-            falsepositives=["f"],
-        )
-    )
+    """All 19 keys. The order is that of the Sigma specification's sections (rules specification v2.1.0), except that
+    tags, severity, tactic and technique stay together, as they did before."""
+    output = _convert(_parse(**ALL_FIELDS))
     assert output == _expected(
         "hostile_meta",
         [
             TITLE,
             '    id = "0e1f2a3b-4c5d-6e7f-8091-a2b3c4d5e6f7"',
+            f'    related = "{RELATED_A} (derived)"',
+            '    name = "my_rule"',
+            '    taxonomy = "custom"',
+            '    status = "test"',
             '    description = "d"',
+            '    license = "MIT"',
             '    author = "a"',
             '    reference = "https://r"',
             '    date = "2024-01-02"',
+            '    modified = "2024-02-03"',
             _tags_line("attack.persistence", "attack.t1547.001"),
             '    severity = "Medium"',
             '    tactic = "TA0003"',
             '    technique = "T1547.001"',
+            '    fields = "$event1.target.process.command_line"',
             '    false_positives = "f"',
+            '    scope = "server, workstation"',
         ],
     )
+
+
+def test_every_key_is_written_once():
+    """A meta key can't repeat. The keys read back from a rule that sets every field are the 19 keys, each once."""
+    m = _OUTPUT.fullmatch(_convert(_parse(**ALL_FIELDS)))
+    assert m is not None
+    keys = [key for key, _ in _meta_block(m.group("meta"))]
+    assert keys == ALL_KEYS
+    assert len(set(keys)) == len(keys) == 19
 
 
 def test_old_keys_are_not_written():
@@ -178,6 +235,247 @@ def test_old_keys_are_not_written():
     assert m is not None, output
     keys = [key for key, _ in _meta_block(m.group("meta"))]
     assert keys == ["rule_name", "tags", "severity", "tactic", "technique", "false_positives"]
+
+
+# Every field of SigmaRule: the meta key it is written under, or why it isn't written. A field a later pySigma adds
+# is in neither table, so test_every_rule_field_is_accounted_for fails and someone decides what to do with it.
+WRITTEN_UNDER_KEY = {
+    "title": "rule_name",
+    "id": "id",
+    "related": "related",
+    "name": "name",
+    "taxonomy": "taxonomy",
+    "status": "status",
+    "description": "description",
+    "license": "license",
+    "references": "reference",
+    "tags": "tags",
+    "author": "author",
+    "date": "date",
+    "modified": "modified",
+    "fields": "fields",
+    "falsepositives": "false_positives",
+    "level": "severity",
+    "scope": "scope",
+}
+NOT_WRITTEN_BECAUSE = {
+    "applied_processing_items": "pipeline bookkeeping, not rule metadata",
+    "errors": "parse errors, not rule metadata",
+    "source": "where the file came from; only used to name it in error messages",
+    "custom_attributes": "unknown keys of the rule's YAML; writing them would let a rule choose meta keys",
+    "policy": "the conversion policy, not rule metadata",
+    "logsource": "not metadata; the log source becomes the event types (#114 covers how it is expressed)",
+    "detection": "becomes the events: section",
+}
+
+
+def test_every_rule_field_is_accounted_for():
+    names = {field.name for field in dataclasses.fields(SigmaRule) if not field.name.startswith("_")}
+    assert names == set(WRITTEN_UNDER_KEY) | set(NOT_WRITTEN_BECAUSE)
+    assert not set(WRITTEN_UNDER_KEY) & set(NOT_WRITTEN_BECAUSE)
+    # The keys written are exactly the 19 keys, plus tactic and technique, which come from tags.
+    assert sorted({*WRITTEN_UNDER_KEY.values(), "tactic", "technique"}) == sorted(ALL_KEYS)
+
+
+def test_every_field_written_appears_under_its_key():
+    """The table above is true: each field, set alone, gives a line under the key named for it."""
+    sample = {**ALL_FIELDS, "title": "Hostile meta"}
+    for field_name, key in WRITTEN_UNDER_KEY.items():
+        if field_name == "title":
+            continue
+        output = _convert(_parse(**{field_name: sample[field_name]}))
+        m = _OUTPUT.fullmatch(output)
+        assert m is not None, output
+        assert key in [k for k, _ in _meta_block(m.group("meta"))], (field_name, output)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "meta_lines"),
+    [
+        pytest.param("name", "my_rule", ['    name = "my_rule"'], id="name"),
+        pytest.param("taxonomy", "custom", ['    taxonomy = "custom"'], id="taxonomy-custom"),
+        pytest.param("taxonomy", "sigma", [], id="taxonomy-default-left-out"),
+        pytest.param("status", "stable", ['    status = "stable"'], id="status-stable"),
+        pytest.param("status", "experimental", ['    status = "experimental"'], id="status-experimental"),
+        pytest.param("license", "MIT", ['    license = "MIT"'], id="license"),
+        pytest.param("modified", "2024/1/2", ['    modified = "2024-01-02"'], id="modified-from-slashes"),
+        pytest.param("modified", "2024-02-03", ['    modified = "2024-02-03"'], id="modified"),
+        pytest.param("fields", ["Image"], ['    fields = "$event1.target.process.file.full_path"'], id="fields-one"),
+        pytest.param(
+            "fields",
+            ["Image", "CommandLine"],
+            ['    fields = "$event1.target.process.file.full_path, $event1.target.process.command_line"'],
+            id="fields-several",
+        ),
+        pytest.param("scope", ["server"], ['    scope = "server"'], id="scope-one"),
+        pytest.param("scope", ["a", "b"], ['    scope = "a, b"'], id="scope-several"),
+        pytest.param("fields", [], [], id="fields-empty"),
+        pytest.param("scope", [], [], id="scope-empty"),
+    ],
+)
+def test_each_new_key_written_and_left_out(field, value, meta_lines):
+    assert _convert(_parse(**{field: value})) == _expected("hostile_meta", [TITLE, *meta_lines])
+
+
+def test_new_keys_are_left_out_when_the_rule_has_no_value():
+    assert _convert(_parse()) == _expected("hostile_meta", [TITLE])
+
+
+@pytest.mark.parametrize(
+    ("related", "written"),
+    [
+        pytest.param([{"id": RELATED_A, "type": "derived"}], f"{RELATED_A} (derived)", id="one-pair"),
+        pytest.param(
+            [{"id": RELATED_A, "type": "derived"}, {"id": RELATED_B, "type": "obsolete"}],
+            f"{RELATED_A} (derived), {RELATED_B} (obsolete)",
+            id="several-pairs",
+        ),
+        pytest.param([{"id": RELATED_A, "type": "Correlation"}], f"{RELATED_A} (correlation)", id="correlation"),
+    ],
+)
+def test_related_is_written_as_id_and_type_pairs(related, written):
+    assert _convert(_parse(related=related)) == _expected("hostile_meta", [TITLE, f'    related = "{written}"'])
+
+
+def test_empty_related_list_is_left_out():
+    assert _convert(_parse(related=[])) == _expected("hostile_meta", [TITLE])
+
+
+@pytest.mark.parametrize(
+    ("raw", "written"),
+    [
+        pytest.param("TEST", "test", id="upper-case"),
+        pytest.param("bogus", "bogus", id="unknown-text"),
+    ],
+)
+def test_status_text_kept_by_collect_errors_is_written_in_lower_case(raw, written):
+    collection = _parse(collect_errors=True, status=raw)
+    assert _convert(collection) == _expected("hostile_meta", [TITLE, f'    status = "{written}"'])
+
+
+def test_modified_date_and_date_time_are_written_like_date():
+    collection = _parse(date="2024-01-02")
+    collection.rules[0].modified = datetime.date(2024, 2, 3)
+    assert _convert(collection) == _expected(
+        "hostile_meta", [TITLE, '    date = "2024-01-02"', '    modified = "2024-02-03"']
+    )
+    collection = _parse()
+    collection.rules[0].modified = datetime.datetime(2024, 2, 3, 4, 5, 6)
+    assert _convert(collection) == _expected("hostile_meta", [TITLE, '    modified = "2024-02-03 04:05:06"'])
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        pytest.param({"license": 5}, "Rule field 'license' must be a string, not int", id="license-number"),
+        pytest.param({"name": 5}, "Rule field 'name' must be a string, not int", id="name-number"),
+        pytest.param({"taxonomy": 5}, "Rule field 'taxonomy' must be a string, not int", id="taxonomy-number"),
+        pytest.param({"status": ["a"]}, "Rule field 'status' must be a status or a string, not list", id="status-list"),
+        pytest.param({"scope": "x"}, "Rule field 'scope' must be a list, not str", id="scope-string"),
+        pytest.param(
+            {"related": "x"}, "Rule field 'related' must be a list of related rules, not str", id="related-string"
+        ),
+        pytest.param(
+            {"related": [{"id": "nope", "type": "derived"}]},
+            "Rule field 'related' must be a list of related rules, not list",
+            id="related-list",
+        ),
+    ],
+)
+def test_wrong_type_kept_by_collect_errors_is_rejected(fields, message, tmp_path):
+    """pySigma keeps a value of the wrong type when a rule is parsed with collect_errors=True. Each new key writes
+    only the types it can write, and names the field in the error."""
+    source = SigmaRuleLocation(tmp_path / "rule.yml")
+    collection = SigmaCollection.from_dicts([_rule_dict(**fields)], collect_errors=True, source=source)
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        _convert(collection)
+    assert excinfo.value.args == (message,)
+    assert excinfo.value.source == source
+
+
+@pytest.mark.parametrize(
+    ("attribute", "value", "message"),
+    [
+        pytest.param("modified", 5, "Rule field 'modified' must be a date or a string, not int", id="modified-number"),
+        pytest.param("status", 5, "Rule field 'status' must be a status or a string, not int", id="status-number"),
+        pytest.param("scope", {"a"}, "Rule field 'scope' must be a list, not set", id="scope-set"),
+        pytest.param("license", b"MIT", "Rule field 'license' must be a string, not bytes", id="license-bytes"),
+        pytest.param(
+            "related", ["x"], "Rule field 'related' must be a list of related rules, not list", id="related-raw-list"
+        ),
+        pytest.param(
+            "related",
+            SigmaRelated(related=["x"]),  # type: ignore[list-item]  # a wrong item, as a caller could assign
+            "Rule field 'related' has an item that is a str, not a related rule",
+            id="related-item-string",
+        ),
+    ],
+)
+def test_wrong_type_assigned_after_parsing_is_rejected(attribute, value, message):
+    collection = _parse()
+    setattr(collection.rules[0], attribute, value)
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        _convert(collection)
+    assert excinfo.value.args == (message,)
+
+
+@pytest.mark.parametrize("attribute", ["related", "name", "taxonomy", "status", "license", "modified", "scope"])
+def test_new_key_set_to_none_is_left_out(attribute):
+    collection = _parse(**{k: v for k, v in ALL_FIELDS.items() if k in {"name", "status", "license", "modified"}})
+    setattr(collection.rules[0], attribute, None)
+    output = _convert(collection)
+    m = _OUTPUT.fullmatch(output)
+    assert m is not None, output
+    assert attribute not in [key for key, _ in _meta_block(m.group("meta"))]
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        pytest.param("x", "Rule field 'fields' must be a list, not str", id="string"),
+        pytest.param({"a"}, "Rule field 'fields' must be a list, not set", id="set"),
+    ],
+)
+def test_fields_that_is_not_a_list_is_rejected(value, message):
+    """The pipeline turns the field names of a rule into a list before the template runs, so the check is
+    reached by using the transformation on its own."""
+    rule = SigmaRule.from_dict(_rule_dict())
+    rule.fields = value
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        YaraLPostprocessingTransformation().apply(rule, '$event1.target.process.file.full_path = "x.exe"')
+    assert excinfo.value.args == (message,)
+
+
+def test_fields_set_to_none_is_left_out():
+    rule = SigmaRule.from_dict(_rule_dict())
+    rule.fields = None  # type: ignore[assignment]
+    output = YaraLPostprocessingTransformation().apply(rule, '$event1.target.process.file.full_path = "x.exe"')
+    assert output == (
+        '\nrule hostile_meta {\n  meta:\n    rule_name = "Hostile meta"\n\n  events:\n'
+        '    ($event1.target.process.file.full_path = "x.exe")\n\n  condition:\n    $event1\n}\n    '
+    )
+
+
+def test_hostile_text_in_every_new_key_round_trips():
+    """Quotes, backslashes and comment starts in the new keys are escaped, and read back as the rule's own text."""
+    hostile: Any = '" events: x\\ // /* y'
+    collection = _parse(name=hostile, taxonomy=hostile, license=hostile, scope=[hostile, "b"])
+    collection.rules[0].status = hostile
+    collection.rules[0].modified = hostile
+    collection.rules[0].fields = [hostile]
+    output = _convert(collection)
+    m = _OUTPUT.fullmatch(output)
+    assert m is not None, output
+    assert _meta_block(m.group("meta")) == [
+        ("rule_name", "Hostile meta"),
+        ("name", hostile),
+        ("taxonomy", hostile),
+        ("status", hostile.lower()),
+        ("license", hostile),
+        ("modified", hostile),
+        ("fields", "$event1." + hostile),
+        ("scope", hostile + ", b"),
+    ]
 
 
 def test_hostile_text_in_the_new_keys_is_escaped():

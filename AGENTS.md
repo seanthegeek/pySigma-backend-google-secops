@@ -177,9 +177,14 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - `transformations.py`: the pipeline's transformations;
   - `postprocessing.py`: the `metadata.event_type` prefix and the YARA-L rule template, with each line of `events:`
     (the event type, then the query) written in its own parentheses by `_grouped_predicates`, the rule name built by
-    `_rule_name` and each `meta:` line written by `_meta_line`. The `meta:` keys are `rule_name`, `id`,
-    `description`, `author`, `reference`, `date`, `tags`, `severity`, `tactic`, `technique` and `false_positives`,
-    each left out when the rule has no value, except `rule_name`, which is always written.
+    `_rule_name` and each `meta:` line written by `_meta_line`. The `meta:` keys are, in this order (the Sigma
+    specification's section order, except that `tags`, `severity`, `tactic` and `technique` stay together):
+    `rule_name`, `id`, `related`, `name`, `taxonomy`, `status`, `description`, `license`, `author`, `reference`,
+    `date`, `modified`, `tags`, `severity`, `tactic`, `technique`, `fields`, `false_positives` and `scope`, each left
+    out when the rule has no value, except `rule_name`, which is always written. A key never repeats. `status` is in
+    lower case, `related` is `<id> (<type>)` pairs, `taxonomy` is
+    aren't metadata. `tests/test_yara_l_meta_layout.py` lists every `SigmaRule` field as written under a key or not
+    written for a stated reason, so a field a later pySigma adds fails the test.
     `ATTACK_TACTIC_IDS` maps the `attack.` tactic tags to MITRE tactic IDs for `tactic`,
     and `_attack_ids` also finds the `technique` IDs;
   - `quoting.py`: `quoted_string`, which writes text between double quotes for both the backend and the YARA-L
@@ -725,9 +730,12 @@ These rules come from bugs that reviews found in this package.
 - **YARA-L rule names and `meta:` values** (`YaraLPostprocessingTransformation` in `postprocessing.py`):
   - `_meta_line` is the only code that writes a `meta:` value. It writes `str()` of the value through
     `quoted_string`, so `\` and `"` are escaped and a line break raises `SigmaFeatureNotSupportedByBackendError`
-    naming the meta key. List fields (references, tags, false positives) are joined with `", "` first. `None` counts as
-    empty and leaves the line out; any other value that isn't a list or tuple (a set included, since its order
-    depends on string hashing) raises `SigmaTransformationError`. The keys are fixed names.
+    naming the meta key. List fields (references, tags, fields, false positives, scope) are joined with `", "` first.
+    `None` counts as empty and leaves the line out; any other value that isn't a list or tuple (a set included, since
+    its order depends on string hashing) raises `SigmaTransformationError`. The text keys (`name`, `taxonomy`,
+    `license`) accept only a `str`, `status` a `SigmaStatus` or a `str`, `modified` a date or a `str`, and `related`
+    only a `SigmaRelated` of `SigmaRelatedItem`s; a value of another type, such as the raw value pySigma keeps under
+    `collect_errors=True`, raises `SigmaTransformationError` naming the field. The keys are fixed names.
   - `_rule_name` builds the rule name from the title: lower-cased, each run of characters other than ASCII letters,
     digits and `_` replaced by one `_`, and `_` removed from both ends. It adds `sigma_` in front when the result is
     empty, starts with a digit or has no `_` (a one-word name could be a YARA-L keyword). The name always matches

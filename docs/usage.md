@@ -61,6 +61,7 @@ YARA-L 2.0 rule:
 rule mimikatz_commandline {
   meta:
     rule_name = "Mimikatz CommandLine"
+    status = "test"
 
   events:
     ($event1.metadata.event_type = "PROCESS_LAUNCH")

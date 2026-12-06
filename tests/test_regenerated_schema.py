@@ -31,7 +31,7 @@ detection:
 """
 
 YARA_L = (
-    '\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n\n  events:\n    ({condition})'
+    '\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n    ({condition})'
     "\n\n  condition:\n    $event1\n}}\n    "
 )
 

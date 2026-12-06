@@ -40,7 +40,7 @@ detection:
 """
 
 YARA_L = (
-    '\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n\n  events:\n'
+    '\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n'
     '    ($event1.metadata.event_type = "NETWORK_CONNECTION")\n    ({query})'
     "\n\n  condition:\n    $event1\n}}\n    "
 )
@@ -273,7 +273,7 @@ def test_grouped_field_keeps_the_string_writers(condition: str, output_format: s
 def test_yara_l_query_for_a_number_list_in_full() -> None:
     # One case written out without the helpers above.
     assert _convert("DestinationPort: [80, 443]", "other or not sel", "yara_l") == (
-        '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n\n  events:\n'
+        '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n'
         '    ($event1.metadata.event_type = "NETWORK_CONNECTION")\n'
         '    ($event1.principal.user.userid = "alice" nocase OR '
         "($event1.target.port != 80 AND $event1.target.port != 443))"

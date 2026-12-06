@@ -67,7 +67,8 @@ def _expected(query: str, output_format: str, prepend_metadata: bool = True) -> 
         f'    ($event1.metadata.event_type = "PROCESS_LAUNCH")\n    ({query})' if prepend_metadata else f"    ({query})"
     )
     return (
-        f'\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n\n  events:\n{lines}\n\n  condition:\n    $event1\n}}\n    '
+        f'\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n    status = "test"\n\n'
+        f"  events:\n{lines}\n\n  condition:\n    $event1\n}}\n    "
     )
 
 
@@ -452,7 +453,7 @@ def test_nothing_is_kept_in_the_rules_custom_attributes() -> None:
 
 def test_yara_l_rule_in_full() -> None:
     assert _convert("IntegrityLevel: [System, High, S-1-16-16384]", "other or not sel", "yara_l") == (
-        '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n\n  events:\n'
+        '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n'
         '    ($event1.metadata.event_type = "PROCESS_LAUNCH")\n'
         '    ($event1.target.user.userid = "alice" nocase OR '
         "($event1.target.process.integrity_level_rid != 16384 AND $event1.target.process.integrity_level_rid != 12288))"
