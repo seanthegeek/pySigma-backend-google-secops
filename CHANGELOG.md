@@ -149,6 +149,40 @@ by AttackIQ as `pysigma-backend-secops`.
   and still fails, now with `SigmaFeatureNotSupportedByBackendError` instead of `NotImplementedError` (a boolean value
   on `network.direction`; its cause is
   [#89](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/89)).
+- Conditions on numeric fields, the fields whose type in the UDM schema is `int32`, `int64`, `uint32`, `uint64`,
+  `float` or `double`, such as `target.port` (Sigma's `DestinationPort`), are written as `field <operator> <number>`,
+  in plain decimal digits, never quoted, never as a regular expression and never with `nocase`
+  ([#83](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/83)). Google SecOps rejects a quoted
+  value and a regular expression on a numeric field, as a SecOps tenant showed
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)), and Google's search syntax
+  reference says "Integers and port numbers are written as literal digits without double quotes"
+  ([search-syntax-reference](https://docs.cloud.google.com/chronicle/docs/investigation/search-syntax-reference)).
+  1.0.0 wrote `= "443"` for a quoted number, `= ""` for `null` and `|exists`, and a regular expression for a list of
+  numbers. So:
+  - a number, or a string of digits such as `'443'`, is written `target.port = 443`;
+  - a list of numbers is written `(target.port = 80 OR target.port = 443)`, and
+    `target.port != 80 AND target.port != 443` when negated. 1.0.0's `/80|443/ nocase` also matched 8080
+    ([AttackIQ#10](https://github.com/AttackIQ/pySigma-backend-secops/issues/10));
+  - `null`, an empty string and `|exists: false` are written `field = 0`, and `|exists: true` as `field != 0`, using
+    the zero value Google gives for numbers ("`0` for numbers",
+    [match-syntax](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax)). On a SecOps tenant,
+    `target.port = 0` finds events that have no `target.port` value and `target.port != 0` every event that has one,
+    in UDM search and YARA-L (#55); other numeric fields weren't checked. `field = 0` also matches a real 0;
+  - a value that isn't a non-negative number the field's type can hold raises
+    `SigmaFeatureNotSupportedByBackendError`: text with a sign, spaces, leading zeros, an exponent or digits from
+    other scripts, a fraction on an integer field, and a number above the type's largest value. Google's YARA-L
+    documentation lists only "non-negative integers and floats"
+    ([expressions](https://docs.cloud.google.com/chronicle/docs/yara-l/expressions)). An unquoted whole number above
+    2^53 that pySigma reads as an inexact float is rejected with a message that suggests quoting it;
+  - a wildcard (including `contains`, `startswith` and `endswith`), `|re`, `|cidr`, boolean or field reference value
+    on a numeric field raises `SigmaFeatureNotSupportedByBackendError`.
+
+  On SigmaHQ's `rules/` directory, 72 conversions change (36 rules, in both output formats). In 10 rules a list of
+  ports on `target.port` is written as `=` or `!=` comparisons instead of regular expressions. 26 rules that test
+  `IntegrityLevel` (`High`, `System`, `Medium`), which is mapped to the `uint64` field
+  `target.process.integrity_level_rid`, raise `SigmaFeatureNotSupportedByBackendError` instead of writing a
+  regular expression that SecOps rejects; converting those names to Google's numbers is
+  [#92](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/92).
 - The `default` output format wrote `() AND (query)`, which isn't valid UDM search, for a rule with no event type, such
   as one with an unmapped log source. 1.0.0 did the same. Now the query is written without a prefix, the same as
   with `prepend_metadata=False`

@@ -9,7 +9,9 @@ by the same walk. (``is_valid_udm_field_value`` in ``validators.py`` and
 """
 
 import logging
+import sys
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
@@ -23,6 +25,24 @@ FieldKind = Literal["string", "number", "enum", "bool", "message", "group", "oth
 _NUMBER_TYPES = frozenset({"int32", "int64", "uint32", "uint64", "float", "double"})
 
 _ENUM_PREFIX = "@enum:"
+
+INTEGER_MAXIMUMS: dict[str, int] = {
+    "int32": 2**31 - 1,
+    "int64": 2**63 - 1,
+    "uint32": 2**32 - 1,
+    "uint64": 2**64 - 1,
+}
+"""The largest value each integer type in the schema can hold. The smallest the backend writes is 0 for all of them,
+because Google's YARA-L expressions page documents only non-negative number literals
+(https://docs.cloud.google.com/chronicle/docs/yara-l/expressions)."""
+
+FLOAT_MAXIMUMS: dict[str, Decimal] = {
+    # The largest finite IEEE 754 single-precision number, (2 - 2**-23) * 2**127, built from integers so it
+    # stays exact (Decimal arithmetic rounds to 28 digits).
+    "float": Decimal((2**24 - 1) * 2**104),
+    "double": Decimal(sys.float_info.max),
+}
+"""The largest finite value each floating-point type in the schema can hold, exactly."""
 
 
 @dataclass(frozen=True)
@@ -78,6 +98,36 @@ def _kind_of(schema_type: str, subtypes: dict[str, Any]) -> FieldKind:
     if schema_type.removeprefix("@") in subtypes:
         return "message"
     return "other"
+
+
+def value_type(field_path: str, udm_schema: dict[str, Any]) -> UDMFieldType | None:
+    """The type of the values a field name stands for, or ``None`` if the schema has no such field.
+
+    For a grouped name (``ip``, ``hash``, ``process_id`` and the others in the schema's ``GroupedFields``),
+    a SecOps search compares the value with each of the full fields the group lists, so the result is
+    the type those member fields share, when every member has the same type. A group whose members have
+    different types, or a member the schema doesn't describe, stays ``UDMFieldType("group", "group")``.
+    Every other name gives what ``udm_field_type`` gives.
+    """
+    field_type = udm_field_type(field_path, udm_schema)
+    if field_type is None or field_type.kind != "group":
+        return field_type
+    member_types = {udm_field_type(member, udm_schema) for member in udm_schema["GroupedFields"][field_path]}
+    if len(member_types) == 1:
+        (member_type,) = member_types
+        if member_type is not None:
+            return member_type
+    return field_type
+
+
+def value_kind(field_path: str, udm_schema: dict[str, Any]) -> FieldKind | None:
+    """The kind of value a field name holds (see ``value_type``), or ``None`` if the schema has no such field.
+
+    A grouped name gives its members' shared kind. In the bundled schema every grouped field's members
+    are strings, so a grouped name gives ``"string"``.
+    """
+    field_type = value_type(field_path, udm_schema)
+    return None if field_type is None else field_type.kind
 
 
 def udm_field_type(field_path: str, udm_schema: dict[str, Any]) -> UDMFieldType | None:

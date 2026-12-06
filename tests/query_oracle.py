@@ -60,8 +60,9 @@ SAMPLES: dict[str, list[str | int]] = {
         "YWJj",
     ],
     # 1024 is the number in the |lt, |lte, |gt and |gte shapes, and 1023 and 1025 are next to it, so a query that
-    # gets the boundary wrong (< for <=, or > for >=) disagrees with the rule on at least one event.
-    "target.port": [80, 443, 1000, 1023, 1024, 1025, 2000],
+    # gets the boundary wrong (< for <=, or > for >=) disagrees with the rule on at least one event. 0 also stands
+    # for an unset port (see UNSET_NUMBER_FIELDS).
+    "target.port": [0, 80, 443, 1000, 1023, 1024, 1025, 2000],
     "target.ip": ["10.1.1.1", "192.168.1.1", "8.8.8.8"],
     "principal.user.userid": ["alice", "bob", "carol"],
     # Every name of the network.ip_protocol enum (udm_field_schema.json). There is no "" sample: in this oracle's
@@ -94,6 +95,15 @@ SAMPLES: dict[str, list[str | int]] = {
 # network.ip_protocol.
 UNSET_ENUM_NAMES: dict[str, str] = {"network.ip_protocol": "UNKNOWN_IP_PROTOCOL"}
 
+# The numeric fields in SAMPLES. This oracle models an unset numeric field as holding 0, as the backend does: on a
+# SecOps tenant target.port = 0 finds events that have no target.port value, and target.port != 0 finds every event
+# that has one, in UDM search and YARA-L (#55). As for enum fields, a query can't tell an unset field from one set
+# to 0, so the Sigma side treats an event with 0 as possibly unset: null, an empty string and exists: false match it,
+# and exists: true doesn't. A number or a comparison treats 0 as a real 0, since the backend writes it as one. The
+# query side rejects a quoted value and a regular expression on these fields (_compare), which SecOps rejects on a
+# numeric field (#55, #83).
+UNSET_NUMBER_FIELDS: frozenset[str] = frozenset({"target.port"})
+
 
 def sample_events() -> list[Event]:
     """Every combination of the sample values."""
@@ -120,6 +130,12 @@ def _leaf_matches(cond: ConditionFieldEqualsValueExpression, event: Event) -> bo
         if isinstance(value, SigmaExists):
             return not value
         return _value_matches(value, actual) or _value_matches(value, "")
+    if cond.field in UNSET_NUMBER_FIELDS and actual == 0:
+        # The field may be unset (see UNSET_NUMBER_FIELDS). A number or comparison treats it as a real 0.
+        if isinstance(value, SigmaNull) or (isinstance(value, SigmaString) and not value.s):
+            return True
+        if isinstance(value, SigmaExists):
+            return not value
     return _value_matches(value, actual)
 
 
@@ -201,6 +217,10 @@ def _compare(match: re.Match[str], event: Event) -> bool:
         raise UnsupportedQuery(
             f'A comparison with "" on an enum field, which didn\'t compile for network.ip_protocol on a SecOps tenant '
             f"(#55): {match[0]!r}"
+        )
+    if match["f"] in UNSET_NUMBER_FIELDS and not literal[0].isdigit():
+        raise UnsupportedQuery(
+            f"A quoted value or a regular expression on a numeric field, which SecOps rejects (#55, #83): {match[0]!r}"
         )
     if literal.startswith('"'):
         text = re.sub(r"\\(.)", r"\1", literal[1:-1])

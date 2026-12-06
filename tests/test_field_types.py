@@ -1,8 +1,21 @@
+import copy
 import json
+import struct
+import sys
+from decimal import Decimal
 
 import pytest
 
-from sigma.pipelines.secops.field_types import UDMFieldType, strip_event_variable, udm_field_type
+from sigma.pipelines.secops.field_types import (
+    _NUMBER_TYPES,
+    FLOAT_MAXIMUMS,
+    INTEGER_MAXIMUMS,
+    UDMFieldType,
+    strip_event_variable,
+    udm_field_type,
+    value_kind,
+    value_type,
+)
 from sigma.pipelines.secops.validators import is_valid_udm_field
 
 
@@ -220,3 +233,57 @@ def test_every_enum_field_resolves_to_an_enum_in_the_schema(udm_schema):
         used |= set(enum_types(level))
     assert used
     assert {t.removeprefix("@enum:") for t in used} <= set(udm_schema["Enums"])
+
+
+def test_every_grouped_field_member_is_a_string(udm_schema):
+    # The backend writes a grouped name with the writers for strings (#83, #84). If Google ever groups fields of
+    # another type, value_kind stops giving "string" and this test names the group.
+    for group, members in udm_schema["GroupedFields"].items():
+        assert members
+        assert {udm_field_type(member, udm_schema) for member in members} == {UDMFieldType("string", "string")}, group
+        assert value_kind(group, udm_schema) == "string", group
+        assert value_type(group, udm_schema) == UDMFieldType("string", "string"), group
+
+
+def test_value_kind_of_fields_that_arent_groups(udm_schema):
+    assert value_kind("target.port", udm_schema) == "number"
+    assert value_kind("network.ip_protocol", udm_schema) == "enum"
+    assert value_kind("principal.hostname", udm_schema) == "string"
+    assert value_kind("network.tls.established", udm_schema) == "bool"
+    assert value_kind("principal.process", udm_schema) == "message"
+    assert value_kind("metadata.event_timestamp", udm_schema) == "other"
+    assert value_kind("principal.nosuchfield", udm_schema) is None
+    assert value_type("network.sent_bytes", udm_schema) == UDMFieldType("number", "uint64")
+
+
+def test_group_takes_its_members_type_only_when_they_all_share_it(udm_schema):
+    schema = copy.deepcopy(udm_schema)
+    schema["GroupedFields"]["ports"] = ["principal.port", "target.port"]
+    schema["GroupedFields"]["mixed"] = ["principal.port", "principal.hostname"]
+    schema["GroupedFields"]["mixed_numbers"] = ["principal.port", "network.sent_bytes"]
+    schema["GroupedFields"]["unknown_member"] = ["principal.port", "principal.nosuchfield"]
+    assert value_type("ports", schema) == UDMFieldType("number", "int32")
+    assert value_kind("ports", schema) == "number"
+    # int32 and uint64 are both numbers, but hold different ranges, so the group has no one type.
+    for group in ("mixed", "mixed_numbers", "unknown_member"):
+        assert value_type(group, schema) == UDMFieldType("group", "group"), group
+        assert value_kind(group, schema) == "group", group
+
+
+def test_every_numeric_type_has_a_maximum():
+    assert set(INTEGER_MAXIMUMS) | set(FLOAT_MAXIMUMS) == _NUMBER_TYPES
+    assert not set(INTEGER_MAXIMUMS) & set(FLOAT_MAXIMUMS)
+
+
+def test_numeric_maximums():
+    assert INTEGER_MAXIMUMS == {
+        "int32": 2147483647,
+        "int64": 9223372036854775807,
+        "uint32": 4294967295,
+        "uint64": 18446744073709551615,
+    }
+    # The bit patterns of the largest finite single- and double-precision numbers, read exactly.
+    assert FLOAT_MAXIMUMS["float"] == Decimal(struct.unpack(">f", bytes.fromhex("7f7fffff"))[0])
+    assert FLOAT_MAXIMUMS["double"] == Decimal(struct.unpack(">d", bytes.fromhex("7fefffffffffffff"))[0])
+    assert FLOAT_MAXIMUMS["double"] == Decimal(sys.float_info.max)
+    assert FLOAT_MAXIMUMS["float"] == Decimal(340282346638528859811704183484516925440)

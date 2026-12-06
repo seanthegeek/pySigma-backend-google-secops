@@ -661,6 +661,54 @@ matches as `field = "NAME"`, in the schema's order, in parentheses joined with `
   reference value.
 - A list of values on an enum field is written as separate conditions, not as one regular expression.
 
+### Numeric and boolean fields
+
+Some UDM fields hold a number: `int32`, `int64`, `uint32`, `uint64`, `float` or `double` in the bundled UDM schema,
+such as `target.port` (Sigma's `DestinationPort`). Google's search syntax reference says "Integers and port numbers
+are written as literal digits without double quotes"
+([search-syntax-reference](https://docs.cloud.google.com/chronicle/docs/investigation/search-syntax-reference)), and
+on a Google SecOps tenant a quoted value and a regular expression on a numeric field are both rejected
+([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55),
+[#83](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/83)). So on a numeric field the backend
+writes every condition as `field <operator> <number>`, never quoted, never a regular expression and never with
+`nocase`.
+
+| Rule | Query (`prepend_metadata=False`) |
+| --- | --- |
+| `DestinationPort: 443` or `DestinationPort: '443'` | `target.port = 443` |
+| `DestinationPort: [443, 8443]` | `(target.port = 443 OR target.port = 8443)` |
+| `DestinationPort: [443, 8443]` under `not` | `target.port != 443 AND target.port != 8443` |
+| `DestinationPort\|lt: 1024` | `target.port < 1024` |
+| `DestinationPort\|lt: 1024` under `not` | `target.port >= 1024` |
+| `DestinationPort: null`, `DestinationPort: ''` or `DestinationPort\|exists: false` | `target.port = 0` |
+| `DestinationPort\|exists: true` | `target.port != 0` |
+
+- A value must be a number the field's type can hold. On an integer field (`int32`, `int64`, `uint32`, `uint64`)
+  that is a whole number from 0 to the type's largest value, written in plain decimal digits (`0` to `9`) without a
+  sign, spaces or leading zeros. So `'0443'`, `' 443'`, `'+5'`, `'1e3'`, `'0x10'`, `'1_000'`, digits from other
+  scripts, negative numbers, fractions such as `1.5`, and anything above the type's largest value are errors. On a
+  `float` or `double` field a decimal point and fraction are allowed too (`1.5`), but not an exponent.
+- Negative numbers are rejected because Google's YARA-L documentation lists only "non-negative integers and floats"
+  among its literals ([expressions](https://docs.cloud.google.com/chronicle/docs/yara-l/expressions)).
+- **Quote numbers above 2^53 (9007199254740992).** pySigma reads an unquoted number that large as a floating-point
+  number, which can lose its last digits (`18446744073709551615` becomes `1.8446744073709552e+19`), so the backend
+  rejects it and suggests quoting it. A quoted number, such as `'18446744073709551615'`, keeps every digit. Very small
+  unquoted floats, which pySigma holds in exponent form (`0.0000001` becomes `1e-07`), are rejected the same way;
+  write them quoted in decimal digits (`'0.0000001'`).
+- `null`, an empty string and `|exists` compare with 0, the zero value Google's YARA-L documentation gives for
+  numbers ("`0` for numbers", [match-syntax](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax)). On
+  a SecOps tenant, `target.port = 0` finds events that have no `target.port` value and `target.port != 0` finds
+  every event that has one, in UDM search and in YARA-L
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). Only `target.port` was checked
+  on a tenant; on other numeric fields the backend relies on Google's documented zero value. **`field = 0` also
+  matches an event whose field holds a real 0**, and `|exists: true` (`field != 0`) doesn't match one, because a
+  query can't tell an unset numeric field from one set to 0.
+- These are errors (`SigmaFeatureNotSupportedByBackendError`): a value with wildcards (including `contains`,
+  `startswith` and `endswith`), and a `|re`, `|cidr`, boolean or field reference value.
+- A list of values on a numeric field is written as separate `=` conditions, not as one regular expression: a
+  regular expression such as `/80|443/` would also match `8080`
+  ([AttackIQ#10](https://github.com/AttackIQ/pySigma-backend-secops/issues/10)).
+
 ## Google SecOps limitations
 
 These come from how Google SecOps stores and searches events, not from this backend, so a converted query can't work

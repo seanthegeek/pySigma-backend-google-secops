@@ -1,6 +1,8 @@
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import Decimal
 from importlib import resources
 from ipaddress import IPv6Network
 from typing import Any, ClassVar, Literal, cast
@@ -17,7 +19,14 @@ from sigma.conversion.base import TextQueryBackend
 from sigma.conversion.deferred import DeferredQueryExpression
 from sigma.conversion.state import ConversionState
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaPlaceholderError, SigmaRuleLocation
-from sigma.pipelines.secops.field_types import UDMFieldType, strip_event_variable, udm_field_type
+from sigma.pipelines.secops.field_types import (
+    FLOAT_MAXIMUMS,
+    INTEGER_MAXIMUMS,
+    FieldKind,
+    UDMFieldType,
+    strip_event_variable,
+    value_type,
+)
 from sigma.pipelines.secops.quoting import _check_no_line_break, quoted_string
 from sigma.pipelines.secops.yara_l import yara_l_pipeline
 from sigma.policy.regex_engine import RE2RegexEngine
@@ -49,10 +58,14 @@ FIELD_NAME_PATTERN = re.compile(r"(?:\$[A-Za-z_][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-
 
 # Where text from a rule's values is written into the query, so that a value can't close its
 # quotes or its /.../ delimiters and add query syntax of its own. On a field whose type in the UDM
-# schema is an enum, none of the writers below is used: SecOpsBackend._enum_condition matches the
-# value against the field's names from udm_field_schema.json and writes only those names, through
-# quoted_string; it never writes "" there (null, an empty string and exists use the field's first
-# name). Everywhere else:
+# schema is in SecOpsBackend._TYPED_WRITERS, none of the writers below is used:
+# - on an enum field, SecOpsBackend._enum_condition matches the value against the field's names from
+#   udm_field_schema.json and writes only those names, through quoted_string; it never writes "" there
+#   (null, an empty string and exists use the field's first name);
+# - on a numeric field (int32, int64, uint32, uint64, float, double), SecOpsBackend._number_condition
+#   writes only text that fully matches _INTEGER_TEXT or _DECIMAL_TEXT (ASCII digits and at most one
+#   "."), never quotes, a regex or nocase; null, an empty string and exists write 0.
+# Everywhere else:
 # - a string value without wildcards: _string_literal, which writes it through quoted_string
 #   (sigma/pipelines/secops/quoting.py);
 # - a string value with wildcards: _regex_body and _anchored;
@@ -61,8 +74,9 @@ FIELD_NAME_PATTERN = re.compile(r"(?:\$[A-Za-z_][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-
 # - a |re pattern: SecOpsBackend.convert_value_re, which keeps each backslash pair as written,
 #   puts a backslash before a / or " that isn't already escaped, and adds a (?i) style prefix
 #   for the |i, |m and |s flags;
-# - a number, including the number of a |lt, |lte, |gt or |gte comparison: str() of the number,
-#   in SecOpsBackend._field_condition and convert_value_for_in_expression;
+# - a number on a field that isn't numeric, including the number of a |lt, |lte, |gt or |gte
+#   comparison: str() of the number, in SecOpsBackend._field_condition and
+#   convert_value_for_in_expression;
 # - a |cidr value: SecOpsBackend.convert_condition_field_eq_val_cidr, which writes the network
 #   in Python's notation and rejects an IPv6 scope ID.
 # For a single field condition (not a value list), _field_condition puts the written value into a
@@ -99,6 +113,15 @@ _REGEX_SPECIAL_CHARS = frozenset(".*+?^$[](){}\\|/")
 # Python's re can. This is pySigma's own RE2 wrapper (sigma/policy/regex_engine.py in pySigma 2.2.0),
 # which needs the google-re2 package that pySigma 2.2.0 depends on.
 _ENUM_PATTERN_ENGINE = RE2RegexEngine()
+
+# The only number text the backend writes on a numeric field (see SecOpsBackend._number_condition): a whole number
+# in ASCII decimal digits without a sign or leading zeros, and for a float or double field an optional "." and
+# fraction. Google documents only non-negative number literals: "YARA-L supports non-negative integers and floats,
+# string, boolean, and regular expression literals."
+# (https://docs.cloud.google.com/chronicle/docs/yara-l/expressions). "[0-9]" is spelled out because "\d" also
+# matches digits from other scripts.
+_INTEGER_TEXT = re.compile(r"0|[1-9][0-9]*")
+_DECIMAL_TEXT = re.compile(r"(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
 
 
 def _string_literal(value: SigmaString, source: SigmaRuleLocation | None = None) -> str:
@@ -267,7 +290,7 @@ class SecOpsBackend(TextQueryBackend):
     """Google SecOps UDM backend.
 
     This backend converts Sigma rules into UDM queries with these considerations:
-    - UDM search does not support IN operator, so we use eq_token with regex, except on enum fields.
+    - UDM search does not support IN operator, so we use eq_token with regex, except on enum and numeric fields.
     - On a field whose type in the UDM schema is an enum (a fixed list of names), SecOps rejects a
       regular expression and nocase (#79, #33). The backend matches the rule's value against the
       field's names, with the RE2 engine for wildcards and |re, and writes the names it matches as
@@ -276,6 +299,12 @@ class SecOpsBackend(TextQueryBackend):
       strings, regular expressions, null and exists, is rejected. "" is never written on an enum
       field: the backend treats an unset one as holding its first-listed name, which null, an
       empty string and exists compare with (see _enum_condition).
+    - On a numeric field (int32, int64, uint32, uint64, float or double in the UDM schema), SecOps rejects a quoted
+      value and a regular expression (#83, confirmed on a tenant in #55). The backend writes every condition there as
+      field <operator> <number>, with the number in plain decimal digits and never quoted, never a regex and never
+      nocase; a value list becomes one = comparison per value. null, an empty string and exists compare with 0, the
+      zero value of a number. A value that isn't a non-negative number the field's type can hold, and every other
+      value type, is rejected (see _number_condition).
     - Forward slashes delimit regex in UDM, so values written inside a regex escape them.
     - The aim is to write nocase wherever Sigma's meaning is case-insensitive and SecOps allows it, so
       those comparisons don't depend on UDM search's case-sensitivity toggle (case-insensitive by default).
@@ -284,10 +313,9 @@ class SecOpsBackend(TextQueryBackend):
       b) is (NOT a) AND (NOT b)), a double negation cancels, and a negated expansion such as
       |windash becomes an AND of its negated values. Each negated field condition is then
       written with the opposite operator (= and !=, < and >=, > and <=; exists and null swap
-      = "" and != "", or on an enum field = and != of its first name), a negated |cidr value as
-      (NOT net.ip_in_range_cidr(...)), and a negated value list as one != regex per value, joined
-      with AND. A condition with no opposite form
-      raises NotImplementedError.
+      = "" and != "", on an enum field = and != of its first name, and on a numeric field = 0 and != 0), a negated
+      |cidr value as (NOT net.ip_in_range_cidr(...)), and a negated value list as one != regex per value, joined
+      with AND. A condition with no opposite form raises NotImplementedError.
     - The notes inherited from AttackIQ say that UDM search matches only the first condition
       under a NOT and gives inconsistent results for NOT compared with !=. That is why the
       backend writes != rather than NOT wherever it can, and splits a negated value list into
@@ -445,27 +473,28 @@ class SecOpsBackend(TextQueryBackend):
     ) -> _Comparison | _AnyOf | _FunctionCall | Any:
         """Write a field condition for each value type pySigma 2.2.0 has (see its convert_condition_field_eq_val).
 
-        A field whose type in the UDM schema is an enum goes to _enum_condition first, for every value type except
-        an expansion and a query expression (see _enum_condition). For other fields: strings, numbers, regular
+        A field whose kind of value (see value_type in field_types.py) has a writer in _TYPED_WRITERS goes to that
+        writer first, for every value type except an expansion and a query expression: an enum field to
+        _enum_condition and a numeric field to _number_condition. For other fields: strings, numbers, regular
         expressions, comparisons, null and exists become a _Comparison, and CIDR values a _FunctionCall. The other
         types keep pySigma's writers, which return plain text or raise: a boolean or a field reference raises
         NotImplementedError, because the backend defines no template for them, a query expression returns its
         text, and an expansion returns an OR of its values.
         """
         value = cond.value
-        enum_type = self._enum_field_type(cond.field)
-        if enum_type is not None and not isinstance(value, (SigmaExpansion, SigmaQueryExpression)):
+        typed = self._typed_field_type(cond.field)
+        if typed is not None and not isinstance(value, (SigmaExpansion, SigmaQueryExpression)):
             # An expansion (|windash, |base64offset) is written by pySigma as an OR of its values, each of which
             # comes back here and takes this branch. A query expression is text the operator's pipeline supplies.
-            return self._enum_condition(cond, enum_type)
+            return self._TYPED_WRITERS[typed.kind](self, cond, typed)
         if isinstance(value, SigmaCasedString):
             return self._convert_field_eq_str(cond, case_sensitive=True)
         if isinstance(value, SigmaString):
             return self._convert_field_eq_str(cond, case_sensitive=False)
         field = self.escape_and_quote_field(cond.field)
         if isinstance(value, SigmaNumber):
-            # SigmaTimestampPart is a SigmaNumber, so a timestamp part (|hour, |day, ...) is written as a plain
-            # number and compared with the whole field, a known bug (#64).
+            # A number on a field that isn't numeric. SigmaTimestampPart is a SigmaNumber, so a timestamp part
+            # (|hour, |day, ...) is written as a plain number and compared with the whole field, a known bug (#64).
             return _Comparison(field, "=", str(value))
         if isinstance(value, SigmaRegularExpression):
             # _regex_literal adds the / delimiters and rejects the patterns it can't write: see its docstring.
@@ -499,24 +528,27 @@ class SecOpsBackend(TextQueryBackend):
             f"A {type(value).__name__} value isn't supported by the SecOps backend (field {cond.field!r})"
         )
 
-    def _enum_field_type(self, field: str) -> UDMFieldType | None:
-        """The field's type when the UDM schema says it is an enum, else None.
+    def _typed_field_type(self, field: str) -> UDMFieldType | None:
+        """The type of the values the field holds, when _TYPED_WRITERS has a writer for its kind, else None.
 
-        The yara_l pipeline's "$event1." prefix isn't part of the UDM field name, so it is removed first. A field
-        the schema doesn't have (for example, one converted without the SecOps pipeline) isn't an enum field.
+        The yara_l pipeline's "$event1." prefix isn't part of the UDM field name, so it is removed first. A grouped
+        name (such as process_id) takes its members' shared type (see value_type in field_types.py); in the bundled
+        schema those are all strings, which keep the general writers. A field the schema doesn't have (for example,
+        one converted without the SecOps pipeline) has no typed writer.
         """
-        field_type = udm_field_type(strip_event_variable(field), self.udm_schema)
-        return field_type if field_type is not None and field_type.kind == "enum" else None
+        field_type = value_type(strip_event_variable(field), self.udm_schema)
+        return field_type if field_type is not None and field_type.kind in self._TYPED_WRITERS else None
 
     def decide_convert_condition_as_in_expression(
         self, cond: ConditionOR | ConditionAND, state: ConversionState
     ) -> bool:
         """Decide whether to write an OR or AND of one field's values as one value list.
 
-        pySigma 2.2.0's version makes the decision for this backend's settings. On top of that, a list on an enum
-        field is never written as a value list, because the list writers write a regular expression, which SecOps
-        rejects on an enum field (#79). The OR or AND is written as its separate conditions instead, each through
-        _enum_condition. This method is the only way to the list writers: pySigma 2.2.0's convert_condition and this
+        pySigma 2.2.0's version makes the decision for this backend's settings. On top of that, a list on a field
+        whose kind has a writer in _TYPED_WRITERS (an enum or numeric field) is never written as a value list,
+        because the list writers write a regular expression, which SecOps rejects on an enum field (#79) and on a
+        numeric field (#83). The OR or AND is written as its separate conditions instead, each through that kind's
+        writer. This method is the only way to the list writers: pySigma 2.2.0's convert_condition and this
         backend's _negation_of call them only when it returns True (_positive also asks it, to tell how the text
         was written).
         """
@@ -524,7 +556,7 @@ class SecOpsBackend(TextQueryBackend):
             return False
         # pySigma's checks above make sure every argument is a condition on one and the same field.
         first_arg = cast(ConditionFieldEqualsValueExpression, cond.args[0])
-        return self._enum_field_type(first_arg.field) is None
+        return self._typed_field_type(first_arg.field) is None
 
     def _enum_condition(
         self, cond: ConditionFieldEqualsValueExpression, enum_type: UDMFieldType
@@ -702,6 +734,157 @@ class SecOpsBackend(TextQueryBackend):
             if (position == 0 and matches_empty)
             or ((not ascii_names_only or name.isascii()) and compiled.search(name) is not None)
         ]
+
+    def _number_condition(self, cond: ConditionFieldEqualsValueExpression, field_type: UDMFieldType) -> _Comparison:
+        """Write a condition on a numeric field as field <operator> <number>: never quoted, a regex or nocase.
+
+        Google documents number literals without quotes: "Integers and port numbers are written as literal digits
+        without double quotes" (https://docs.cloud.google.com/chronicle/docs/investigation/search-syntax-reference),
+        and "YARA-L supports non-negative integers and floats, string, boolean, and regular expression literals."
+        (https://docs.cloud.google.com/chronicle/docs/yara-l/expressions). On a SecOps tenant a quoted value and a
+        regular expression on a numeric field are both rejected (#55, #83). So:
+
+        - a number, or a string of digits such as '443', is written as field = 443 (negated, field != 443);
+        - a |lt, |lte, |gt or |gte comparison is written with its operator and number (negated, the opposite
+          operator);
+        - null, an empty string and exists: false are written as field = 0, and exists: true as field != 0. The
+          match-syntax page gives "0 for numbers" as a number's zero value
+          (https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax). On a SecOps tenant, target.port = 0
+          finds events that have no target.port value and target.port != 0 finds every event that has one, in UDM
+          search and in YARA-L (#55). Only target.port was checked; on other numeric fields the backend relies on
+          Google's documented zero value. field = 0 also matches a field that holds a real 0;
+        - a SigmaTimestampPart (|hour, |day, ...) is a SigmaNumber, so it is written as a plain number and
+          compared with the whole field, the known bug #64.
+
+        The number text must be one the field's type can hold (see _number_text): non-negative, a whole number on
+        an integer field, and no larger than the type's maximum. Every other value type (wildcards, including
+        contains, startswith and endswith; |re; |cidr; booleans; field references; and any type a later pySigma
+        adds) is rejected with SigmaFeatureNotSupportedByBackendError. The error names the UDM field without the
+        yara_l prefix, so both output formats give the same message.
+        """
+        value = cond.value
+        source = getattr(cond, "source", None)
+        field = self.escape_and_quote_field(cond.field)
+        described_field = f"the numeric field {strip_event_variable(cond.field)!r} ({field_type.schema_type})"
+        if isinstance(value, SigmaNull):
+            return _Comparison(field, "=", "0")
+        if isinstance(value, SigmaExists):
+            return _Comparison(field, "!=" if value else "=", "0")
+        if isinstance(value, SigmaString):
+            if not value.s:
+                return _Comparison(field, "=", "0")
+            if value.contains_special():
+                raise SigmaFeatureNotSupportedByBackendError(
+                    f"Value {str(value)!r} has wildcards, which can't be used on {described_field}: SecOps compares a "
+                    "numeric field only with a number",
+                    source=source,
+                )
+            # convert() returns the text unchanged, and raises for a placeholder no pipeline replaced.
+            text = value.convert(wildcard_multi=None, wildcard_single=None)
+            return _Comparison(field, "=", self._number_text(text, field_type, described_field, source))
+        if isinstance(value, SigmaNumber):
+            return _Comparison(field, "=", self._sigma_number_text(value, field_type, described_field, source))
+        if isinstance(value, SigmaCompareExpression):
+            number = self._sigma_number_text(value.number, field_type, described_field, source)
+            return _Comparison(field, self.compare_operators[value.op], number)
+        raise SigmaFeatureNotSupportedByBackendError(
+            f"A {type(value).__name__} value can't be used on {described_field}: the SecOps backend writes only "
+            "numbers, comparisons with a number, null and exists on a numeric field",
+            source=source,
+        )
+
+    @classmethod
+    def _sigma_number_text(
+        cls,
+        number: SigmaNumber,
+        field_type: UDMFieldType,
+        described_field: str,
+        source: SigmaRuleLocation | None,
+    ) -> str:
+        """The text of a number pySigma parsed from the rule, checked by _number_text.
+
+        pySigma 2.2.0 keeps a number as an int when the int and float readings of it are equal, and as a float
+        otherwise (SigmaNumber in sigma/types.py). So a whole number too large for a float to hold exactly, such as
+        18446744073709551615, arrives as a float that has lost its last digits. On an integer field such a number is
+        rejected with a message that suggests quoting it, because a quoted number reaches the backend as its exact
+        digits. Python writes very large and very small floats in exponent form (1e+30, 1e-07), which _number_text
+        rejects.
+        """
+        n = number.number
+        text = str(n)
+        if isinstance(n, float) and n.is_integer() and field_type.schema_type in INTEGER_MAXIMUMS:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"Value {text!r} can't be used on {described_field}: the number is too large for pySigma to hold "
+                "as a whole number, so it was read as an inexact floating-point number; quote it in the rule so its "
+                "exact digits are used",
+                source=source,
+            )
+        if isinstance(n, float) and "e" in text:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"Value {text!r} can't be used on {described_field}: pySigma read the number as a floating-point "
+                "number that Python writes in exponent form, which the backend doesn't write; quote it in the rule, "
+                "in decimal digits, so its exact digits are used",
+                source=source,
+            )
+        return cls._number_text(text, field_type, described_field, source)
+
+    @staticmethod
+    def _number_text(
+        text: str, field_type: UDMFieldType, described_field: str, source: SigmaRuleLocation | None
+    ) -> str:
+        """Check that text is a number the field's type can hold, and return it unchanged.
+
+        On an integer field (int32, int64, uint32, uint64) the text must fully match _INTEGER_TEXT: ASCII digits
+        with no sign, spaces, leading zeros, exponent, digit separators or "0x" prefix, so it is compared with the
+        type's maximum without int(), which would also accept " 443", "+5", "1_000" and digits from other scripts.
+        On a float or double field it must fully match _DECIMAL_TEXT, which also allows a "." and fraction, and be
+        no larger than the largest finite value of the type. Negative numbers are rejected, because Google documents
+        only non-negative number literals for YARA-L (see _number_condition).
+        """
+        integer_maximum = INTEGER_MAXIMUMS.get(field_type.schema_type)
+        if integer_maximum is not None:
+            if _INTEGER_TEXT.fullmatch(text) is None:
+                raise SigmaFeatureNotSupportedByBackendError(
+                    f"Value {text!r} can't be used on {described_field}: write a whole number from 0 to "
+                    f"{integer_maximum} in decimal digits, without a sign, spaces or leading zeros",
+                    source=source,
+                )
+            # A string of ASCII digits with no leading zero: a longer one is a larger number, and one of the same
+            # length compares as text in the same order as its value.
+            maximum_text = str(integer_maximum)
+            too_large = (len(text), text) > (len(maximum_text), maximum_text)
+        else:
+            if _DECIMAL_TEXT.fullmatch(text) is None:
+                raise SigmaFeatureNotSupportedByBackendError(
+                    f"Value {text!r} can't be used on {described_field}: write a number in decimal digits, with an "
+                    "optional decimal point and fraction, without a sign, an exponent, spaces or leading zeros",
+                    source=source,
+                )
+            float_maximum = FLOAT_MAXIMUMS[field_type.schema_type]
+            too_large = Decimal(text) > float_maximum
+            # The maximum is a whole number of 39 or 309 digits; the message gives it as Python writes the float.
+            maximum_text = str(float(float_maximum))
+        if too_large:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"Value {text!r} can't be used on {described_field}: it is larger than {maximum_text}, the largest "
+                "value the field's type can hold",
+                source=source,
+            )
+        return text
+
+    # The writer for each kind of field (see value_type in field_types.py) whose values the backend writes in a way
+    # of its own. _field_condition sends a field condition on such a field to its writer, and
+    # decide_convert_condition_as_in_expression keeps a value list on such a field off the list writers, so each
+    # value comes back through the writer. Those two gates are the only ways to a value writer.
+    _TYPED_WRITERS: ClassVar[
+        dict[
+            FieldKind,
+            Callable[["SecOpsBackend", ConditionFieldEqualsValueExpression, UDMFieldType], "_Comparison | _AnyOf"],
+        ]
+    ] = {
+        "enum": _enum_condition,
+        "number": _number_condition,
+    }
 
     def convert_condition_or(self, cond: ConditionOR, state: ConversionState) -> str | DeferredQueryExpression | None:
         """Conversion of OR conditions.

@@ -80,6 +80,10 @@ SHAPES: dict[str, str] = {
     "two maps": "- Image: 'a.exe'\n        - DestinationPort: 80",
     "windash": "Image|windash|contains: ' -c '",
     "number list": "DestinationPort: [80, 443]",
+    "number null": "DestinationPort: null",
+    "number empty string": "DestinationPort: ''",
+    "number exists": "DestinationPort|exists: true",
+    "number not exists": "DestinationPort|exists: false",
     "string list": "Image: ['a.exe', 'b.exe']",
     "enum value": "Protocol: tcp",
     "enum list": "Protocol: [tcp, udp]",
@@ -422,18 +426,73 @@ EXPECTED: dict[str, dict[str, str]] = {
         "not (other and not sel)": '(USER != "alice" nocase) OR IMG = / -c / nocase OR IMG = / \\/c / nocase OR IMG = / \u2013c / nocase OR IMG = / \u2014c / nocase OR IMG = / \u2015c / nocase',
         "other and not (not sel)": 'USER = "alice" nocase AND (IMG = / -c / nocase OR IMG = / \\/c / nocase OR IMG = / \u2013c / nocase OR IMG = / \u2014c / nocase OR IMG = / \u2015c / nocase)',
     },
+    # A list on a numeric field is written as one = comparison per value, never as a regular expression, which
+    # SecOps rejects on a numeric field (#83). The old /80|443/ also matched 8080 (AttackIQ#10).
     "number list": {
-        "sel": "PORT = /80|443/ nocase",
-        "not sel": "(PORT != /80/ nocase AND PORT != /443/ nocase)",
-        "other and not sel": 'USER = "alice" nocase AND (PORT != /80/ nocase AND PORT != /443/ nocase)',
-        "other or not sel": 'USER = "alice" nocase OR ((PORT != /80/ nocase AND PORT != /443/ nocase))',
-        "not (sel and other)": '((PORT != /80/ nocase AND PORT != /443/ nocase)) OR (USER != "alice" nocase)',
-        "not (sel or other)": '(PORT != /80/ nocase AND PORT != /443/ nocase) AND USER != "alice" nocase',
-        "not 1 of sel*": '(PORT != /80/ nocase AND PORT != /443/ nocase) AND USER != "bob" nocase',
-        "not all of sel*": '((PORT != /80/ nocase AND PORT != /443/ nocase)) OR (USER != "bob" nocase)',
-        "not (not sel)": "PORT = /80|443/ nocase",
-        "not (other and not sel)": '(USER != "alice" nocase) OR PORT = /80|443/ nocase',
-        "other and not (not sel)": 'USER = "alice" nocase AND PORT = /80|443/ nocase',
+        "sel": "(PORT = 80 OR PORT = 443)",
+        "not sel": "PORT != 80 AND PORT != 443",
+        "other and not sel": 'USER = "alice" nocase AND PORT != 80 AND PORT != 443',
+        "other or not sel": 'USER = "alice" nocase OR (PORT != 80 AND PORT != 443)',
+        "not (sel and other)": '(PORT != 80 AND PORT != 443) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'PORT != 80 AND PORT != 443 AND USER != "alice" nocase',
+        "not 1 of sel*": 'PORT != 80 AND PORT != 443 AND USER != "bob" nocase',
+        "not all of sel*": '(PORT != 80 AND PORT != 443) OR (USER != "bob" nocase)',
+        "not (not sel)": "(PORT = 80 OR PORT = 443)",
+        "not (other and not sel)": '(USER != "alice" nocase) OR (PORT = 80 OR PORT = 443)',
+        "other and not (not sel)": 'USER = "alice" nocase AND ((PORT = 80 OR PORT = 443))',
+    },
+    # null, an empty string and exists on a numeric field compare with 0, a number's zero value (#83).
+    "number null": {
+        "sel": "PORT = 0",
+        "not sel": "PORT != 0",
+        "other and not sel": 'USER = "alice" nocase AND PORT != 0',
+        "other or not sel": 'USER = "alice" nocase OR (PORT != 0)',
+        "not (sel and other)": '(PORT != 0) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'PORT != 0 AND USER != "alice" nocase',
+        "not 1 of sel*": 'PORT != 0 AND USER != "bob" nocase',
+        "not all of sel*": '(PORT != 0) OR (USER != "bob" nocase)',
+        "not (not sel)": "PORT = 0",
+        "not (other and not sel)": '(USER != "alice" nocase) OR PORT = 0',
+        "other and not (not sel)": 'USER = "alice" nocase AND PORT = 0',
+    },
+    "number empty string": {
+        "sel": "PORT = 0",
+        "not sel": "PORT != 0",
+        "other and not sel": 'USER = "alice" nocase AND PORT != 0',
+        "other or not sel": 'USER = "alice" nocase OR (PORT != 0)',
+        "not (sel and other)": '(PORT != 0) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'PORT != 0 AND USER != "alice" nocase',
+        "not 1 of sel*": 'PORT != 0 AND USER != "bob" nocase',
+        "not all of sel*": '(PORT != 0) OR (USER != "bob" nocase)',
+        "not (not sel)": "PORT = 0",
+        "not (other and not sel)": '(USER != "alice" nocase) OR PORT = 0',
+        "other and not (not sel)": 'USER = "alice" nocase AND PORT = 0',
+    },
+    "number exists": {
+        "sel": "PORT != 0",
+        "not sel": "PORT = 0",
+        "other and not sel": 'USER = "alice" nocase AND PORT = 0',
+        "other or not sel": 'USER = "alice" nocase OR (PORT = 0)',
+        "not (sel and other)": '(PORT = 0) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'PORT = 0 AND USER != "alice" nocase',
+        "not 1 of sel*": 'PORT = 0 AND USER != "bob" nocase',
+        "not all of sel*": '(PORT = 0) OR (USER != "bob" nocase)',
+        "not (not sel)": "PORT != 0",
+        "not (other and not sel)": '(USER != "alice" nocase) OR PORT != 0',
+        "other and not (not sel)": 'USER = "alice" nocase AND PORT != 0',
+    },
+    "number not exists": {
+        "sel": "PORT = 0",
+        "not sel": "PORT != 0",
+        "other and not sel": 'USER = "alice" nocase AND PORT != 0',
+        "other or not sel": 'USER = "alice" nocase OR (PORT != 0)',
+        "not (sel and other)": '(PORT != 0) OR (USER != "alice" nocase)',
+        "not (sel or other)": 'PORT != 0 AND USER != "alice" nocase',
+        "not 1 of sel*": 'PORT != 0 AND USER != "bob" nocase',
+        "not all of sel*": '(PORT != 0) OR (USER != "bob" nocase)',
+        "not (not sel)": "PORT = 0",
+        "not (other and not sel)": '(USER != "alice" nocase) OR PORT = 0',
+        "other and not (not sel)": 'USER = "alice" nocase AND PORT = 0',
     },
     "string list": {
         "sel": "IMG = /a.exe|b.exe/ nocase",
@@ -690,6 +749,18 @@ def test_the_evaluator_rejects_an_empty_string_on_an_enum_field(operator: str):
         f"(#55): {query!r}"
     )
     assert compile_query(f'principal.user.userid {operator} ""')(event) is (operator == "=")
+
+
+@pytest.mark.parametrize("literal", ['"80"', "/80/"])
+def test_the_evaluator_rejects_a_quoted_value_or_regex_on_a_numeric_field(literal: str):
+    # SecOps rejects both on a numeric field (#55, #83); the oracle says so by name if the backend ever writes one.
+    query = f"target.port = {literal}"
+    with pytest.raises(UnsupportedQuery) as error:
+        compile_query(query)({"target.port": 80})
+    assert str(error.value) == (
+        f"A quoted value or a regular expression on a numeric field, which SecOps rejects (#55, #83): {query!r}"
+    )
+    assert compile_query("target.port = 80")({"target.port": 80}) is True
 
 
 def _not_covered(types: Iterable[type], covered: Iterable[type]) -> list[type]:
