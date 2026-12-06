@@ -208,6 +208,17 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
         f"{UINT64}: 12345678901234567890.0",
         _is(UINT64, "12345678901234567168"),
     ),
+    # A comparison threshold a floating-point number holds exactly works (docs/numeric-and-boolean-fields.md).
+    "comparison threshold above 2**53 that a float holds": (
+        f"{UINT64}|gte: 9007199254740994",
+        (f"{UINT64} >= 9007199254740994", f"{UINT64} < 9007199254740994"),
+    ),
+    # A comparison threshold with a decimal point and no fraction loses its digits silently and can't be quoted
+    # (documented in docs/numeric-and-boolean-fields.md, #103).
+    "comparison threshold written with .0 above 2**53": (
+        f"{UINT64}|gte: 9007199254740993.0",
+        (f"{UINT64} >= 9007199254740992", f"{UINT64} < 9007199254740992"),
+    ),
     # A uint64 above 2**53, quoted, keeps every digit.
     "uint64 above 2**53 quoted": (f"{UINT64}: '9007199254740993'", _is(UINT64, "9007199254740993")),
     # Floats keep their decimal text; a whole number is written without a fraction.
@@ -446,6 +457,14 @@ REJECTED: dict[str, tuple[str, str]] = {
     "gt above 2**53 on a float field": (
         f"{FLOAT}|gt: 9007199254740993",
         _inexact_comparison("gt: 9007199254740992.0", FLOAT, "float"),
+    ),
+    "gt above 2**53 on a double field": (
+        f"{DOUBLE}|gt: 9007199254740993",
+        _inexact_comparison("gt: 9007199254740992.0", DOUBLE, "double"),
+    ),
+    "all-list of comparisons with one above 2**53": (
+        f"{UINT64}|gte|all: [9007199254740993, 5]",
+        _inexact_comparison("gte: 9007199254740992.0", UINT64, "uint64"),
     ),
     "list of comparisons with one above 2**53": (
         f"{UINT64}|lt: [18446744073709551615, 5]",

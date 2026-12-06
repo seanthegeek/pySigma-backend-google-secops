@@ -192,7 +192,8 @@ by AttackIQ as `pysigma-backend-secops`.
     pySigma accepts only an unquoted number there, so its message says the threshold can't be used
     ([#103](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/103)). An unquoted number with a
     decimal point and no fraction, such as `12345678901234567890.0`, reaches the backend as pySigma's whole number
-    (12345678901234567168) and isn't rejected; the documentation says to quote it;
+    (12345678901234567168) and isn't rejected; the documentation says to quote an equality value. A comparison
+    threshold written this way can't be quoted, so it must be a number a floating-point number holds exactly;
   - a wildcard (including `contains`, `startswith` and `endswith`), `|re`, `|cidr`, boolean or field reference value
     on a numeric field raises `SigmaFeatureNotSupportedByBackendError`.
 
