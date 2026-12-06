@@ -500,6 +500,8 @@ def _processed_rule(sel: str) -> SigmaRule:
         ("IntegrityLevel: High", 12288),
         ("IntegrityLevel: [System, High, S-1-16-16384]", [16384, 12288]),
         ("IntegrityLevel: [12288, 12288]", 12288),
+        ("IntegrityLevel|expand: High", 12288),
+        ("IntegrityLevel|expand: [High, System]", [12288, 16384]),
     ],
 )
 def test_a_converted_rule_can_still_be_saved_and_reloaded(sel: str, expected: int | list[int]) -> None:
@@ -514,3 +516,25 @@ def test_a_converted_rule_can_still_be_saved_and_reloaded(sel: str, expected: in
     numbers = expected if isinstance(expected, list) else [expected]
     assert item.field == FIELD
     assert item.value == [SigmaNumber(number) for number in numbers]
+
+
+@pytest.mark.parametrize(
+    ("sel", "key", "expected"),
+    [
+        ("IntegrityLevel|all: [High, System]", f"{FIELD}|all", [12288, 16384]),
+        ("IntegrityLevel|neq: High", f"{FIELD}|neq", 12288),
+    ],
+)
+def test_all_and_neq_are_kept_when_a_converted_rule_is_saved(sel: str, key: str, expected: int | list[int]) -> None:
+    rule = _processed_rule(sel)
+    assert rule.to_dict()["detection"]["sel"] == {key: expected}
+    SigmaRule.from_dict(rule.to_dict())
+
+
+def test_expand_is_dropped_from_a_converted_item() -> None:
+    # `expand` without a placeholder changes nothing, and pySigma rejects it on a number when a saved rule is read.
+    rule = _processed_rule("IntegrityLevel|expand: High")
+    item = rule.detection.detections["sel"].detection_items[0]
+    assert isinstance(item, SigmaDetectionItem)
+    assert item.modifiers == []
+    assert _convert("IntegrityLevel|expand: High") == _convert("IntegrityLevel: High")

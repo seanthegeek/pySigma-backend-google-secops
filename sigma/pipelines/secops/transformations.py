@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from sigma.conditions import ConditionFieldEqualsValueExpression, ConditionNOT
 from sigma.correlations import SigmaCorrelationRule
 from sigma.exceptions import SigmaTransformationError
+from sigma.modifiers import SigmaAllModifier, SigmaExpandModifier, SigmaNegateModifier
 from sigma.processing.transformations import (
     FieldMappingTransformation,
     PreprocessingTransformation,
@@ -437,6 +438,18 @@ class ConvertIntegrityLevelTransformation(DetectionItemTransformation):
                 results.append(SigmaNumber(rid))
         if not modified:
             return None
+        # A converted item is saved with numbers, so it may only keep modifiers pySigma accepts on a number when the
+        # saved rule is read back: `all` and `neq`. `expand` is dropped: the value was converted, so it had no
+        # placeholders and `expand` changed nothing, but pySigma rejects it on a number. pySigma 2.2.0 lets no other
+        # modifier leave a plain string to convert; any that a later version might is refused rather than saved.
+        modifiers = [modifier for modifier in detection_item.modifiers if modifier is not SigmaExpandModifier]
+        unexpected = [m.__name__ for m in modifiers if m not in (SigmaAllModifier, SigmaNegateModifier)]
+        if unexpected:
+            raise SigmaTransformationError(
+                f"The modifiers {', '.join(unexpected)} can't be kept on {field!r} once its value is a number",
+                source=detection_item.source,
+            )
+        detection_item.modifiers = modifiers
         detection_item.value = results
         # Change the item in place rather than returning it: pySigma 2.2.0's `apply_detection` turns off
         # `to_plain()` for a returned item, so `rule.detection.to_dict()` would raise. Keep `original_value`, which
