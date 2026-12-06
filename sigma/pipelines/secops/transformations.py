@@ -1,9 +1,11 @@
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
 from sigma.conditions import ConditionFieldEqualsValueExpression, ConditionNOT
 from sigma.correlations import SigmaCorrelationRule
 from sigma.exceptions import SigmaTransformationError
+from sigma.modifiers import SigmaAllModifier, SigmaExpandModifier, SigmaNegateModifier
 from sigma.processing.transformations import (
     FieldMappingTransformation,
     PreprocessingTransformation,
@@ -14,11 +16,11 @@ from sigma.processing.transformations.base import (
     ValueTransformation,
 )
 from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaRule
-from sigma.types import SigmaRegularExpression, SigmaString, SigmaType
+from sigma.types import SigmaNumber, SigmaRegularExpression, SigmaString, SigmaType
 
 from .errors import InvalidUDMFieldError
 from .event_types import EventSource, field_groups_for_event_types, resolve_event_source
-from .mappings import enum_mappings, get_field_mappings, sysmon_registry_event_types
+from .mappings import enum_mappings, get_field_mappings, integrity_level_rids, sysmon_registry_event_types
 from .validators import is_valid_udm_field
 
 
@@ -331,3 +333,127 @@ class ConvertSysmonRegistryEventTypeTransformation(PreprocessingTransformation):
                 )
             names[name] = None
         return list(names)
+
+
+_INTEGRITY_LEVEL_FIELD = "integrity_level_rid"
+# A whole number written the way the backend's number writer reads it: no sign, no spaces, no leading zeros.
+_PLAIN_NUMBER = re.compile(r"0|[1-9][0-9]*")
+
+
+# The names and SIDs for the error message, built from the table so they can't go stale: names with a capital first
+# letter and SIDs in upper case, each in the table's order.
+_NAMES = tuple(key.capitalize() for key in integrity_level_rids if not key.startswith("s-1-16-"))
+_SIDS = tuple(key.upper() for key in integrity_level_rids if key.startswith("s-1-16-"))
+# As many digits as the largest number the field can hold (a uint64 has 20), so a longer string is never turned into a
+# number here, and the backend's own "too large" error still reaches the rule's author.
+_MAX_MERGED_DIGITS = 20
+
+
+@dataclass
+class ConvertIntegrityLevelTransformation(DetectionItemTransformation):
+    """Turns integrity level names and SIDs into the numbers UDM stores, on fields named `integrity_level_rid`.
+
+    Sigma rules write `IntegrityLevel: High` or `S-1-16-12288`, but the UDM field is a number (12288), and the backend
+    writes only numbers on a number field (#96). Each value is looked up in `integrity_level_rids` (`mappings.py`,
+    where its sources are) and becomes that number (#92). The check keys on the field name's last dot-separated part
+    after the field mappings, so `IntegrityLevel`, `principal.process.integrity_level_rid` and
+    `target.process.parent_process.integrity_level_rid` are all converted.
+
+    Only a plain ASCII string is looked up, without regard to case. A string of plain decimal digits and an empty
+    string (cased or not) are left for the backend's number writer. Any other string raises
+    `SigmaTransformationError`: another name, a wildcard (also from `|contains`, `|startswith` and `|endswith`), a
+    placeholder, a `|cased` string, a quoted number with a leading zero or a sign, and non-ASCII text. Values that
+    are not strings (numbers, `null`, `|exists`, comparisons, regular expressions, `|cidr`, booleans, field
+    references, expansions) are left alone, so the backend writes them or gives its own error.
+
+    Names, SIDs, numbers and strings of plain digits that stand for the same number are written once, in the order
+    they first appear, also with `|all`, so `[High, 12288]` gives one `= 12288`. Only an exact whole number merges: a
+    float is never merged, so a number above 2^53 that pySigma read inexactly still reaches the backend's error. A
+    string of plain digits is compared by its whole-number value, and one too large for the field still reaches the
+    backend's own error. `''`, `null`, `|exists` and comparisons are passed on to the numeric writer and never
+    merged.
+    """
+
+    @staticmethod
+    def _number_of(value: SigmaType) -> int | None:
+        """The whole number a passed-on value stands for, or None when it isn't one that can be merged."""
+        if isinstance(value, SigmaNumber):
+            # pySigma 2.2.0 keeps an int whenever the value is exact (SigmaNumber in sigma/types.py: 12288.0 arrives as
+            # the int 12288). A float is a fraction, or a whole number above 2^53 that lost its last digits, and the
+            # backend must see that one to give its error, so a float is never merged.
+            return value.number if isinstance(value.number, int) else None
+        if type(value) is SigmaString and value.s and all(isinstance(part, str) for part in value.s):
+            plain = value.to_plain()
+            if len(plain) <= _MAX_MERGED_DIGITS and plain.isascii() and _PLAIN_NUMBER.fullmatch(plain):
+                return int(plain)
+        return None
+
+    def apply_detection_item(self, detection_item: SigmaDetectionItem) -> None:
+        field = detection_item.field
+        if field is None or field.rsplit(".", 1)[-1] != _INTEGRITY_LEVEL_FIELD:
+            return None
+        results: list[SigmaType] = []
+        seen: set[int] = set()
+        modified = False
+        for value in detection_item.value:
+            if not isinstance(value, SigmaString):
+                number = self._number_of(value)
+                if number is not None and number in seen:
+                    modified = True
+                    continue
+                if number is not None:
+                    seen.add(number)
+                results.append(value)
+                continue
+            # An empty string, cased or not, has no case to keep: it is passed on for the number writer, as `''` is.
+            if not value.s:
+                results.append(value)
+                continue
+            plain = value.to_plain()
+            # An exact type check: SigmaCasedString is a subclass of SigmaString, and it is rejected, not looked up.
+            # The other two clauses can't change an outcome today, because the table lookup rejects such a string
+            # anyway. They stay as a defence, so the lookup is never the only thing between a placeholder or non-ASCII
+            # text and the table.
+            is_plain = type(value) is SigmaString and all(isinstance(part, str) for part in value.s) and plain.isascii()
+            if is_plain and _PLAIN_NUMBER.fullmatch(plain):
+                number = self._number_of(value)
+                if number is not None and number in seen:
+                    modified = True
+                    continue
+                if number is not None:
+                    seen.add(number)
+                results.append(value)
+                continue
+            rid = integrity_level_rids.get(plain.lower()) if is_plain else None
+            if rid is None:
+                raise SigmaTransformationError(
+                    f"The value {plain!r} can't be used on {field!r}: write an integrity level name ("
+                    f"{', '.join(_NAMES)}), a SID ({', '.join(_SIDS)}) or the RID as a number, without wildcards or "
+                    "the cased modifier",
+                    source=detection_item.source,
+                )
+            modified = True
+            if rid not in seen:
+                seen.add(rid)
+                results.append(SigmaNumber(rid))
+        if not modified:
+            return None
+        # A converted item is saved with numbers, so it may only keep modifiers pySigma accepts on a number when the
+        # saved rule is read back: `all` and `neq`. `expand` is dropped: the value was converted, so it had no
+        # placeholders and `expand` changed nothing, but pySigma rejects it on a number. pySigma 2.2.0 lets no other
+        # modifier leave a plain string to convert; any that a later version might is refused rather than saved.
+        modifiers = [modifier for modifier in detection_item.modifiers if modifier is not SigmaExpandModifier]
+        unexpected = [m.__name__ for m in modifiers if m not in (SigmaAllModifier, SigmaNegateModifier)]
+        if unexpected:
+            raise SigmaTransformationError(
+                f"The modifiers {', '.join(unexpected)} can't be kept on {field!r} once its value is a number",
+                source=detection_item.source,
+            )
+        detection_item.modifiers = modifiers
+        detection_item.value = results
+        # Change the item in place rather than returning it: pySigma 2.2.0's `apply_detection` turns off
+        # `to_plain()` for a returned item, so `rule.detection.to_dict()` would raise. Keep `original_value`, which
+        # `to_plain()` reads, in step with `value`, as the Sysmon `EventType` conversion above does.
+        detection_item.original_value = results.copy()
+        self.processing_item_applied(detection_item)
+        return None

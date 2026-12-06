@@ -150,8 +150,14 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      words give one UDM type, so excluding one would exclude the others;
   4. maps Sigma field names to UDM fields;
   5. checks field names against the UDM schema;
-  6. converts enum values;
-  7. in values of fields mapped to the UDM `hash` field (`Hashes`, `md5`, `sha1`, `sha256`, `sha512`, `imphash`),
+  6. on a field whose name ends in `integrity_level_rid` (`IntegrityLevel`, or the UDM field written directly), turns
+     the six integrity level names and seven `S-1-16-` SIDs into the number UDM stores, ignoring case
+     (`ConvertIntegrityLevelTransformation`, using `integrity_level_rids` in `mappings.py`), and writes names, SIDs,
+     numbers and strings of plain digits that stand for the same number once (an exact whole number only; a float
+     is never merged). `''`, `null`, `|exists` and comparisons go on to the numeric writer and are never merged; any
+     other string is an error;
+  7. converts enum values;
+  8. in values of fields mapped to the UDM `hash` field (`Hashes`, `md5`, `sha1`, `sha256`, `sha512`, `imphash`),
      keeps only the part after the last `|`. This turns `MD5|abc` into `abc`; values written as `ALGO=value`
      are left as they are.
 
@@ -171,7 +177,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     and `_attack_ids` also finds the `technique` IDs;
   - `quoting.py`: `quoted_string`, which writes text between double quotes for both the backend and the YARA-L
     `meta:` block, and `LINE_BREAK_CHARS`. It imports nothing from the backend, so the pipeline modules can use it;
-  - `mappings.py`: field mappings;
+  - `mappings.py`: field mappings, `sysmon_registry_event_types` and `integrity_level_rids` (the integrity level
+    names and SIDs, with the numbers they stand for);
   - `event_types.py`: two separate decisions. `resolve_event_types` chooses the `metadata.event_type` filter from
     tables that follow Google's WINDOWS_SYSMON and WINEVTLOG parser pages (`CHANNEL_PROVIDERS` lists the Windows
     channels and their default providers, and `_winevtlog_provider` chooses the provider). `resolve_field_groups`
@@ -637,7 +644,9 @@ These rules come from bugs that reviews found in this package.
   Python's `re`. A pattern that engine can't compile, or that can't be encoded as UTF-8 (a lone surrogate), raises
   `SigmaFeatureNotSupportedByBackendError`. Elsewhere the package's own regexes have fixed patterns:
   `FIELD_NAME_PATTERN` in `sigma/backends/secops/secops.py`, and `_EVENT_TYPE_NAME`, `_EVENT_TYPE_CONDITION`,
-  `_RULE_NAME_OTHER_CHARS` and `_ATTACK_TECHNIQUE` in `sigma/pipelines/secops/postprocessing.py`.
+  `_RULE_NAME_OTHER_CHARS` and `_ATTACK_TECHNIQUE` in `sigma/pipelines/secops/postprocessing.py`, `_PLAIN_NUMBER` in
+  `sigma/pipelines/secops/transformations.py`, and `_INTEGER_TEXT` and `_DECIMAL_TEXT` in
+  `sigma/backends/secops/secops.py`.
 - **Escaping:** the code that writes text from a rule's values into the query, all in
   `sigma/backends/secops/secops.py` unless noted (the same list is in a comment above the helpers there):
   - a string value without wildcards: `_string_literal`, a double-quoted string escaping `\` and `"`, written by

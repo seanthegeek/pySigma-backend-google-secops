@@ -1,4 +1,6 @@
+from collections.abc import Mapping
 from functools import lru_cache
+from types import MappingProxyType
 
 # TODO: Add mappings/transformations for LogonType to Authentication.Mechanism enum conversion for logon events
 
@@ -150,3 +152,57 @@ sysmon_registry_event_types = {
     "setvalue": "REGISTRY_MODIFICATION",
     "renamekey": "REGISTRY_MODIFICATION",
 }
+
+
+# The integrity levels a rule may write on an `integrity_level_rid` field, and the number (the RID, the last part of
+# the level's SID) each one stands for. `ConvertIntegrityLevelTransformation` (`transformations.py`) uses it. The
+# keys are in lower case: Sigma compares strings without regard to case. UDM stores the number, not the name (#92).
+#
+# The six names are the ones in Google's WINDOWS_SYSMON parser page, "Field mapping reference: WINDOWS_SYSMON"
+# (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon, read 2026-12-06), for the
+# `target.process.integrity_level_rid` and `principal.process.integrity_level_rid` fields: "and if the IntegrityLevel
+# log field value matches the regular expression pattern (?i)(Untrusted) then, the
+# target.process.integrity_level_rid UDM field is set to 0. Else, if IntegrityLevel log field value matches the regular
+# expression pattern (?i)(Low) then, the target.process.integrity_level_rid UDM field is set to 4096. Else, if
+# IntegrityLevel log field value matches the regular expression pattern (?i)(Medium) then, the
+# target.process.integrity_level_rid UDM field is set to 8192. Else, if IntegrityLevel log field value matches the
+# regular expression pattern (?i)(High) then, the target.process.integrity_level_rid UDM field is set to 12288. Else,
+# if IntegrityLevel log field value matches the regular expression pattern (?i)(System) then, the
+# target.process.integrity_level_rid UDM field is set to 16384. Else, if IntegrityLevel log field value matches the
+# regular expression pattern (?i)(Protected) then, the target.process.integrity_level_rid UDM field is set to 20480."
+#
+# The seven SIDs are the ones in Microsoft's event 4688 page
+# (https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4688,
+# read 2026-12-06): "Mandatory Label [Version 2] [Type = SID]: SID of integrity label which was assigned to the new
+# process. Can have one of the following values:", a table of S-1-16-0 (SECURITY_MANDATORY_UNTRUSTED_RID, "Untrusted."),
+# S-1-16-4096 (SECURITY_MANDATORY_LOW_RID, "Low integrity."), S-1-16-8192 (SECURITY_MANDATORY_MEDIUM_RID, "Medium
+# integrity."), S-1-16-8448 (SECURITY_MANDATORY_MEDIUM_PLUS_RID), S-1-16-12288, S-1-16-16384 and S-1-16-20480. Its RID
+# values are in Microsoft's Well-known SIDs page
+# (https://learn.microsoft.com/en-us/windows/win32/secauthz/well-known-sids, read 2026-12-06): "The following RIDs are
+# used to specify mandatory integrity level." SECURITY_MANDATORY_UNTRUSTED_RID is 0x00000000 ("Untrusted."), _LOW_RID
+# 0x00001000 ("Low integrity."), _MEDIUM_RID 0x00002000 ("Medium integrity."), _MEDIUM_PLUS_RID
+# "SECURITY_MANDATORY_MEDIUM_RID + 0x100" ("Medium high integrity."), _HIGH_RID 0X00003000 ("High integrity."),
+# _SYSTEM_RID 0x00004000 ("System integrity.") and _PROTECTED_PROCESS_RID 0x00005000 ("Protected process."). The number
+# after `S-1-16-` is that value in decimal.
+#
+# UNVERIFIED: S-1-16-8448 (Medium plus, our label for what Microsoft calls "Medium high integrity.") is in Microsoft's
+# tables but not in Google's, so UDM may never hold 8448. A rule that asks for it gets a query that matches nothing,
+# which is harmless. Google's patterns could also match a longer word that contains a name; only the six words above are
+# accepted here (#55).
+integrity_level_rids: Mapping[str, int] = MappingProxyType(
+    {
+        "untrusted": 0,
+        "low": 4096,
+        "medium": 8192,
+        "high": 12288,
+        "system": 16384,
+        "protected": 20480,
+        "s-1-16-0": 0,
+        "s-1-16-4096": 4096,
+        "s-1-16-8192": 8192,
+        "s-1-16-8448": 8448,
+        "s-1-16-12288": 12288,
+        "s-1-16-16384": 16384,
+        "s-1-16-20480": 20480,
+    }
+)

@@ -15,6 +15,7 @@ from .mappings import enum_mappings, get_field_mappings
 from .postprocessing import PrependMetadataPostprocessingTransformation
 from .transformations import (
     ConvertEnumValueTransformation,
+    ConvertIntegrityLevelTransformation,
     ConvertSysmonRegistryEventTypeTransformation,
     EnsureValidUDMFieldsTransformation,
     EventTypeFieldMappingTransformation,
@@ -71,6 +72,13 @@ def _common_field_mappings_proc_item() -> ProcessingItem:
     )
 
 
+def _convert_integrity_level_proc_item() -> ProcessingItem:
+    return ProcessingItem(
+        identifier="secops_convert_integrity_level",
+        transformation=ConvertIntegrityLevelTransformation(),
+    )
+
+
 def _convert_enum_values_proc_item() -> ProcessingItem:
     return ProcessingItem(
         identifier="secops_convert_enum_values",
@@ -117,6 +125,7 @@ def secops_udm_pipeline(prepend_metadata: bool = True) -> ProcessingPipeline:
             _event_type_field_mapping_proc_item(),
             _common_field_mappings_proc_item(),
             _udm_validation_proc_item(),
+            _convert_integrity_level_proc_item(),
             _convert_enum_values_proc_item(),
             _remove_hash_algo_from_hashes_proc_item(),
         ],
