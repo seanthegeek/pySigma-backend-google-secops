@@ -9,6 +9,8 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Changed
 
+- The README is an overview. Installation, usage, event types, field mappings, field values, enum fields, numeric
+  and boolean fields, and limitations are pages under `docs/`.
 - The package is published as `pysigma-backend-google-secops`. The Python modules (`sigma.backends.secops`,
   `sigma.pipelines.secops`) and the sigma-cli names (`-t secops`, `-p secops_udm`) are unchanged. Both packages
   install the same files, so uninstall `pysigma-backend-secops` before installing this one.
@@ -66,9 +68,10 @@ by AttackIQ as `pysigma-backend-secops`.
   below describes ([#33](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/33)).
 - Development: the `beautifulsoup4` dev dependency is removed, since the schema generator no longer uses it. With it
   goes the `soupsieve` dependency that needed Python 3.11.5, so a development environment works on any Python 3.11.
-- README: Quick Start installs sigma-cli and this package together in a new virtual environment, which works whatever
-  sigma-cli and other pySigma packages are already installed elsewhere. A new section covers installing into an
-  existing environment, including how to undo it ([#11](https://github.com/seanthegeek/pySigma-backend-google-secops/pull/11)).
+- Documentation: Quick Start installs sigma-cli and this package together in a new virtual environment, which works
+  whatever sigma-cli and other pySigma packages are already installed elsewhere. A page covers installing into an
+  existing environment (`docs/installation.md`), including how to undo it
+  ([#11](https://github.com/seanthegeek/pySigma-backend-google-secops/pull/11)).
 
 ### Fixed
 
@@ -187,7 +190,7 @@ by AttackIQ as `pysigma-backend-secops`.
     2^53 that pySigma reads as an inexact float (`9007199254740993` becomes `9007199254740992.0`) is rejected on
     every numeric field with a message that suggests quoting it. An unquoted number with a decimal point and no
     fraction, such as `12345678901234567890.0`, reaches the backend as pySigma's whole number
-    (12345678901234567168) and isn't rejected; the README says to quote it;
+    (12345678901234567168) and isn't rejected; the documentation says to quote it;
   - a wildcard (including `contains`, `startswith` and `endswith`), `|re`, `|cidr`, boolean or field reference value
     on a numeric field raises `SigmaFeatureNotSupportedByBackendError`.
 
@@ -272,7 +275,7 @@ by AttackIQ as `pysigma-backend-secops`.
 - YARA-L output used the section keyword `conditions:`; YARA-L 2.0 uses `condition:` (AttackIQ#5, by
   @ryanplasma; fixes AttackIQ#3).
 - Loading the UDM field schema no longer raises a `DeprecationWarning` on Python 3.11 and 3.12.
-- README: the Python example said the backend applies the SecOps pipeline by itself, which it doesn't; it now
+- Documentation: the Python example said the backend applies the SecOps pipeline by itself, which it doesn't; it now
   passes the pipeline explicitly. The installation instructions now explain the upgrade from `pysigma-backend-secops`,
   and warn that `sigma plugin install secops` installs AttackIQ's old package over this one.
 - A field name could add structure of its own to the generated query, in both output formats. The UDM field check

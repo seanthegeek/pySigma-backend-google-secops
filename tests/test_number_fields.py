@@ -177,7 +177,7 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
         f"{LATITUDE}|lt: 0.5",
         (f"({LATITUDE} < 0.5 AND {LATITUDE} != 0)", f"({LATITUDE} >= 0.5 OR {LATITUDE} = 0)"),
     ),
-    # A real 0 is treated as unset, so this leaves out midnight (the README's example).
+    # A real 0 is treated as unset, so this leaves out midnight (the example on docs/numeric-and-boolean-fields.md).
     "lt on an hour field": (f"{HOUR}|lt: 6", (f"({HOUR} < 6 AND {HOUR} != 0)", f"({HOUR} >= 6 OR {HOUR} = 0)")),
     # A |gt one below the type's largest value still has a value to match.
     "gt one below the largest value": (
@@ -202,7 +202,8 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
     "uint32 maximum": (f"{UINT32}: 4294967295", _is(UINT32, "4294967295")),
     "uint64 maximum": (f"{UINT64}: '18446744073709551615'", _is(UINT64, "18446744073709551615")),
     # YAML reads a number with a decimal point as a float, and pySigma turns one with no fraction into a whole
-    # number, so this one loses its last digits without an error (documented in the README; quote it instead).
+    # number, so this one loses its last digits without an error (documented in docs/numeric-and-boolean-fields.md;
+    # quote it instead).
     "whole-number float literal above 2**53": (
         f"{UINT64}: 12345678901234567890.0",
         _is(UINT64, "12345678901234567168"),
