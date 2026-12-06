@@ -228,14 +228,14 @@ def test_check_page_reports_a_missing_file_a_missing_anchor_and_nothing_else():
             "## Same\n"
             "\n"
             "[ok](b.md#bee) [duplicate](#same-1) [missing file](gone.md) [missing anchor](b.md#nope)\n"
-            "[up](../README.md#-quick-start) [outside](../../x.md)\n"
+            "[up](../README.md#quick-start) [outside](../../x.md)\n"
             "\n"
             "```\n"
             "[ignored](gone.md)\n"
             "```\n"
         ),
         "docs/b.md": "# Bee\n",
-        "README.md": "## 🚀 Quick Start\n",
+        "README.md": "## Quick Start\n",
     }
     assert check_page("docs/a.md", _reader(pages)) == [
         "docs/a.md: [missing file](gone.md): file not found: docs/gone.md",

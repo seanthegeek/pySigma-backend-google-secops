@@ -7,7 +7,7 @@
 ![pySigma version](https://img.shields.io/badge/pySigma-2.2%2B-blue)
 ![License](https://img.shields.io/github/license/seanthegeek/pySigma-backend-google-secops.svg)
 
-## 📖 Overview
+## Overview
 
 The **pySigma SecOps Backend** transforms Sigma Rules into UDM queries and YARA-L 2.0 for Google SecOps, formerly Chronicle.
 
@@ -16,7 +16,7 @@ This is the maintained fork of AttackIQ's
 It is published on PyPI as `pysigma-backend-google-secops`. The Python modules (`sigma.backends.secops` and
 `sigma.pipelines.secops`) and the sigma-cli target name (`secops`) are unchanged.
 
-### 🔑 Key Features
+### Key Features
 
 - **Backend**: `sigma.backends.secops` with `SecOpsBackend` class
 - **Pipelines**: Provides `secops_udm_pipeline` for query tables and field renames
@@ -24,14 +24,14 @@ It is published on PyPI as `pysigma-backend-google-secops`. The Python modules (
 
 **This backend is currently in development and not yet complete.**
 
-### 🧑‍💻 Maintainer
+### Maintainer
 
 This fork is maintained by [Sean Whalen](https://github.com/seanthegeek).
 
 It was originally developed by Stephen Lincoln at AttackIQ. See the
 [original project](https://github.com/AttackIQ/pySigma-backend-secops).
 
-## 🚀 Quick Start
+## Quick Start
 
 1. Install sigma-cli and the package in a new virtual environment. The package needs Python 3.11 to 3.14 and
    pySigma 2.2 or newer, so first check that `python3 --version` (on Windows, `py --version`) shows 3.11 to 3.14. If
@@ -122,7 +122,7 @@ Details are in these pages:
 - [Numeric and boolean fields](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/numeric-and-boolean-fields.md): conversion of numbers and true or false values.
 - [Google SecOps limitations](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/limitations.md): what SecOps itself cannot do, whatever the query says.
 
-## 🤝 Contributing
+## Contributing
 
 Contributions to this backend are welcome. Please ensure your contributions align with the overall design of pySigma. Here are some ways you can contribute:
 
@@ -132,6 +132,6 @@ Contributions to this backend are welcome. Please ensure your contributions alig
 - Enhancing the YARA-L output format
 - Writing additional tests
 
-## 📄 License
+## License
 
 This project is licensed under the LGPLv3 license.
