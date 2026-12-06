@@ -6,10 +6,8 @@ readme = "README.md"
 license = "LGPL-3.0-only"
 requires-python = ">=3.11"
 authors = [
-    { name = "Stephen Lincoln", email = "stephen@detections.ai" },
-]
-maintainers = [
     { name = "Sean Whalen" },
+    { name = "Stephen Lincoln", email = "stephen@detections.ai" },
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
