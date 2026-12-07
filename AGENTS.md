@@ -94,7 +94,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     rule's conditions on its `ConversionState` (a plain attribute), and the `finish_query` override records the
     finished text on the rule, through `grouping.py`, when `bare_or` is false and pySigma's `finish_query` left the
     text unchanged. The `convert_rule` override clears the record first. The postprocessing steps leave out the
-    parentheses around a query only when its exact text is recorded (see `postprocessing.py` below).
+    parentheses around a query only when its exact text is recorded (see `postprocessing.py` and
+    `yara_l_sections.py` below).
   - Negation: `_written` (and `_and_written`, for a `not` argument) hands the negated part of
     the condition to `_negation_of`, which never writes `NOT` in front of a group. It swaps AND and OR under a `not`
     (De Morgan's laws), cancels a double negation, and turns a negated expansion (`|windash`, `|base64offset`) into
@@ -208,19 +209,30 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   `YaraLPostprocessingTransformation` wraps the query in the rule template.
 - `sigma/pipelines/secops/`:
   - `transformations.py`: the pipeline's transformations;
-  - `postprocessing.py`: the `metadata.event_type` prefix and the YARA-L rule template, with the lines of `events:`
-    (the event type, then the query) written by `_grouped_predicates`, the rule name built by `_rule_name` and each
-    `meta:` line written by `_meta_line`. A line, and the query after the default format's prefix, is put in
-    parentheses unless it can't have an OR outside them (#40, #102): the event-type line has none when it is a single
-    event type (it fully matches `$event1.metadata.event_type = "[A-Z0-9_]+"`) and keeps them for several; the query
-    has none only when its exact text is recorded by the backend (`grouping.py`), so a query that a callback, a query
-    template or another postprocessing step changed keeps them, and so does every query when the steps run without
-    this backend. `_grouped_predicates` still rejects a line break or a blank line in either line. The `meta:` keys
+  - `postprocessing.py`: the `metadata.event_type` prefix and the YARA-L rule: the rule name built by `_rule_name`,
+    the `meta:` block, each line written by `_meta_line`, and the sections after it, laid out by `yara_l_sections.py`.
+    `_grouped_predicates` splits the event-type condition from the query, rejecting a third part or a first part that
+    isn't an event-type condition, and hands both to `event_lines`. The query after the default format's prefix is put
+    in parentheses unless its exact text is recorded by the backend (`grouping.py`), as in `events:`. The `meta:` keys
     are, in this order (the Sigma specification's section order, except that `tags`, `severity`, `tactic` and
     `technique` stay together):
     `rule_name`, `id`, `related`, `name`, `taxonomy`, `status`, `description`, `license`, `author`, `reference`,
     `date`, `modified`, `tags`, `severity`, `tactic`, `technique`, `fields`, `false_positives` and `scope`, each left
-    out when the rule has no value, except `rule_name`, which is always written. A key never repeats. `fields` holds
+    out when the rule has no value, except `rule_name`, which is always written. A key never repeats.
+    `_outcome_lines` builds the `outcome:` lines (#116), written only in YARA-L: `$risk_score` only when
+    `rule.level` is a `SigmaLevel` member (none for no level or a level held as text, including a caller-assigned
+    `"high"`), then `$field_<name> = array_distinct($event1.<field>)` for each `rule.fields` entry, in order, whose
+    name with `$event1.` removed has a kind in `_OUTCOME_FIELD_KINDS` by `udm_field_type` (outcome field kinds:
+    written for string, number and enum fields; left out for bool, message, grouped, other and unmapped fields) and
+    whose variable name, with any `_2` suffix, fits `MAX_VARIABLE_NAME_LENGTH` (64, the backend's own limit; the
+    schema is recursive, so field names have no length bound, checked by `field_variable_fits`). Left-out fields stay
+    in the `meta:` `fields` line. `tests/test_outcome_field_kinds.py` checks every description of these kinds,
+    listed there, against `_OUTCOME_FIELD_KINDS` and `FieldKind`; a new description must use the same sentence and be
+    added to that list. A tenant check
+    (#55) compiled `array_distinct` on the enum field `network.ip_protocol` and rejected it on the bool field
+    `network.is_proxy`; a bare assignment of a bool compiles but would fail on a repeated field, which the schema
+    doesn't mark. One line per UDM field, up to `MAX_OUTCOME_VARIABLES` (20) lines in all. A rule with no lines gets
+    no `outcome:` section. `fields` holds
     the rule's field names after the pipeline's field mapping, each with `$event1.` in front in YARA-L; a name with
     no mapping is kept as written, with the prefix. `status` is in
     lower case, `related` is `<id> (<type>)` pairs, `taxonomy` is left out when it is `sigma` (pySigma gives a rule
@@ -233,6 +245,22 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     written under a key or not written for a stated reason, so a field a later pySigma adds fails the test.
     `ATTACK_TACTIC_IDS` maps the `attack.` tactic tags to MITRE tactic IDs for `tactic`,
     and `_attack_ids` also finds the `technique` IDs;
+  - `yara_l_sections.py`: the only code that lays out the sections after `meta:` (`sections_text`: `events:`, then
+    `match:` and `outcome:` when they have lines, then `condition:`, with a blank line between them, and it rejects a
+    line containing a character in `LINE_BREAK_CHARS`). In the section layout and the outcome lines it is the only
+    writer of an event variable (`event_variable`, `$event<N>`), of the `events:` lines (`event_lines`), of a field
+    outside the query (`event_field`,
+    `$event<N>.<field>`), of an outcome variable name (`variable_name`), of the `$risk_score` line (`risk_score_line`,
+    from the fixed table `RISK_SCORES` keyed by `SigmaLevel` members: critical 90, high 80, medium 50, low 20,
+    informational 1) and of a field's outcome line (`field_values_line`). A line of `events:` is put in parentheses
+    unless it can't have an OR outside them (#40, #102): the event-type line has none when it is a single event type
+    and keeps them for several; the query has none only when its exact text is recorded by the backend
+    (`grouping.py`), so a query that a callback, a query template or another postprocessing step changed keeps them,
+    and so does every query when the steps run without this backend. `event_lines` rejects an empty line or one with
+    a line break. The `$event1.` prefix inside the query isn't written here: it comes from the yara_l pipeline
+    (`PrependEventVariableTransformation`, and `PrependMetadataPostprocessingTransformation` for the event-type
+    condition), and `EVENT_VARIABLE_PREFIX` in `field_types.py` holds the same text. It imports nothing from the
+    backend;
   - `quoting.py`: `quoted_string`, which writes text between double quotes for both the backend and the YARA-L
     `meta:` block, and `LINE_BREAK_CHARS`. It imports nothing from the backend, so the pipeline modules can use it;
   - `grouping.py`: the record of query texts the backend proved have no OR outside parentheses (#102): the name of
@@ -725,8 +753,11 @@ These rules come from bugs that reviews found in this package.
   pattern is matched against the schema's enum names (and the empty string) with pySigma's `RE2RegexEngine`, not
   Python's `re`. A pattern that engine can't compile, or that can't be encoded as UTF-8 (a lone surrogate), raises
   `SigmaFeatureNotSupportedByBackendError`. Elsewhere the package's own regexes have fixed patterns:
-  `FIELD_NAME_PATTERN` in `sigma/backends/secops/secops.py`, and `_EVENT_TYPE_NAME`, `_EVENT_TYPE_CONDITION`,
-  `_RULE_NAME_OTHER_CHARS` and `_ATTACK_TECHNIQUE` in `sigma/pipelines/secops/postprocessing.py`, `_PLAIN_NUMBER` in
+  `FIELD_NAME_PATTERN` in `sigma/backends/secops/secops.py`, `_EVENT_TYPE_NAME`, `_RULE_NAME_OTHER_CHARS` and
+  `_ATTACK_TECHNIQUE` in `sigma/pipelines/secops/postprocessing.py`, `_EVENT_VARIABLE`, `_FIELD_NAME`,
+  `_VARIABLE_NAME`, `_VARIABLE_NAME_OTHER_CHARS` and the event-type condition that `is_event_type_condition` builds
+  from an event variable in `sigma/pipelines/secops/yara_l_sections.py`,
+  `_PLAIN_NUMBER` in
   `sigma/pipelines/secops/transformations.py`, and `_INTEGER_TEXT` and `_DECIMAL_TEXT` in
   `sigma/backends/secops/secops.py`.
 - **Escaping:** the code that writes text from a rule's values into the query, all in
@@ -751,7 +782,15 @@ These rules come from bugs that reviews found in this package.
     doesn't have), and a number in a value list on such a field or a string field: `str()` of the number. A list on
     an enum, numeric or bool field goes value by value to that field's typed writer;
   - a `|cidr` value: `SecOpsBackend.convert_condition_field_eq_val_cidr`, which writes the network in Python's
-    notation and rejects an IPv6 scope ID.
+    notation and rejects an IPv6 scope ID;
+  - a YARA-L `outcome:` line (`sigma/pipelines/secops/yara_l_sections.py`): `risk_score_line` writes only a number
+    from `RISK_SCORES`; `field_values_line` writes a field name from `rule.fields` only after `_outcome_lines`
+    (`postprocessing.py`) found it in the UDM schema (outcome field kinds: written for string, number and enum
+    fields; left out for bool, message, grouped, other and unmapped fields), and `event_field` checks it
+    again against `_FIELD_NAME` (the backend's `FIELD_NAME_PATTERN` without the event variable); the variable name
+    comes from `variable_name`, which keeps only `[a-z0-9_]` and checks the result against `[a-z][a-z0-9_]*`, the
+    64-character limit and the names SecOps reads in a special way. `sections_text` rejects any section line with a
+    character in `LINE_BREAK_CHARS`.
 
   Every pattern goes through `_regex_literal`, the only code that adds the `/` delimiters. It rejects an empty
   pattern and one starting with `*`, which would be written as the comment starts `//` and `/*`, and one ending in an
@@ -786,6 +825,11 @@ These rules come from bugs that reviews found in this package.
     - `convert_condition_as_in_expression` and `convert_condition_as_in_not_expression`, which check the name before
       building a list of values. These checks exist so that an error for a bad name in a list says which rule file
       it came from; the `escape_and_quote_field` override has no way to know that.
+  - **Outside the query:** the names in `rule.fields` aren't checked by either of those (the pipeline checks only
+    detection fields). They reach the `meta:` `fields` line through `quoted_string`, and the YARA-L `outcome:`
+    section only for a field in `udm_field_schema.json` (outcome field kinds: written for string, number and enum
+    fields; left out for bool, message, grouped, other and unmapped fields), checked again by
+    `event_field` (see "Escaping").
 - **Event types:** a rule's own top-level `event_types` value, and every event type the pipeline takes from its own
   tables, must be a name from the UDM `metadata.event_type` enum (`SetRuleEventSourceTransformation`), and
   `PrependMetadataPostprocessingTransformation` checks each name against `[A-Z0-9_]+` again before writing it.

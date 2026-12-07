@@ -133,17 +133,19 @@ def test_rule_with_no_tags_has_neither_line():
 
 
 @pytest.mark.parametrize(
-    ("level", "severity"),
+    ("level", "severity", "risk_score"),
     [
-        ("informational", "Informational"),
-        ("low", "Low"),
-        ("medium", "Medium"),
-        ("high", "High"),
-        ("critical", "Critical"),
+        ("informational", "Informational", 1),
+        ("low", "Low", 20),
+        ("medium", "Medium", 50),
+        ("high", "High", 80),
+        ("critical", "Critical", 90),
     ],
 )
-def test_each_level_is_capitalized(level, severity):
-    assert _convert(_parse(level=level)) == _expected("hostile_meta", [TITLE, f'    severity = "{severity}"'])
+def test_each_level_is_capitalized(level, severity, risk_score):
+    assert _convert(_parse(level=level)) == _expected(
+        "hostile_meta", [TITLE, f'    severity = "{severity}"'], [f"    $risk_score = {risk_score}"]
+    )
 
 
 RELATED_A = "08fbc97d-0a2f-491c-ae21-8ffcfd3174e9"
@@ -191,6 +193,11 @@ ALL_FIELDS: dict[str, Any] = {
 }
 
 
+RISK_SCORE_MEDIUM = "    $risk_score = 50"
+COMMAND_LINE_OUTCOME = "    $field_target_process_command_line = array_distinct($event1.target.process.command_line)"
+IMAGE_OUTCOME = "    $field_target_process_file_full_path = array_distinct($event1.target.process.file.full_path)"
+
+
 def test_full_key_order():
     """All 19 keys. The order is that of the Sigma specification's sections (rules specification v2.1.0), except that
     tags, severity, tactic and technique stay together, as they did before."""
@@ -218,6 +225,7 @@ def test_full_key_order():
             '    false_positives = "f"',
             '    scope = "server, workstation"',
         ],
+        [RISK_SCORE_MEDIUM, COMMAND_LINE_OUTCOME],
     )
 
 
@@ -303,6 +311,11 @@ LINES_WHEN_SET_ALONE: dict[str, list[str]] = {
     "falsepositives": ['    false_positives = "f"'],
     "scope": ['    scope = "server, workstation"'],
 }
+# The outcome: lines (#116) of the fields of ALL_FIELDS that give any, when set alone.
+OUTCOME_WHEN_SET_ALONE: dict[str, list[str]] = {
+    "level": [RISK_SCORE_MEDIUM],
+    "fields": [COMMAND_LINE_OUTCOME],
+}
 
 
 def test_every_field_written_appears_under_its_key():
@@ -311,36 +324,45 @@ def test_every_field_written_appears_under_its_key():
         if field_name == "title":
             continue
         output = _convert(_parse(**{field_name: ALL_FIELDS[field_name]}))
-        assert output == _expected("hostile_meta", [TITLE, *LINES_WHEN_SET_ALONE[field_name]]), field_name
+        assert output == _expected(
+            "hostile_meta", [TITLE, *LINES_WHEN_SET_ALONE[field_name]], OUTCOME_WHEN_SET_ALONE.get(field_name, [])
+        ), field_name
     assert set(LINES_WHEN_SET_ALONE) == set(WRITTEN_UNDER_KEY) - {"title"}
 
 
 @pytest.mark.parametrize(
-    ("field", "value", "meta_lines"),
+    ("field", "value", "meta_lines", "outcome_lines"),
     [
-        pytest.param("name", "my_rule", ['    name = "my_rule"'], id="name"),
-        pytest.param("taxonomy", "custom", ['    taxonomy = "custom"'], id="taxonomy-custom"),
-        pytest.param("taxonomy", "sigma", [], id="taxonomy-default-left-out"),
-        pytest.param("status", "stable", ['    status = "stable"'], id="status-stable"),
-        pytest.param("status", "experimental", ['    status = "experimental"'], id="status-experimental"),
-        pytest.param("license", "MIT", ['    license = "MIT"'], id="license"),
-        pytest.param("modified", "2024/1/2", ['    modified = "2024-01-02"'], id="modified-from-slashes"),
-        pytest.param("modified", "2024-02-03", ['    modified = "2024-02-03"'], id="modified"),
-        pytest.param("fields", ["Image"], ['    fields = "$event1.target.process.file.full_path"'], id="fields-one"),
+        pytest.param("name", "my_rule", ['    name = "my_rule"'], [], id="name"),
+        pytest.param("taxonomy", "custom", ['    taxonomy = "custom"'], [], id="taxonomy-custom"),
+        pytest.param("taxonomy", "sigma", [], [], id="taxonomy-default-left-out"),
+        pytest.param("status", "stable", ['    status = "stable"'], [], id="status-stable"),
+        pytest.param("status", "experimental", ['    status = "experimental"'], [], id="status-experimental"),
+        pytest.param("license", "MIT", ['    license = "MIT"'], [], id="license"),
+        pytest.param("modified", "2024/1/2", ['    modified = "2024-01-02"'], [], id="modified-from-slashes"),
+        pytest.param("modified", "2024-02-03", ['    modified = "2024-02-03"'], [], id="modified"),
+        pytest.param(
+            "fields",
+            ["Image"],
+            ['    fields = "$event1.target.process.file.full_path"'],
+            [IMAGE_OUTCOME],
+            id="fields-one",
+        ),
         pytest.param(
             "fields",
             ["Image", "CommandLine"],
             ['    fields = "$event1.target.process.file.full_path, $event1.target.process.command_line"'],
+            [IMAGE_OUTCOME, COMMAND_LINE_OUTCOME],
             id="fields-several",
         ),
-        pytest.param("scope", ["server"], ['    scope = "server"'], id="scope-one"),
-        pytest.param("scope", ["a", "b"], ['    scope = "a, b"'], id="scope-several"),
-        pytest.param("fields", [], [], id="fields-empty"),
-        pytest.param("scope", [], [], id="scope-empty"),
+        pytest.param("scope", ["server"], ['    scope = "server"'], [], id="scope-one"),
+        pytest.param("scope", ["a", "b"], ['    scope = "a, b"'], [], id="scope-several"),
+        pytest.param("fields", [], [], [], id="fields-empty"),
+        pytest.param("scope", [], [], [], id="scope-empty"),
     ],
 )
-def test_each_new_key_written_and_left_out(field, value, meta_lines):
-    assert _convert(_parse(**{field: value})) == _expected("hostile_meta", [TITLE, *meta_lines])
+def test_each_new_key_written_and_left_out(field, value, meta_lines, outcome_lines):
+    assert _convert(_parse(**{field: value})) == _expected("hostile_meta", [TITLE, *meta_lines], outcome_lines)
 
 
 def test_new_keys_are_left_out_when_the_rule_has_no_value():
@@ -552,7 +574,7 @@ def test_fields_with_a_tuple_of_strings_is_written():
     collection = _parse()
     collection.rules[0].fields = ("CommandLine",)  # type: ignore[assignment]  # a tuple, as a caller could assign
     assert _convert(collection) == _expected(
-        "hostile_meta", [TITLE, '    fields = "$event1.target.process.command_line"']
+        "hostile_meta", [TITLE, '    fields = "$event1.target.process.command_line"'], [COMMAND_LINE_OUTCOME]
     )
 
 

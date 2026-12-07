@@ -352,8 +352,8 @@ def test_end_to_end_exit_statuses_and_cleanup(scratch_repo: pathlib.Path, rules:
     assert (unchanged.returncode, unchanged.stdout) == (0, "All 2 conversions match HEAD.\n")
     assert _worktrees(scratch_repo) == 1
 
-    template = scratch_repo / "sigma" / "pipelines" / "secops" / "postprocessing.py"
-    template.write_text(template.read_text(encoding="utf-8").replace("  condition:", "  condition: "), "utf-8")
+    template = scratch_repo / "sigma" / "pipelines" / "secops" / "yara_l_sections.py"
+    template.write_text(template.read_text(encoding="utf-8").replace('f"  {name}:\\n"', 'f"  {name}: \\n"'), "utf-8")
     changed = _compare(scratch_repo, rules, "HEAD")
     assert (changed.returncode, changed.stdout) == (
         1,

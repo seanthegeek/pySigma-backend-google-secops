@@ -1,12 +1,26 @@
 import datetime
+import json
 import re
 import uuid
 from collections.abc import Sequence
 from enum import Enum
+from importlib import resources
+from typing import Any
 
 from sigma.exceptions import SigmaRuleLocation, SigmaTransformationError
+from sigma.pipelines.secops.field_types import strip_event_variable, udm_field_type
 from sigma.pipelines.secops.grouping import has_no_bare_or
-from sigma.pipelines.secops.quoting import LINE_BREAK_CHARS, quoted_string
+from sigma.pipelines.secops.quoting import quoted_string
+from sigma.pipelines.secops.yara_l_sections import (
+    MAX_OUTCOME_VARIABLES,
+    event_lines,
+    event_variable,
+    field_values_line,
+    field_variable_fits,
+    is_event_type_condition,
+    risk_score_line,
+    sections_text,
+)
 from sigma.processing.postprocessing import QueryPostprocessingTransformation
 from sigma.rule import (
     SigmaLevel,
@@ -18,15 +32,20 @@ from sigma.rule import (
     SigmaStatus,
 )
 
+# The bundled UDM field schema, for the kinds of the fields the outcome: section lists.
+_UDM_SCHEMA: dict[str, Any] = json.loads(
+    resources.files("sigma.pipelines.secops").joinpath("udm_field_schema.json").read_text(encoding="utf-8")
+)
+
+# The kinds of UDM field (field_types.py) whose values the outcome: section lists. Outcome field kinds:
+# written for string, number and enum fields; left out for bool, message, grouped, other and unmapped fields. Bool is
+# left out because a tenant check (#55) found that array_distinct of a bool field doesn't compile, and a bare
+# assignment fails on a repeated field, which the schema doesn't mark. tests/test_outcome_field_kinds.py checks every
+# description of these kinds against this set.
+_OUTCOME_FIELD_KINDS = frozenset({"string", "number", "enum"})
+
 # UDM event type names are upper-case letters, digits and underscores only.
 _EVENT_TYPE_NAME = re.compile(r"[A-Z0-9_]+")
-
-# The event-type condition that PrependMetadataPostprocessingTransformation writes for YARA-L output.
-_EVENT_TYPE_CONDITION = re.compile(
-    r'\$event1\.metadata\.event_type = "[A-Z0-9_]+"(?: OR \$event1\.metadata\.event_type = "[A-Z0-9_]+")*'
-)
-# The same condition for a single event type, which has no OR and needs no parentheses.
-_SINGLE_EVENT_TYPE_CONDITION = re.compile(r'\$event1\.metadata\.event_type = "[A-Z0-9_]+"')
 
 # Characters a YARA-L rule name is built from. Google's YARA-L documentation gives no character
 # set for rule names, only examples such as "rule failed_logins_from_new_location {"
@@ -122,13 +141,17 @@ class PrependMetadataPostprocessingTransformation(QueryPostprocessingTransformat
 
 
 class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
-    """Wrap a query in a YARA-L 2.0 rule: the rule name, a meta: block, events: and condition:.
+    """Wrap a query in a YARA-L 2.0 rule: the rule name, a meta: block, events:, outcome: when it has lines, and
+    condition:.
 
     Apart from the query, which the backend has already written, text from the rule reaches the
-    output in two places only: the rule name, built by _rule_name, and the meta values, each
-    written by _meta_line. _meta_line writes only text, so each key's value is checked and turned into
-    text first, and a value of a type its key can't write raises SigmaTransformationError naming the
-    field. For a text, date, id, status or level key the type is checked before whether the value is empty,
+    output in three places only: the rule name, built by _rule_name, the meta values, each
+    written by _meta_line, and the field names in outcome:, each written by event_field
+    (yara_l_sections.py) only for a field of the UDM schema. Outcome field kinds: written for
+    string, number and enum fields; left out for bool, message, grouped, other and unmapped fields.
+    _meta_line writes only text, so each key's value is checked and turned into text first, and a
+    value of a type its key can't write raises SigmaTransformationError naming the field. For a
+    text, date, id, status or level key the type is checked before whether the value is empty,
     so a falsy value of the wrong type (0, False, [] or {}) raises instead of leaving the line out. An empty
     list is valid for a list key and leaves its line out.
     """
@@ -139,7 +162,7 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
     def apply(self, rule: SigmaRule, query: str) -> str:  # type: ignore
         name = self._rule_name(rule.title, rule.source)
 
-        indented_query = "\n    ".join(self._grouped_predicates(rule, query))
+        events = self._grouped_predicates(rule, query)
 
         meta: list[tuple[str, object]] = [("rule_name", rule.title)]
         rule_id = self._id_value(rule)
@@ -200,54 +223,74 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
 
         meta_block = "\n".join(self._meta_line(key, value, rule.source) for key, value in meta)
 
-        return f"""rule {name} {{
-  meta:
-{meta_block}
+        outcome = self._outcome_lines(rule, fields)
+        sections = sections_text(events, [event_variable(1)], outcome=outcome)
+        return f"rule {name} {{\n  meta:\n{meta_block}\n\n{sections}\n}}"
 
-  events:
-    {indented_query}
+    @staticmethod
+    def _outcome_lines(rule: SigmaRule, fields: Sequence[object]) -> list[str]:
+        """Return the lines of the outcome: section, which may be none (#116).
 
-  condition:
-    $event1
-}}"""
+        - $risk_score comes first, from the rule's level (RISK_SCORES in yara_l_sections.py). Only a level pySigma
+          holds as one of its five SigmaLevel values gets one. A rule with no level, or with a level held as text
+          (an unknown level kept with collect_errors=True, or text such as "high" assigned to a parsed rule), gets
+          none, so SecOps's default applies; the text is still written to the meta "severity" line.
+        - Then each of the rule's fields, as the pipeline's field mapping left them (with $event1. in front),
+          becomes $field_<name> = array_distinct($event1.<field>), in the rule's order. Outcome field kinds:
+          written for string, number and enum fields; left out for bool, message, grouped, other and unmapped
+          fields ("other" includes timestamps; "grouped" is a name such as "ip"; "unmapped" is a name the schema
+          doesn't have). Left-out fields stay in the meta "fields" line. A tenant check (#55) compiled
+          array_distinct on the enum field network.ip_protocol and rejected it on the bool field network.is_proxy.
+          A field whose variable name, with any "_2" suffix it would need, would be longer than
+          MAX_VARIABLE_NAME_LENGTH is left out too. A field listed twice, or two Sigma fields mapped to one UDM
+          field, give one line.
+        - Google allows at most 20 outcome variables (MAX_OUTCOME_VARIABLES), $risk_score included, so fields
+          after that are left out too.
+
+        fields is the value _list_field returned for "fields", already checked to hold only strings.
+        """
+        lines: list[str] = []
+        if isinstance(rule.level, SigmaLevel):
+            lines.append(risk_score_line(rule.level))
+        taken: set[str] = set()
+        seen: set[str] = set()
+        for item in fields:
+            if len(lines) >= MAX_OUTCOME_VARIABLES:
+                break
+            name = strip_event_variable(str(item))
+            field_type = udm_field_type(name, _UDM_SCHEMA)
+            if name in seen or field_type is None or field_type.kind not in _OUTCOME_FIELD_KINDS:
+                continue
+            if not field_variable_fits(name, taken):
+                continue
+            seen.add(name)
+            lines.append(field_values_line(1, name, taken))
+        return lines
 
     @staticmethod
     def _grouped_predicates(rule: SigmaRule, query: str) -> list[str]:
         """Return the lines of the events: section: the event type, if any, then the query.
 
         PrependMetadataPostprocessingTransformation writes the event-type condition, a blank line (two line feeds)
-        and the query. With prepend_metadata=False, or when no event type applies, there is only the query. Google
-        documents that predicates on separate lines are joined with "and", and that a predicate on either side of
-        an explicit "or" is grouped with it (https://docs.cloud.google.com/chronicle/docs/yara-l/expressions,
-        "Logical expressions"), but not how a line with an OR in the middle groups with the line before it (#40).
-        So a line that could have an OR outside parentheses is written in parentheses, and the others aren't (#102):
+        and the query. With prepend_metadata=False, or when no event type applies, there is only the query. The
+        parts are handed to event_lines (yara_l_sections.py), which decides which lines need parentheses (#102):
+        the query line has none only when the backend recorded that its exact text has no OR outside parentheses
+        (grouping.py). Any other text keeps them, including one that a callback or another postprocessing step
+        changed, and every query when this step runs without the SecOps backend.
 
-        - the event-type line has none when it is a single event type, and keeps them for several, joined with OR;
-        - the query line has none only when the backend recorded that its exact text has no OR outside parentheses
-          (grouping.py). Any other text keeps them, including one that a callback or another postprocessing step
-          changed, and every query when this step runs without the SecOps backend.
-
-        The backend writes the query on one line, because values containing a line break are rejected
-        (quoting.py). So a line break inside a part, or a first part that isn't an event-type condition, means an
-        earlier check failed, and this raises instead of joining lines that could change what the query means.
+        A third part, or a first part that isn't an event-type condition, means the text has a blank line or a line
+        break the backend doesn't write, and this raises instead of joining lines that could change what the query
+        means.
         """
+        variable = event_variable(1)
         parts = query.split("\n\n")
-        if len(parts) > 2 or (len(parts) == 2 and not _EVENT_TYPE_CONDITION.fullmatch(parts[0])):
+        if len(parts) > 2 or (len(parts) == 2 and not is_event_type_condition(variable, parts[0])):
             raise SigmaTransformationError(
                 "The YARA-L query has a blank line or a line break that the backend doesn't write, so it can't be "
                 "put in the events: section"
             )
-        for part in parts:
-            if not part.strip() or any(c in LINE_BREAK_CHARS for c in part):
-                raise SigmaTransformationError(
-                    "The YARA-L query has a line break or is empty, so it can't be put in the events: section"
-                )
-        lines = [f"({part})" for part in parts]
-        if len(parts) == 2 and _SINGLE_EVENT_TYPE_CONDITION.fullmatch(parts[0]):
-            lines[0] = parts[0]
-        if has_no_bare_or(rule, parts[-1]):
-            lines[-1] = parts[-1]
-        return lines
+        event_types = parts[0] if len(parts) == 2 else None
+        return event_lines(variable, event_types, parts[-1], has_no_bare_or(rule, parts[-1]))
 
     @staticmethod
     def _attack_ids(tags: Sequence[object]) -> tuple[list[str], list[str]]:
