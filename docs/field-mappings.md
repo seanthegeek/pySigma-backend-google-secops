@@ -97,3 +97,27 @@ first type wins.
 | 4728 | common only |
 | 4732 | common only |
 | 4756 | common only |
+
+## Grouped fields
+
+Some Sigma fields map to a grouped field: a UDM search name that stands for several UDM fields, such as `hash`
+(`Hashes`, `md5`, `sha1`, `sha256`, `sha512` and `imphash` map to it), `ip`, `hostname`, `user`, `file_path` or
+`process_id`. Google's
+[search syntax reference](https://docs.cloud.google.com/chronicle/docs/investigation/search-syntax-reference#search-grouped-fields)
+lists them under "Types of grouped UDM fields". A search on one looks for the value in each of its member fields.
+
+The two output formats write a grouped field differently:
+
+- The `default` format writes the grouped name alone, as UDM search expects: `hash = "abc" nocase`.
+- A YARA-L rule writes it as `$event1.grouped.<name>`: `$event1.grouped.hash = "abc" nocase`. A SecOps tenant
+  rejected `$event1.hostname` and compiled `$event1.grouped.<name>` for `ip`, `domain`, `hostname`, `user`, `email`,
+  `file_path`, `hash` and `process_id`
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55),
+  [#145](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/145)). A rule that writes
+  `grouped.hash` itself is treated as `hash`.
+- SecOps rules have no `grouped.namespace`, so a YARA-L rule that uses `namespace` is rejected with an error that
+  names its member fields, `principal.namespace`, `src.namespace` and `target.namespace`. Use one of those instead.
+
+In a YARA-L rule, grouped fields are written in the `meta:` `fields` line but left out of `outcome:` (see
+[Usage](usage.md#yara-l-rule-layout)). What `!=` means on a grouped field in a rule isn't confirmed (see
+[Google SecOps limitations](limitations.md)).

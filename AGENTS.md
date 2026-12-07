@@ -206,7 +206,15 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   no OR outside them (#102). When a rule has no event types (for example, an unmapped log source), it adds nothing,
   so the output equals the `prepend_metadata=False` output.
 - `sigma/pipelines/secops/yara_l.py`: the YARA-L output pipeline. It prefixes fields with `$event1.`, and
-  `YaraLPostprocessingTransformation` wraps the query in the rule template.
+  `YaraLPostprocessingTransformation` wraps the query in the rule template. The prefix is written by
+  `PrependEventVariableTransformation` (`transformations.py`), the only writer of `$event1.<name>` from a mapped
+  field name, which pySigma's field mapping applies to detection fields, field references, `rule.fields` and a
+  correlation rule's field names. It takes the name after `$event1.` from `yara_l_field_name` (`field_types.py`), so a
+  grouped name (a key of the schema's `GroupedFields`, such as `hash`) is written `$event1.grouped.hash` (#145): a
+  tenant check (#55) rejected `$event1.hostname` and compiled `$event1.grouped.<name>`. A grouped name the schema's
+  `TopLevelFields["grouped"]` doesn't list (`namespace`) raises `SigmaTransformationError` naming its member fields,
+  with the rule file added by the transformation's `apply`. It gets the schema `secops.py` loaded as its
+  `udm_schema`. The `default` format writes grouped names as they are.
 - `sigma/pipelines/secops/`:
   - `transformations.py`: the pipeline's transformations;
   - `postprocessing.py`: the `metadata.event_type` prefix and the YARA-L rule: the rule name built by `_rule_name`,
@@ -222,11 +230,17 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `_outcome_lines` builds the `outcome:` lines (#116), written only in YARA-L: `$risk_score` only when
     `rule.level` is a `SigmaLevel` member (none for no level or a level held as text, including a caller-assigned
     `"high"`), then `$field_<name> = array_distinct($event1.<field>)` for each `rule.fields` entry, in order, whose
-    name with `$event1.` removed has a kind in `_OUTCOME_FIELD_KINDS` by `udm_field_type` (outcome field kinds:
+    name with `$event1.` removed by `strip_event_variable` (which also turns `grouped.<name>` back into the grouped
+    name, so `grouped.hash` written in a rule counts as `hash`) has a kind in `_OUTCOME_FIELD_KINDS` by
+    `udm_field_type` (outcome field kinds:
     written for string, number and enum fields; left out for bool, message, grouped, other and unmapped fields) and
     whose variable name, with any `_2` suffix, fits `MAX_VARIABLE_NAME_LENGTH` (64, the backend's own limit; the
     schema is recursive, so field names have no length bound, checked by `field_variable_fits`). Left-out fields stay
-    in the `meta:` `fields` line. `tests/test_outcome_field_kinds.py` checks every description of these kinds,
+    in the `meta:` `fields` line. Grouped fields are left out because Google's
+    [functions page](https://docs.cloud.google.com/chronicle/docs/yara-l/functions) says "For search, you can use
+    grouped fields in the `events` section, but not in the `match` and `outcome` sections."; a tenant compiled
+    `array_distinct($event1.grouped.hash)` (#55), which doesn't show the variable gets values.
+    `tests/test_outcome_field_kinds.py` checks every description of these kinds,
     listed there, against `_OUTCOME_FIELD_KINDS` and `FieldKind`; a new description must use the same sentence and be
     added to that list. A tenant check
     (#55) compiled `array_distinct` on the enum field `network.ip_protocol` and rejected it on the bool field
@@ -258,9 +272,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     (`grouping.py`), so a query that a callback, a query template or another postprocessing step changed keeps them,
     and so does every query when the steps run without this backend. `event_lines` rejects an empty line or one with
     a line break. The `$event1.` prefix inside the query isn't written here: it comes from the yara_l pipeline
-    (`PrependEventVariableTransformation`, and `PrependMetadataPostprocessingTransformation` for the event-type
-    condition), and `EVENT_VARIABLE_PREFIX` in `field_types.py` holds the same text. It imports nothing from the
-    backend;
+    (`PrependEventVariableTransformation`, which also writes `grouped.` before a grouped name, and
+    `PrependMetadataPostprocessingTransformation` for the event-type condition), and `EVENT_VARIABLE_PREFIX` in
+    `field_types.py` holds the same text. It imports nothing from the backend;
   - `quoting.py`: `quoted_string`, which writes text between double quotes for both the backend and the YARA-L
     `meta:` block, and `LINE_BREAK_CHARS`. It imports nothing from the backend, so the pipeline modules can use it;
   - `grouping.py`: the record of query texts the backend proved have no OR outside parentheses (#102): the name of
@@ -277,7 +291,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `event_types` value replaces both; `SetRuleEventSourceTransformation` in `transformations.py` handles that value;
   - `utils.py`: `get_rule_detection_fields`;
   - `field_types.py`: `udm_field_type()`, which finds a UDM field's type (string, number, enum, and so on) in the
-    schema, and the `$event1.` prefix helper; `validators.py` uses it to check field names. `value_type()` and
+    schema; `validators.py` uses it to check field names. `yara_l_field_name()` gives the name a YARA-L rule uses
+    after `$event1.` (`grouped.<name>` for a grouped name, #145), and `strip_event_variable()` is its inverse: it
+    removes `$event1.` and, after it only, turns `grouped.<name>` back into the grouped name, so the backend's typed
+    writers, its error messages and `_outcome_lines` see the same name in both formats (`grouped.hash` without
+    `$event1.` stays as it is). `value_type()` and
     `value_kind()` give a grouped name its members' shared type, and the backend uses them to find enum, numeric,
     bool and string fields. `INTEGER_MAXIMUMS` and `FLOAT_MAXIMUMS` give each numeric type's largest value;
   - `validators.py`: UDM field-name checks;
@@ -399,7 +417,10 @@ third. Read the detail page, not only an overview, because overviews leave out e
     case-sensitivity toggle applies to a `/regex/` literal (#55), whether SecOps accepts the eight `meta:` keys
     added in #101 (`related`, `name`, `taxonomy`, `status`, `license`, `modified`, `fields`, `scope`), and whether
     an unparenthesised query line, with no `OR` outside parentheses, under an unparenthesised event-type line
-    compiles and gives the same results as the parenthesised form (#102; both tracked in #55).
+    compiles and gives the same results as the parenthesised form (#102; both tracked in #55). For grouped fields
+    (#145, tracked in #55): whether UDM search accepts `grouped.hash`, whether a rule with `$event1.grouped.hash`
+    matches the same events as a UDM search on `hash`, and what `!=` means on a grouped field in a rule (#75;
+    `docs/limitations.md` has the caveat).
   - Settled on a SecOps tenant (#55): `!=` with a `/regex/` literal works in UDM search and YARA-L; an unanchored
     regular expression matches anywhere in the value (a substring match); `\/` inside a `/regex/` literal is read as
     a plain `/`; `//` inside a double-quoted string doesn't start a comment; and rule names made of lower-case ASCII
@@ -408,7 +429,13 @@ third. Read the detail page, not only an overview, because overviews leave out e
     save; `\"` and `\\` inside `meta:` strings are accepted and read back as `"` and `\`, as are raw tab, NUL and ESC
     characters; in UDM search `NOT` binds tighter than `AND` and `OR`, and `!=` on a repeated field means "no element
     matches"; and in a YARA-L `events:` line, a single parenthesised comparison, `nocase` inside parentheses and
-    several event types on one line followed by the query line all compile.
+    several event types on one line followed by the query line all compile. Grouped fields in YARA-L (#145, compile
+    only): `$event1.hostname` doesn't compile; `$event1.grouped.hash = "abc" nocase`, a regular expression on
+    `grouped.file_path` and on `grouped.hostname`, `!=` on `grouped.user`,
+    `net.ip_in_range_cidr($event1.grouped.ip, "...")` alone and with `NOT`, and
+    `array_distinct($event1.grouped.hash)` in `outcome:` all compile;
+    `$event1.grouped.namespace` doesn't ("field "namespace" does not exist, valid fields are: "ip", "domain",
+    "hostname", "user", "email", "file_path", "hash", "process_id"").
   - Confirmed by the maintainer: a YARA-L `meta:` key can't repeat, so the backend writes one line per key and joins
     several values in that line with a comma and a space (`", "`).
 - **Sigma** (the input format): the [Sigma specification](https://github.com/SigmaHQ/sigma-specification) is the
@@ -817,7 +844,8 @@ These rules come from bugs that reviews found in this package.
   - **Backend:** `SecOpsBackend._check_field_name` (`sigma/backends/secops/secops.py`) raises
     `SigmaFeatureNotSupportedByBackendError` unless the whole name matches `FIELD_NAME_PATTERN`: dot-separated parts
     of ASCII letters, digits and underscores, each starting with a letter or underscore, optionally after one `$name.`
-    event variable (the yara_l pipeline adds `$event1.`). It runs whatever pipeline is used, from four places:
+    event variable (the yara_l pipeline adds `$event1.`, and `grouped.` before a grouped name; `$event1.grouped.hash`
+    matches the pattern). It runs whatever pipeline is used, from four places:
     - the `escape_and_quote_field` override, which the value writers (the backend's and pySigma 2.2.0's) call for
       every condition type except CIDR (field references included);
     - `_field_written`, before any value writer runs, because pySigma's `convert_condition_field_eq_val_cidr` writes
@@ -829,7 +857,8 @@ These rules come from bugs that reviews found in this package.
     detection fields). They reach the `meta:` `fields` line through `quoted_string`, and the YARA-L `outcome:`
     section only for a field in `udm_field_schema.json` (outcome field kinds: written for string, number and enum
     fields; left out for bool, message, grouped, other and unmapped fields), checked again by
-    `event_field` (see "Escaping").
+    `event_field` (see "Escaping"). A grouped name in `rule.fields` reaches the `meta:` line as
+    `$event1.grouped.<name>`, written by `PrependEventVariableTransformation`.
 - **Event types:** a rule's own top-level `event_types` value, and every event type the pipeline takes from its own
   tables, must be a name from the UDM `metadata.event_type` enum (`SetRuleEventSourceTransformation`), and
   `PrependMetadataPostprocessingTransformation` checks each name against `[A-Z0-9_]+` again before writing it.

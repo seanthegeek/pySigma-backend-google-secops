@@ -132,15 +132,15 @@ def test_unknown_fields_have_no_type(udm_schema, path):
 
 
 def test_event_variable_prefix_is_not_part_of_the_name(udm_schema):
-    assert strip_event_variable("$event1.network.ip_protocol") == "network.ip_protocol"
-    assert strip_event_variable("network.ip_protocol") == "network.ip_protocol"
+    assert strip_event_variable("$event1.network.ip_protocol", udm_schema) == "network.ip_protocol"
+    assert strip_event_variable("network.ip_protocol", udm_schema) == "network.ip_protocol"
     # Only the event variable is removed, and only at the start.
-    assert strip_event_variable("$event2.network.ip_protocol") == "$event2.network.ip_protocol"
-    assert strip_event_variable("principal.$event1.ip") == "principal.$event1.ip"
-    assert strip_event_variable("$event1.$event1.ip") == "$event1.ip"
+    assert strip_event_variable("$event2.network.ip_protocol", udm_schema) == "$event2.network.ip_protocol"
+    assert strip_event_variable("principal.$event1.ip", udm_schema) == "principal.$event1.ip"
+    assert strip_event_variable("$event1.$event1.ip", udm_schema) == "$event1.ip"
     # The lookup itself does not accept the prefix.
     assert udm_field_type("$event1.network.ip_protocol", udm_schema) is None
-    assert udm_field_type(strip_event_variable("$event1.network.ip_protocol"), udm_schema) is not None
+    assert udm_field_type(strip_event_variable("$event1.network.ip_protocol", udm_schema), udm_schema) is not None
 
 
 def _old_is_valid_udm_field(field_path, udm_schema):

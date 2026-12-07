@@ -79,7 +79,13 @@ _FIELD_NAMES = re.compile(
 def _expected(query: str, output_format: str) -> str:
     if output_format == "default":
         return f'metadata.event_type = "NETWORK_CONNECTION" AND {query_line(query)}'
-    return YARA_L.format(query=query_line(_FIELD_NAMES.sub(r"$event1.\1", query)))
+    return YARA_L.format(query=query_line(_FIELD_NAMES.sub(_yara_l_field, query)))
+
+
+def _yara_l_field(match: re.Match[str]) -> str:
+    # A YARA-L rule names the grouped field process_id as grouped.process_id (#145).
+    name = match.group(1)
+    return f"$event1.grouped.{name}" if name == PROCESS_ID else f"$event1.{name}"
 
 
 def _under(condition: str, positive: str, negated: str) -> str:

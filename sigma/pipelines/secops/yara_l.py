@@ -1,13 +1,14 @@
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline, QueryPostprocessingItem
 
 from .postprocessing import YaraLPostprocessingTransformation
+from .secops import udm_schema
 from .transformations import PrependEventVariableTransformation
 
 
 def _prepend_event_variable_item() -> ProcessingItem:
     return ProcessingItem(
         identifier="yara_l_prepend_event_variable",
-        transformation=PrependEventVariableTransformation(mapping={}),
+        transformation=PrependEventVariableTransformation(mapping={}, udm_schema=udm_schema),
     )
 
 

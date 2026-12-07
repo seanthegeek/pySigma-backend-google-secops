@@ -40,8 +40,11 @@ _UDM_SCHEMA: dict[str, Any] = json.loads(
 # The kinds of UDM field (field_types.py) whose values the outcome: section lists. Outcome field kinds:
 # written for string, number and enum fields; left out for bool, message, grouped, other and unmapped fields. Bool is
 # left out because a tenant check (#55) found that array_distinct of a bool field doesn't compile, and a bare
-# assignment fails on a repeated field, which the schema doesn't mark. tests/test_outcome_field_kinds.py checks every
-# description of these kinds against this set.
+# assignment fails on a repeated field, which the schema doesn't mark. Grouped fields ($event1.grouped.<name> in a rule,
+# #145) are left out because Google's functions page (https://docs.cloud.google.com/chronicle/docs/yara-l/functions)
+# says "For search, you can use grouped fields in the `events` section, but not in the `match` and `outcome`
+# sections."; a tenant compiled array_distinct($event1.grouped.hash) (#55), which doesn't show the variable gets
+# values. tests/test_outcome_field_kinds.py checks every description of these kinds against this set.
 _OUTCOME_FIELD_KINDS = frozenset({"string", "number", "enum"})
 
 # UDM event type names are upper-case letters, digits and underscores only.
@@ -149,6 +152,7 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
     written by _meta_line, and the field names in outcome:, each written by event_field
     (yara_l_sections.py) only for a field of the UDM schema. Outcome field kinds: written for
     string, number and enum fields; left out for bool, message, grouped, other and unmapped fields.
+    A grouped field is left out whether the rule names it as hash or as grouped.hash (#145).
     _meta_line writes only text, so each key's value is checked and turned into text first, and a
     value of a type its key can't write raises SigmaTransformationError naming the field. For a
     text, date, id, status or level key the type is checked before whether the value is empty,
@@ -239,8 +243,12 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
           becomes $field_<name> = array_distinct($event1.<field>), in the rule's order. Outcome field kinds:
           written for string, number and enum fields; left out for bool, message, grouped, other and unmapped
           fields ("other" includes timestamps; "grouped" is a name such as "ip"; "unmapped" is a name the schema
-          doesn't have). Left-out fields stay in the meta "fields" line. A tenant check (#55) compiled
-          array_distinct on the enum field network.ip_protocol and rejected it on the bool field network.is_proxy.
+          doesn't have). strip_event_variable turns the YARA-L form $event1.grouped.ip back into ip, so a grouped
+          field is left out however the rule names it (#145); Google's functions page says grouped fields can't be
+          used in the outcome section. Left-out fields stay in the meta "fields" line. The line for a written field
+          is built from the stripped name, which is the name the rule uses for every field that isn't grouped. A
+          tenant check (#55) compiled array_distinct on the enum field network.ip_protocol and rejected it on the
+          bool field network.is_proxy.
           A field whose variable name, with any "_2" suffix it would need, would be longer than
           MAX_VARIABLE_NAME_LENGTH is left out too. A field listed twice, or two Sigma fields mapped to one UDM
           field, give one line.
@@ -257,7 +265,7 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         for item in fields:
             if len(lines) >= MAX_OUTCOME_VARIABLES:
                 break
-            name = strip_event_variable(str(item))
+            name = strip_event_variable(str(item), _UDM_SCHEMA)
             field_type = udm_field_type(name, _UDM_SCHEMA)
             if name in seen or field_type is None or field_type.kind not in _OUTCOME_FIELD_KINDS:
                 continue

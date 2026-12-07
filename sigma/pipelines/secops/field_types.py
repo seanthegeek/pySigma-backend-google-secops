@@ -6,6 +6,9 @@ The schema (``udm_field_schema.json``) gives every field a type, such as ``strin
 ``is_valid_udm_field`` in ``validators.py`` uses it too, so field names are checked and typed
 by the same walk. (``is_valid_udm_field_value`` in ``validators.py`` and
 ``utils/compare_udm_schemas.py`` still walk the schema themselves.)
+
+``yara_l_field_name`` gives the name a YARA-L rule uses for a field (``grouped.hash`` for the grouped name ``hash``,
+#145), and ``strip_event_variable`` turns a YARA-L name back into the UDM field name.
 """
 
 import logging
@@ -13,6 +16,8 @@ import sys
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Literal
+
+from sigma.exceptions import SigmaTransformationError
 
 logger = logging.getLogger(__name__)
 
@@ -86,13 +91,58 @@ class UDMFieldType:
     enum_names: tuple[str, ...] = ()
 
 
-def strip_event_variable(field_path: str) -> str:
-    """Remove a leading ``$event1.`` (the YARA-L event variable) from a field name.
+GROUPED_FIELD_PREFIX = "grouped."
+"""The part a YARA-L rule writes before a grouped field's name, as in ``$event1.grouped.hash`` (#145)."""
 
-    Other names are returned as they are, so ``udm_field_type(strip_event_variable(name), schema)``
-    works for names with and without the prefix.
+
+def yara_l_field_name(field_path: str, udm_schema: dict[str, Any]) -> str:
+    """The name a YARA-L rule uses for a UDM field, without the ``$event1.`` in front (#145).
+
+    A grouped name (a key of the schema's ``GroupedFields``, such as ``hash`` or ``ip``) is a UDM search
+    shortcut: SecOps searches all of the group's member fields for the value. A YARA-L rule doesn't accept
+    ``$event1.hash`` (a tenant check, #55, gave "field "hostname" does not exist" for ``$event1.hostname``), but
+    it does accept ``$event1.grouped.hash``, so a grouped name ``<name>`` is written as ``grouped.<name>``.
+    Every other name is returned as it is.
+
+    The fields a rule can use under ``grouped`` are the ones the schema lists in ``TopLevelFields["grouped"]``,
+    from Google's UDM field list. A grouped name missing there (``namespace``) raises
+    ``SigmaTransformationError`` naming its member fields: a tenant check (#55) rejected
+    ``$event1.grouped.namespace`` with "field "namespace" does not exist, valid fields are: "ip", "domain",
+    "hostname", "user", "email", "file_path", "hash", "process_id"".
+
+    ``strip_event_variable`` undoes this, together with the ``$event1.`` prefix.
     """
-    return field_path.removeprefix(EVENT_VARIABLE_PREFIX)
+    if field_path not in udm_schema["GroupedFields"]:
+        return field_path
+    if field_path not in udm_schema["TopLevelFields"]["grouped"]:
+        members = ", ".join(udm_schema["GroupedFields"][field_path])
+        raise SigmaTransformationError(
+            f"The grouped field {field_path!r} can't be used in a YARA-L rule: SecOps rules have no field "
+            f"{GROUPED_FIELD_PREFIX}{field_path}. Use one of its member fields instead: {members}"
+        )
+    return f"{GROUPED_FIELD_PREFIX}{field_path}"
+
+
+def strip_event_variable(field_path: str, udm_schema: dict[str, Any]) -> str:
+    """Remove a leading ``$event1.`` (the YARA-L event variable) from a field name, giving the UDM field name.
+
+    This undoes the ``yara_l`` output pipeline's renaming, so the backend's typed writers, its error messages and
+    the ``outcome:`` lines see the same name in both output formats. After ``$event1.`` is removed, a remaining
+    ``grouped.<name>``, where ``<name>`` is a grouped name (a key of the schema's ``GroupedFields``), becomes
+    ``<name>``, the name ``yara_l_field_name`` started from. A rule that writes ``grouped.hash`` itself is treated
+    the same way in YARA-L, as the grouped name ``hash``.
+
+    Other names are returned as they are, so ``udm_field_type(strip_event_variable(name, schema), schema)``
+    works for names with and without the prefix. A name without ``$event1.`` is never changed: in the ``default``
+    format ``grouped.hash`` stays ``grouped.hash``.
+    """
+    name = field_path.removeprefix(EVENT_VARIABLE_PREFIX)
+    if name == field_path:
+        return name
+    grouped_name = name.removeprefix(GROUPED_FIELD_PREFIX)
+    if grouped_name != name and grouped_name in udm_schema["GroupedFields"]:
+        return grouped_name
+    return name
 
 
 def _kind_of(schema_type: str, subtypes: dict[str, Any]) -> FieldKind:
