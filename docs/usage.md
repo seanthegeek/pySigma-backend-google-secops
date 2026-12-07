@@ -82,6 +82,9 @@ rule mimikatz_commandline {
 
 ## YARA-L rule layout
 
+Each rule starts at `rule` and ends at its closing `}`: the text has no blank line before it, no newline after it
+and no trailing spaces.
+
 The `meta:` block has one line per key, and a key never repeats. A key is left out when the rule has no value for
 it, except `rule_name`, which is always written. The keys come in this order:
 

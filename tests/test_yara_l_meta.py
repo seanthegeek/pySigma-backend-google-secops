@@ -49,22 +49,22 @@ def _convert(collection: SigmaCollection) -> str:
 
 
 def _expected(name: str, meta_lines: list[str]) -> str:
-    """The whole YARA-L output for the detection above. The events: layout (#40) and the
-    whitespace after the closing brace (#19) are pinned as they are today."""
+    """The whole YARA-L output for the detection above. The events: layout (#40) is pinned as
+    it is today, and the text runs from "rule" to the closing brace with nothing around it (#19)."""
     return (
-        f"\nrule {name} {{\n  meta:\n"
+        f"rule {name} {{\n  meta:\n"
         + "\n".join(meta_lines)
-        + f"\n\n  events:\n{EVENTS}\n\n  condition:\n    $event1\n}}\n    "
+        + f"\n\n  events:\n{EVENTS}\n\n  condition:\n    $event1\n}}"
     )
 
 
 def test_expected_helper_builds_the_yara_l_template():
     """The helper above is checked against a literal, so the other tests can't share its mistakes."""
     assert _expected("hostile_meta", ['    rule_name = "Hostile meta"', '    author = "a"']) == (
-        '\nrule hostile_meta {\n  meta:\n    rule_name = "Hostile meta"\n    author = "a"\n\n  events:\n'
+        'rule hostile_meta {\n  meta:\n    rule_name = "Hostile meta"\n    author = "a"\n\n  events:\n'
         '    $event1.metadata.event_type = "PROCESS_LAUNCH"\n'
         '    $event1.target.process.file.full_path = "x.exe" nocase\n\n'
-        "  condition:\n    $event1\n}\n    "
+        "  condition:\n    $event1\n}"
     )
 
 
@@ -199,9 +199,9 @@ def _meta_block(block: str) -> list[tuple[str, str]]:
 
 
 _OUTPUT = re.compile(
-    r"\nrule (?P<name>[^ ]*) \{\n  meta:\n(?P<meta>.*?)\n\n  events:\n"
+    r"rule (?P<name>[^ ]*) \{\n  meta:\n(?P<meta>.*?)\n\n  events:\n"
     + re.escape(EVENTS)
-    + r"\n\n  condition:\n    \$event1\n\}\n    ",
+    + r"\n\n  condition:\n    \$event1\n\}",
     re.DOTALL,
 )
 

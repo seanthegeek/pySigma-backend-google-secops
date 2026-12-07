@@ -560,8 +560,8 @@ def test_fields_set_to_none_is_left_out():
     rule.fields = None  # type: ignore[assignment]
     output = YaraLPostprocessingTransformation().apply(rule, '$event1.target.process.file.full_path = "x.exe"')
     assert output == (
-        '\nrule hostile_meta {\n  meta:\n    rule_name = "Hostile meta"\n\n  events:\n'
-        '    ($event1.target.process.file.full_path = "x.exe")\n\n  condition:\n    $event1\n}\n    '
+        'rule hostile_meta {\n  meta:\n    rule_name = "Hostile meta"\n\n  events:\n'
+        '    ($event1.target.process.file.full_path = "x.exe")\n\n  condition:\n    $event1\n}'
     )
 
 

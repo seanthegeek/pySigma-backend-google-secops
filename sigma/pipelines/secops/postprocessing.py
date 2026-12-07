@@ -178,8 +178,7 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
 
         meta_block = "\n".join(self._meta_line(key, value, rule.source) for key, value in meta)
 
-        return f"""
-rule {name} {{
+        return f"""rule {name} {{
   meta:
 {meta_block}
 
@@ -188,8 +187,7 @@ rule {name} {{
 
   condition:
     $event1
-}}
-    """
+}}"""
 
     @staticmethod
     def _grouped_predicates(rule: SigmaRule, query: str) -> list[str]:
