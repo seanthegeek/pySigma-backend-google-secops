@@ -48,23 +48,24 @@ detection:
 secops_backend = SecOpsBackend(processing_pipeline=secops_udm_pipeline())
 
 # Convert the rule to a UDM search query
-print("UDM query:")
-print(secops_backend.convert(SigmaCollection.from_yaml(rule_yaml))[0])
+udm_query = secops_backend.convert(SigmaCollection.from_yaml(rule_yaml))[0]
+print(udm_query)
 
 # Convert it to a YARA-L 2.0 rule. The pipeline changes the rule it converts,
 # so parse the YAML again for each conversion instead of reusing the parsed rule.
-print("\nYARA-L 2.0 rule:")
-print(secops_backend.convert(SigmaCollection.from_yaml(rule_yaml), output_format="yara_l")[0])
+yara_l_rule = secops_backend.convert(SigmaCollection.from_yaml(rule_yaml), output_format="yara_l")[0]
+print(yara_l_rule)
 ```
 
-Output:
+The UDM search query it prints:
 
 ```text
-UDM query:
 metadata.event_type = "PROCESS_LAUNCH" AND target.process.command_line = /mimikatz\.exe/ nocase
+```
 
-YARA-L 2.0 rule:
+The YARA-L 2.0 rule it prints:
 
+```text
 rule mimikatz_commandline {
   meta:
     rule_name = "Mimikatz CommandLine"
