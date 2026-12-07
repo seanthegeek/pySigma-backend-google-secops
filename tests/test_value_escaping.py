@@ -35,20 +35,20 @@ def _expected(output_format: str, query: str) -> str:
         return f"{EVENT_TYPE} AND {query_line(query)}"
     yara_l_query = query.replace("target.", "$event1.target.")
     return (
-        '\nrule sigma_test {\n  meta:\n    rule_name = "Test"\n    status = "test"\n\n  events:\n'
+        'rule sigma_test {\n  meta:\n    rule_name = "Test"\n    status = "test"\n\n  events:\n'
         f"    $event1.{EVENT_TYPE}\n"
         f"    {query_line(yara_l_query)}\n\n"
-        "  condition:\n    $event1\n}\n    "
+        "  condition:\n    $event1\n}"
     )
 
 
 def test_expected_helper_builds_the_yara_l_template():
     """The helper above is checked against a literal, so the other tests can't share its mistakes."""
     assert _expected("yara_l", 'target.process.command_line = "a" nocase') == (
-        '\nrule sigma_test {\n  meta:\n    rule_name = "Test"\n    status = "test"\n\n  events:\n'
+        'rule sigma_test {\n  meta:\n    rule_name = "Test"\n    status = "test"\n\n  events:\n'
         '    $event1.metadata.event_type = "PROCESS_LAUNCH"\n'
         '    $event1.target.process.command_line = "a" nocase\n\n'
-        "  condition:\n    $event1\n}\n    "
+        "  condition:\n    $event1\n}"
     )
 
 
@@ -441,8 +441,8 @@ def _query_structure(line: str) -> list[str]:
 
 
 YARA_L_TEMPLATE = re.compile(
-    r'\nrule sigma_test \{\n  meta:\n    rule_name = "Test"\n    status = "test"\n\n  events:\n(?P<events>.*)\n\n'
-    r"  condition:\n    \$event1\n\}\n    ",
+    r'rule sigma_test \{\n  meta:\n    rule_name = "Test"\n    status = "test"\n\n  events:\n(?P<events>.*)\n\n'
+    r"  condition:\n    \$event1\n\}",
     re.DOTALL,
 )
 
@@ -652,10 +652,10 @@ def _expected_network(output_format: str, default_query: str, yara_l_query: str)
     if output_format == "default":
         return f'metadata.event_type = "NETWORK_CONNECTION" AND {query_line(default_query)}'
     return (
-        '\nrule sigma_test {\n  meta:\n    rule_name = "Test"\n    status = "test"\n\n  events:\n'
+        'rule sigma_test {\n  meta:\n    rule_name = "Test"\n    status = "test"\n\n  events:\n'
         '    $event1.metadata.event_type = "NETWORK_CONNECTION"\n'
         f"    {query_line(yara_l_query)}\n\n"
-        "  condition:\n    $event1\n}\n    "
+        "  condition:\n    $event1\n}"
     )
 
 

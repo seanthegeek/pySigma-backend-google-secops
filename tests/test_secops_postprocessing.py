@@ -66,7 +66,6 @@ def test_yara_l_meta_omits_unset_optional_fields():
     result = transform.apply(rule, '$event1.target.process.command_line = "valueA"')
 
     assert result == (
-        "\n"
         "rule meta_omission_test {\n"
         "  meta:\n"
         '    rule_name = "Meta Omission Test"\n'
@@ -76,8 +75,7 @@ def test_yara_l_meta_omits_unset_optional_fields():
         "\n"
         "  condition:\n"
         "    $event1\n"
-        "}\n"
-        "    "
+        "}"
     )
 
 
@@ -119,7 +117,6 @@ def test_yara_l_meta_preserves_set_optional_fields():
     result = transform.apply(rule, '$event1.target.process.command_line = "valueA"')
 
     assert result == (
-        "\n"
         "rule meta_complete_test {\n"
         "  meta:\n"
         '    rule_name = "Meta Complete Test"\n'
@@ -140,8 +137,7 @@ def test_yara_l_meta_preserves_set_optional_fields():
         "\n"
         "  condition:\n"
         "    $event1\n"
-        "}\n"
-        "    "
+        "}"
     )
 
 
@@ -182,7 +178,6 @@ def test_yara_l_full_output_with_all_meta_fields():
     )
 
     assert result == (
-        "\n"
         "rule full_metadata_rule {\n"
         "  meta:\n"
         '    rule_name = "Full Metadata Rule"\n'
@@ -204,8 +199,7 @@ def test_yara_l_full_output_with_all_meta_fields():
         "\n"
         "  condition:\n"
         "    $event1\n"
-        "}\n"
-        "    "
+        "}"
     )
 
 
@@ -225,7 +219,6 @@ def test_yara_l_full_output_with_only_a_title():
     )
 
     assert result == (
-        "\n"
         "rule bare_rule {\n"
         "  meta:\n"
         '    rule_name = "Bare Rule"\n'
@@ -236,6 +229,57 @@ def test_yara_l_full_output_with_only_a_title():
         "\n"
         "  condition:\n"
         "    $event1\n"
-        "}\n"
-        "    "
+        "}"
     )
+
+
+_BARE_RULE_YAML = """
+        title: {title}
+        logsource:
+            category: process_creation
+            product: windows
+        detection:
+            sel:
+                CommandLine|contains: mimikatz.exe
+            condition: sel
+        """
+
+
+def _bare_rule(name: str, title: str) -> str:
+    return (
+        f"rule {name} {{\n"
+        "  meta:\n"
+        f'    rule_name = "{title}"\n'
+        "\n"
+        "  events:\n"
+        '    $event1.metadata.event_type = "PROCESS_LAUNCH"\n'
+        "    $event1.target.process.command_line = /mimikatz\\.exe/ nocase\n"
+        "\n"
+        "  condition:\n"
+        "    $event1\n"
+        "}"
+    )
+
+
+def test_yara_l_rule_runs_from_rule_to_its_closing_brace():
+    """#19: nothing comes before `rule` or after the closing `}`, not even a newline.
+
+    sigma-cli 4.1.0 adds the final newline when it prints or writes one file (-o), and puts a blank line between
+    rules; its --output-dir files end at the `}`: sigma-cli adds no newline there for any backend.
+    """
+    result = _convert_yara_l(_BARE_RULE_YAML.format(title="Bare Rule"))
+    assert result == _bare_rule("bare_rule", "Bare Rule")
+    assert result.startswith("rule ")
+    assert result.endswith("}")
+
+
+def test_each_yara_l_rule_in_a_collection_runs_from_rule_to_its_closing_brace():
+    backend = SecOpsBackend(secops_udm_pipeline())
+    collection = SigmaCollection.from_yaml(
+        _BARE_RULE_YAML.format(title="First Rule") + "\n---\n" + _BARE_RULE_YAML.format(title="Second Rule")
+    )
+    results = backend.convert(collection, output_format="yara_l")
+    assert results == [_bare_rule("first_rule", "First Rule"), _bare_rule("second_rule", "Second Rule")]
+    for item in results:
+        assert item.startswith("rule ")
+        assert item.endswith("}")

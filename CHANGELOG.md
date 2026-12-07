@@ -60,6 +60,8 @@ by AttackIQ as `pysigma-backend-secops`.
   (TA0042), `stealth` (TA0005, MITRE's current name for what the appendix calls `defense-evasion`) and
   `defense-impairment` (TA0112), which SigmaHQ's rules use. A tag's name is lower-cased, and `_` is read as `-`,
   before it is looked up; the `attack` namespace may be in any case.
+- Each YARA-L rule starts at `rule` and ends at its closing `}`, with no blank line before it and no newline or
+  spaces after it ([#19](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/19)).
 - Removed the unused `importlib-resources` dependency.
 - The UDM field schema (`udm_field_schema.json`) is regenerated from Google's
   [UDM field list](https://docs.cloud.google.com/chronicle/docs/reference/udm-field-list) as of 2026-12-01. 1.0.0

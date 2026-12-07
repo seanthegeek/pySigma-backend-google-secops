@@ -34,9 +34,9 @@ detection:
 GOOD_QUERY = {
     "default": ['metadata.event_type = "PROCESS_LAUNCH" AND target.process.command_line = "a" nocase'],
     "yara_l": [
-        '\nrule sigma_good {\n  meta:\n    rule_name = "good"\n\n  events:\n'
+        'rule sigma_good {\n  meta:\n    rule_name = "good"\n\n  events:\n'
         '    $event1.metadata.event_type = "PROCESS_LAUNCH"\n'
-        '    $event1.target.process.command_line = "a" nocase\n\n  condition:\n    $event1\n}\n    '
+        '    $event1.target.process.command_line = "a" nocase\n\n  condition:\n    $event1\n}'
     ],
 }
 

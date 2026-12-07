@@ -59,9 +59,9 @@ def _expected(filter_types: list[str], query_default: str, query_yara_l: str) ->
     return {
         "default": [f"{default} AND {query_line(query_default)}"],
         "yara_l": [
-            f'\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n    status = "test"\n\n'
+            f'rule sigma_t {{\n  meta:\n    rule_name = "t"\n    status = "test"\n\n'
             f"  events:\n    {yara_l}\n    {query_line(query_yara_l)}"
-            "\n\n  condition:\n    $event1\n}\n    "
+            "\n\n  condition:\n    $event1\n}"
         ],
     }
 
@@ -136,9 +136,9 @@ def test_without_the_filter_only_the_converted_value_is_written(output_format):
     expected = {
         "default": [f'metadata.event_type = "REGISTRY_DELETION" AND {KEY}'],
         "yara_l": [
-            '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n'
+            'rule sigma_t {\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n'
             f'    $event1.metadata.event_type = "REGISTRY_DELETION" AND $event1.{KEY}'
-            "\n\n  condition:\n    $event1\n}\n    "
+            "\n\n  condition:\n    $event1\n}"
         ],
     }
     rule = RULE.format(category="registry_set", value="DeleteKey")
