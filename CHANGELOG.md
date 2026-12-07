@@ -101,9 +101,9 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Fixed
 
-- A name that starts with `noun`, such as `noun.hostname`, is rejected as a field name in both output formats,
-  including inside a value list. `noun` is the schema's internal name for the fields that `principal`, `target`,
-  `src` and the other nouns share. It isn't a UDM field
+- The names `noun` and `noun.<field>` (for example `noun.hostname`) are rejected as field names in both output
+  formats, including inside a value list. `noun` is the schema's internal name for the fields that `principal`,
+  `target`, `src` and the other nouns share. It isn't a UDM field
   ([#146](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/146)).
 - `not` was dropped, or applied to the wrong part of a condition, in many rule shapes, so the query matched events
   the rule excludes. 1.0.0 did the same
@@ -328,9 +328,11 @@ by AttackIQ as `pysigma-backend-secops`.
   ([#145](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/145)). 1.0.0 wrote
   `$event1.<name>`, which SecOps doesn't compile: a tenant check
   ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)) rejected `$event1.hostname` and
-  compiled `$event1.grouped.<name>` in a comparison for all eight of `ip`, `domain`, `hostname`, `user`, `email`,
-  `file_path`, `hash` and `process_id`, and also a regular expression on `file_path` and `hostname`, `!=` on `user`
-  and `net.ip_in_range_cidr` on `ip`. Compiling doesn't show which events a rule matches. SecOps rules have no
+  compiled `$event1.grouped.<name>` in a comparison with a quoted string for each of `ip`, `domain`, `hostname`,
+  `user`, `email`, `file_path`, `hash` and `process_id` (tests G2, G11 and G12). Other forms that compiled: a
+  regular expression on `file_path` and on `hostname`, `!=` on `user`, `net.ip_in_range_cidr` (and `NOT` with it)
+  on `ip`, `grouped.hostname` as a `match:` key, and `array_distinct` on `grouped.hash` in
+  `outcome:`. Compiling doesn't show which events a rule matches. SecOps rules have no
   `grouped.namespace`, so a YARA-L rule that uses `namespace` (in its detection, its `fields` list or a field
   reference) raises `SigmaTransformationError` naming the three member fields to use instead. A rule that writes
   `grouped.hash` itself gives the same YARA-L as one that writes `hash`. The `meta:` `fields` line names grouped

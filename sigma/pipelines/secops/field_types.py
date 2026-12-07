@@ -134,7 +134,7 @@ def strip_event_variable(field_path: str, udm_schema: dict[str, Any]) -> str:
     ``grouped.<name>``, where ``<name>`` is a key of the schema's ``GroupedFields``, becomes ``<name>``, the name
     ``yara_l_field_name`` started from. The set used is ``GroupedFields``, not ``TopLevelFields["grouped"]``, so
     ``namespace`` is included, and error messages name the bare alias even when a rule wrote ``grouped.<name>``
-    (intended: the plan treats both spellings as the same grouped field). A rule that writes ``grouped.hash``
+    (intended, #145: both spellings are the same grouped field in YARA-L). A rule that writes ``grouped.hash``
     itself is treated the same way in YARA-L, as the grouped name ``hash``.
 
     Other names are returned as they are, so ``udm_field_type(strip_event_variable(name, schema), schema)``

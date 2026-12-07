@@ -110,9 +110,11 @@ The two output formats write a grouped field differently:
 
 - The `default` format writes the grouped name alone, as UDM search expects: `hash = "abc" nocase`.
 - A YARA-L rule writes it as `$event1.grouped.<name>`: `$event1.grouped.hash = "abc" nocase`. A SecOps tenant
-  rejected `$event1.hostname` and compiled `$event1.grouped.<name>` in a comparison for all eight of `ip`, `domain`,
-  `hostname`, `user`, `email`, `file_path`, `hash` and `process_id`, and also a regular expression on `file_path` and
-  `hostname`, `!=` on `user` and `net.ip_in_range_cidr` on `ip`. Compiling doesn't show which events a rule matches
+  rejected `$event1.hostname` and compiled `$event1.grouped.<name>` in a comparison with a quoted string for each
+  of `ip`, `domain`, `hostname`, `user`, `email`, `file_path`, `hash` and `process_id`. Other forms that compiled: a
+  regular expression on `file_path` and on `hostname`, `!=` on `user`, `net.ip_in_range_cidr` (and `NOT` with it) on
+  `ip`, `grouped.hostname` as a `match:` key, and `array_distinct` on `grouped.hash` in
+  `outcome:`. Compiling doesn't show which events a rule matches
   ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55),
   [#145](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/145)). A rule that writes
   `grouped.hash` itself is treated as `hash`.

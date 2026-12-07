@@ -3,7 +3,8 @@
 A grouped field (hash, file_path, user, hostname, ip, domain, email, process_id and namespace) is a UDM search
 shortcut that searches all of the group's member fields. The default (UDM search) format writes the grouped name as
 it is. A YARA-L rule doesn't accept $event1.hostname (a tenant check, #55: "field "hostname" does not exist"), but it
-does accept $event1.grouped.<name> for eight of the nine names. SecOps rejected $event1.grouped.namespace ("field
+does compile $event1.grouped.<name> in a comparison with a quoted string for eight of the nine names (#55, tests
+G2, G11 and G12; compiling shows nothing about which events match). SecOps rejected $event1.grouped.namespace ("field
 "namespace" does not exist, valid fields are: "ip", "domain", "hostname", "user", "email", "file_path", "hash",
 "process_id""), so namespace is an error in YARA-L.
 
@@ -24,7 +25,8 @@ from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaTransf
 from sigma.pipelines.secops import field_types, secops_udm_pipeline
 from sigma.processing.pipeline import ProcessingPipeline
 
-# The eight grouped names that compiled in a comparison under grouped., in the order of SecOps's error message (#55).
+# The eight grouped names that compiled in a comparison with a quoted string under grouped. (#55, tests G2, G11 and
+# G12), in the order of SecOps's error message. Compiling shows nothing about which events match.
 RULE_GROUPED_NAMES = ["ip", "domain", "hostname", "user", "email", "file_path", "hash", "process_id"]
 
 # A log source with no event types, so the query isn't preceded by a metadata.event_type condition.
@@ -232,3 +234,5 @@ def test_strip_event_variable_removes_grouped_only_after_the_event_variable(udm_
     assert field_types.strip_event_variable("$event1.grouped.hash.x", udm_schema) == "grouped.hash.x"
     assert field_types.strip_event_variable("$event1.principal.grouped.hash", udm_schema) == "principal.grouped.hash"
     assert field_types.strip_event_variable("$event2.grouped.hash", udm_schema) == "$event2.grouped.hash"
+    # namespace is a grouped name too, though YARA-L has no grouped.namespace.
+    assert field_types.strip_event_variable("$event1.grouped.namespace", udm_schema) == "namespace"

@@ -211,11 +211,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   field name, which pySigma's field mapping applies to detection fields, field references, `rule.fields` and a
   correlation rule's field names. It takes the name after `$event1.` from `yara_l_field_name` (`field_types.py`), so a
   grouped name (a key of the schema's `GroupedFields`, such as `hash`) is written `$event1.grouped.hash` (#145): a
-  tenant check (#55) rejected `$event1.hostname` and compiled `$event1.grouped.<name>` in a comparison for all eight
-  names (see "Settled on a SecOps tenant" for the other forms checked). A grouped name the schema's
-  `TopLevelFields["grouped"]` doesn't list (`namespace`) raises `SigmaTransformationError` naming its member fields,
-  with the rule file added by the transformation's `apply`. It gets the schema `secops.py` loaded as its
-  `udm_schema`. The `default` format writes grouped names as they are.
+  tenant check (#55) rejected `$event1.hostname` and compiled `$event1.grouped.<name>` in a comparison with a
+  quoted string for each of the eight names (see "Settled on a SecOps tenant" for the other forms checked). A
+  grouped name the schema's `TopLevelFields["grouped"]` doesn't list (`namespace`) raises
+  `SigmaTransformationError` naming its member fields, with the rule file added by the transformation's `apply`.
+  It gets the schema `secops.py` loaded as its `udm_schema`. The `default` format writes grouped names as they are.
 - `sigma/pipelines/secops/`:
   - `transformations.py`: the pipeline's transformations;
   - `postprocessing.py`: the `metadata.event_type` prefix and the YARA-L rule: the rule name built by `_rule_name`,
@@ -296,8 +296,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     schema; `validators.py` uses it to check field names. `yara_l_field_name()` gives the name a YARA-L rule uses
     after `$event1.` (`grouped.<name>` for a grouped name, #145), and `strip_event_variable()` is its inverse: it
     removes `$event1.` and, after it only, turns `grouped.<name>` back into the grouped name, so the backend's typed
-    writers, its error messages and `_outcome_lines` see the same name in both formats (`grouped.hash` without
-    `$event1.` stays as it is). `value_type()` and
+    writers, its error messages and `_outcome_lines` see the grouped name (`hash`) for the alias in both formats
+    (`grouped.hash` without `$event1.` stays as it is). For a rule that writes `grouped.<name>` itself, the
+    `default` format's message names `grouped.<name>` and YARA-L's names `<name>`. `value_type()` and
     `value_kind()` give a grouped name its members' shared type, and the backend uses them to find enum, numeric,
     bool and string fields. `INTEGER_MAXIMUMS` and `FLOAT_MAXIMUMS` give each numeric type's largest value.
     `top_level_fields_of()` is the only reader of `TopLevelFields` for a name's first part (#146): the shared noun
@@ -439,12 +440,14 @@ third. Read the detail page, not only an overview, because overviews leave out e
     save; `\"` and `\\` inside `meta:` strings are accepted and read back as `"` and `\`, as are raw tab, NUL and ESC
     characters; in UDM search `NOT` binds tighter than `AND` and `OR`, and `!=` on a repeated field means "no element
     matches"; and in a YARA-L `events:` line, a single parenthesised comparison, `nocase` inside parentheses and
-    several event types on one line followed by the query line all compile. Grouped fields in YARA-L (#145, compile
-    only): `$event1.hostname` doesn't compile; a comparison compiled on each of the eight names
-    (`$event1.grouped.hash = "abc" nocase`, and `domain`, `email` and `process_id` with a plain value), a regular
-    expression on `grouped.file_path` and on `grouped.hostname`, `!=` on `grouped.user`,
-    `net.ip_in_range_cidr($event1.grouped.ip, "...")` alone and with `NOT`, and
-    `array_distinct($event1.grouped.hash)` in `outcome:` compiled; other forms on other names weren't tried;
+    several event types on one line followed by the query line all compile. Grouped fields in YARA-L (#145, tests
+    G2 to G12, compile only): `$event1.hostname` doesn't compile; a comparison with a quoted string compiled on
+    each of the eight names (`$event1.grouped.hash = "abc" nocase`, `ip`, `hostname`, `user` and `file_path` with
+    `nocase`, `domain` and `email` with `nocase` and `process_id` without it); a regular expression on
+    `grouped.file_path` and on `grouped.hostname`, `!=` on `grouped.user`,
+    `net.ip_in_range_cidr($event1.grouped.ip, "...")` alone and with `NOT`, `$group_hostname =
+    $event1.grouped.hostname` as a `match:` key, and `array_distinct($event1.grouped.hash)` in `outcome:` compiled;
+    other forms on other names weren't tried;
     `$event1.grouped.namespace` doesn't ("field "namespace" does not exist, valid fields are: "ip", "domain",
     "hostname", "user", "email", "file_path", "hash", "process_id"").
   - Confirmed by the maintainer: a YARA-L `meta:` key can't repeat, so the backend writes one line per key and joins
