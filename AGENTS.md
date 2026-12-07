@@ -790,8 +790,9 @@ These rules come from bugs that reviews found in this package.
   tables, must be a name from the UDM `metadata.event_type` enum (`SetRuleEventSourceTransformation`), and
   `PrependMetadataPostprocessingTransformation` checks each name against `[A-Z0-9_]+` again before writing it.
 - **YARA-L rule names and `meta:` values** (`YaraLPostprocessingTransformation` in `postprocessing.py`):
-  - `_meta_line` is the only code that writes a `meta:` value. It writes `str()` of the value through
-    `quoted_string`, so `\` and `"` are escaped and a line break raises `SigmaFeatureNotSupportedByBackendError`
+  - `_meta_line` is the only code that writes a `meta:` value. It writes only a `str` (a value of any other type
+    raises `SigmaTransformationError` naming the key, because `str()` of it would write a Python representation),
+    through `quoted_string`, so `\` and `"` are escaped and a line break raises `SigmaFeatureNotSupportedByBackendError`
     naming the meta key. List fields (references, tags, fields, false positives, scope) are joined with `", "` first.
     `None` counts as empty and leaves the line out; any other value that isn't a list or tuple (a set included, since
     its order depends on string hashing) raises `SigmaTransformationError`, and so does a `fields` or `scope` item
@@ -800,9 +801,13 @@ These rules come from bugs that reviews found in this package.
     both formats, through `YaraLPostprocessingTransformation.check_fields_before_pipeline`; the error is collected
     when `collect_errors` is on. No other list key is rewritten before postprocessing. The text keys (`name`,
     `taxonomy`,
-    `license`) accept only a `str`, `status` a `SigmaStatus` or a `str`, `modified` a date or a `str`, and `related`
-    only a `SigmaRelated` of `SigmaRelatedItem`s; a value of another type, such as the raw value pySigma keeps under
-    `collect_errors=True`, raises `SigmaTransformationError` naming the field. The keys are fixed names.
+    `license`, `description`, `author`) accept only a `str`, `id` a `UUID` or a `str`, `status` a `SigmaStatus` or a
+    `str`, `level` a `SigmaLevel` or a `str`, `date` and `modified` a date or a `str`, and `related` only a
+    `SigmaRelated` of `SigmaRelatedItem`s. List items must be a `str`, a `SigmaRuleTag` or a `str` for `tags`, and a
+    `str`, `int` or `float` (never a `bool`) for `references` and `falsepositives`. A value of another type, such as
+    the raw value pySigma keeps under `collect_errors=True`, raises `SigmaTransformationError` naming the field. The
+    type is checked before whether the value is empty, so `0`, `False` and `[]` raise instead of leaving the line out
+    (#141). The keys are fixed names.
   - `_rule_name` builds the rule name from the title: lower-cased, each run of characters other than ASCII letters,
     digits and `_` replaced by one `_`, and `_` removed from both ends. It adds `sigma_` in front when the result is
     empty, starts with a digit or has no `_` (a one-word name could be a YARA-L keyword). The name always matches

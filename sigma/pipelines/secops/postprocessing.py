@@ -1,12 +1,14 @@
 import datetime
 import re
+import uuid
 from collections.abc import Sequence
+from enum import Enum
 
 from sigma.exceptions import SigmaRuleLocation, SigmaTransformationError
 from sigma.pipelines.secops.grouping import has_no_bare_or
 from sigma.pipelines.secops.quoting import LINE_BREAK_CHARS, quoted_string
 from sigma.processing.postprocessing import QueryPostprocessingTransformation
-from sigma.rule import SigmaRelated, SigmaRelatedItem, SigmaRule, SigmaStatus
+from sigma.rule import SigmaLevel, SigmaRelated, SigmaRelatedItem, SigmaRule, SigmaRuleTag, SigmaStatus
 
 # UDM event type names are upper-case letters, digits and underscores only.
 _EVENT_TYPE_NAME = re.compile(r"[A-Z0-9_]+")
@@ -116,8 +118,14 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
 
     Apart from the query, which the backend has already written, text from the rule reaches the
     output in two places only: the rule name, built by _rule_name, and the meta values, each
-    written by _meta_line.
+    written by _meta_line. _meta_line writes only text, so each key's value is checked and turned into
+    text first, and a value of a type its key can't write raises SigmaTransformationError naming the
+    field. The type is checked before whether the value is empty, so 0, False and [] raise instead of
+    leaving the line out.
     """
+
+    # The item types of a list of text or numbers (references, falsepositives). A bool is excluded in _list_field.
+    _TEXT_OR_NUMBER: tuple[type, ...] = (str, int, float)
 
     def apply(self, rule: SigmaRule, query: str) -> str:  # type: ignore
         name = self._rule_name(rule.title, rule.source)
@@ -125,8 +133,9 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         indented_query = "\n    ".join(self._grouped_predicates(rule, query))
 
         meta: list[tuple[str, object]] = [("rule_name", rule.title)]
-        if rule.id:
-            meta.append(("id", rule.id))
+        rule_id = self._id_value(rule)
+        if rule_id:
+            meta.append(("id", rule_id))
         related = self._related_value(rule)
         if related:
             meta.append(("related", related))
@@ -138,41 +147,45 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         if taxonomy and taxonomy != "sigma":
             meta.append(("taxonomy", taxonomy))
         # Every status except None is checked, so a falsy wrong value (false, 0, []) raises rather than being dropped.
-        status = None if rule.status is None else self._status_value(rule)
+        status = self._enum_field(rule, "status", SigmaStatus, "status").lower()
         if status:
             meta.append(("status", status))
-        if rule.description:
-            meta.append(("description", rule.description))
+        description = self._text_field(rule, "description")
+        if description:
+            meta.append(("description", description))
         rule_license = self._text_field(rule, "license")
         if rule_license:
             meta.append(("license", rule_license))
-        if rule.author:
-            meta.append(("author", rule.author))
-        references = self._list_field(rule, "references")
+        author = self._text_field(rule, "author")
+        if author:
+            meta.append(("author", author))
+        references = self._list_field(rule, "references", self._TEXT_OR_NUMBER, "strings or numbers")
         if references:
             meta.append(("reference", ", ".join(str(item) for item in references)))
-        if rule.date:
-            meta.append(("date", rule.date))
-        modified = self._modified_value(rule)
+        date = self._date_field(rule, "date")
+        if date:
+            meta.append(("date", date))
+        modified = self._date_field(rule, "modified")
         if modified:
             meta.append(("modified", modified))
-        tags = self._list_field(rule, "tags")
+        tags = self._list_field(rule, "tags", (SigmaRuleTag, str), "tags or strings")
         if tags:
             meta.append(("tags", ", ".join(str(tag) for tag in tags)))
-        if rule.level:
-            meta.append(("severity", str(rule.level).capitalize()))
+        severity = self._enum_field(rule, "level", SigmaLevel, "level").capitalize()
+        if severity:
+            meta.append(("severity", severity))
         tactics, techniques = self._attack_ids(tags)
         if tactics:
             meta.append(("tactic", ", ".join(tactics)))
         if techniques:
             meta.append(("technique", ", ".join(techniques)))
-        fields = self._list_field(rule, "fields", strings_only=True)
+        fields = self._list_field(rule, "fields", (str,), "strings")
         if fields:
             meta.append(("fields", ", ".join(str(item) for item in fields)))
-        false_positives = self._list_field(rule, "falsepositives")
+        false_positives = self._list_field(rule, "falsepositives", self._TEXT_OR_NUMBER, "strings or numbers")
         if false_positives:
             meta.append(("false_positives", ", ".join(str(item) for item in false_positives)))
-        scope = self._list_field(rule, "scope", strings_only=True)
+        scope = self._list_field(rule, "scope", (str,), "strings")
         if scope:
             meta.append(("scope", ", ".join(str(item) for item in scope)))
 
@@ -268,18 +281,27 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
 
         Google's meta section documentation says each line defines a key-value pair
         (https://docs.cloud.google.com/chronicle/docs/yara-l/meta-syntax), so the value is
-        written with str() as one double-quoted string, escaped by quoted_string, which also
-        rejects line breaks. The keys are fixed names chosen by this class.
+        written as one double-quoted string, escaped by quoted_string, which also rejects line
+        breaks. Only text is accepted: str() of another type would write a Python representation,
+        so the caller turns each value into text after checking its type, and anything else raises
+        SigmaTransformationError. The keys are fixed names chosen by this class.
         """
+        if not isinstance(value, str):
+            raise SigmaTransformationError(
+                f"Meta value for {key!r} must be a string, not {type(value).__name__}", source=source
+            )
         label = f"Meta value for {key!r}"
-        return f"    {key} = {quoted_string(str(value), source, label)}"
+        return f"    {key} = {quoted_string(value, source, label)}"
 
     @staticmethod
     def _text_field(rule: SigmaRule, name: str) -> str:
-        """Return a text field of the rule (name, taxonomy or license), or "" for None, or raise if it isn't text.
+        """Return a text field of the rule (name, taxonomy, license, description or author) as text.
+
+        None gives "", and a value that isn't text raises SigmaTransformationError.
 
         When a rule is parsed with collect_errors=True, pySigma keeps a value of the wrong type (a number for
-        license, say) and records an error, and a caller can assign any value to the field. Only text is written.
+        license, a list for author, say) and records an error, and a caller can assign any value to the field.
+        Only text is written.
         """
         value: object = getattr(rule, name)
         if value is None:
@@ -291,28 +313,54 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         return value
 
     @staticmethod
-    def _status_value(rule: SigmaRule) -> str:
-        """Return the rule's status in lower case, as Sigma writes it ("test"), or raise if it isn't a status or text.
+    def _enum_field(rule: SigmaRule, name: str, enum_type: type[Enum], noun: str) -> str:
+        """Return a rule field that pySigma stores as an enum (status or level) as text, "" for None, or raise.
 
-        pySigma stores a SigmaStatus. With collect_errors=True it keeps an unknown status as the text it was given.
+        pySigma stores a member of enum_type, whose str() is its lower-case name. With collect_errors=True it keeps
+        an unknown value as the text it was given, and a caller can assign any value. Only a member or text is
+        accepted, and the caller changes the case. noun is how the error message names the enum.
         """
-        value: object = rule.status
-        if isinstance(value, SigmaStatus):
+        value: object = getattr(rule, name)
+        if value is None:
+            return ""
+        if isinstance(value, enum_type):
             return str(value)
         if isinstance(value, str):
-            return value.lower()
+            return value
         raise SigmaTransformationError(
-            f"Rule field 'status' must be a status or a string, not {type(value).__name__}", source=rule.source
+            f"Rule field {name!r} must be a {noun} or a string, not {type(value).__name__}", source=rule.source
         )
 
     @staticmethod
-    def _modified_value(rule: SigmaRule) -> datetime.date | str | None:
-        """Return the rule's modified date, written like date, or raise if it is neither a date nor text."""
-        value: object = rule.modified
-        if value is None or isinstance(value, datetime.date | str):
-            return value
+    def _date_field(rule: SigmaRule, name: str) -> str:
+        """Return a date field of the rule (date or modified) as text, "" for None, or raise.
+
+        pySigma stores a date or datetime (or None); a caller can assign a string, and anything else is rejected.
+        A date is written as YYYY-MM-DD and a datetime with its time, as str() writes them.
+        """
+        value: object = getattr(rule, name)
+        if value is None:
+            return ""
+        if isinstance(value, datetime.date | str):
+            return str(value)
         raise SigmaTransformationError(
-            f"Rule field 'modified' must be a date or a string, not {type(value).__name__}", source=rule.source
+            f"Rule field {name!r} must be a date or a string, not {type(value).__name__}", source=rule.source
+        )
+
+    @staticmethod
+    def _id_value(rule: SigmaRule) -> str:
+        """Return the rule's id as text, "" for None, or raise if it is neither a UUID nor text.
+
+        pySigma stores a UUID. With collect_errors=True it keeps an id that isn't a UUID as the text it was given
+        (the empty string included).
+        """
+        value: object = rule.id
+        if value is None:
+            return ""
+        if isinstance(value, uuid.UUID | str):
+            return str(value)
+        raise SigmaTransformationError(
+            f"Rule field 'id' must be a UUID or a string, not {type(value).__name__}", source=rule.source
         )
 
     @staticmethod
@@ -342,7 +390,9 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         return ", ".join(pairs)
 
     @staticmethod
-    def _list_field(rule: SigmaRule, name: str, strings_only: bool = False) -> list[object] | tuple[object, ...]:
+    def _list_field(
+        rule: SigmaRule, name: str, item_types: tuple[type, ...], item_noun: str
+    ) -> list[object] | tuple[object, ...]:
         """Return a list field of the rule (references, tags, fields, falsepositives or scope), or raise if not a list.
 
         None counts as empty, as it does for the other meta fields, so the line is left out. When a
@@ -350,9 +400,14 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         falsepositives, fields and scope (it records an error and drops a tags value that isn't a list), and
         a caller can assign any value to any of the five. Joining a string would split it into its
         characters, joining a number raises TypeError, and a set's order depends on Python's string
-        hashing, so anything but None, a list or a tuple is rejected. With strings_only (fields and scope,
-        whose items are plain text), an item that isn't a string is rejected too, because str() of a
-        list or a number would write a Python representation.
+        hashing, so anything but None, a list or a tuple is rejected.
+
+        Each item must be an instance of one of item_types (a bool never is, though it is an int), because str()
+        of a list, a dict or a bool would write a Python representation. item_noun names the allowed items in the
+        error message. The items are
+        - strings for fields and scope;
+        - strings or numbers for references and falsepositives, which pySigma accepts numbers in;
+        - SigmaRuleTag or strings for tags, which is checked before the tags are read for tactics and techniques.
         """
         value: object = getattr(rule, name)
         if value is None:
@@ -361,14 +416,13 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
             raise SigmaTransformationError(
                 f"Rule field {name!r} must be a list, not {type(value).__name__}", source=rule.source
             )
-        if strings_only:
-            for item in value:
-                if not isinstance(item, str):
-                    raise SigmaTransformationError(
-                        f"Rule field {name!r} must be a list of strings, but has an item that is a "
-                        f"{type(item).__name__}",
-                        source=rule.source,
-                    )
+        for item in value:
+            if isinstance(item, bool) or not isinstance(item, item_types):
+                raise SigmaTransformationError(
+                    f"Rule field {name!r} must be a list of {item_noun}, but has an item that is a "
+                    f"{type(item).__name__}",
+                    source=rule.source,
+                )
         return value
 
     @staticmethod
@@ -380,7 +434,7 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         this before the pipeline runs. scope and the other list keys are not rewritten by pySigma and are
         checked when the meta: block is written.
         """
-        YaraLPostprocessingTransformation._list_field(rule, "fields", strings_only=True)
+        YaraLPostprocessingTransformation._list_field(rule, "fields", (str,), "strings")
 
     @staticmethod
     def _rule_name(title: object, source: SigmaRuleLocation | None) -> str:

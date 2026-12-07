@@ -647,3 +647,181 @@ def test_very_many_distinct_techniques_are_each_written_once():
         "hostile_meta",
         [TITLE, _tags_line(*[f"attack.{i}" for i in ids + ids]), f'    technique = "{expected_technique}"'],
     )
+
+
+# Values of a type no text key can write, with the type name the error reports. Each is kept as given by pySigma
+# when a rule is parsed with collect_errors=True. The falsy ones (0, False, [] and {}) once left the line out
+# without an error (#141).
+WRONG_TYPES = [
+    pytest.param(0, "int", id="zero"),
+    pytest.param(False, "bool", id="false"),
+    pytest.param(5, "int", id="int"),
+    pytest.param(1.5, "float", id="float"),
+    pytest.param([], "list", id="empty-list"),
+    pytest.param(["a", "b"], "list", id="list"),
+    pytest.param({"a": "b"}, "dict", id="dict"),
+    pytest.param(datetime.date(2024, 1, 2), "date", id="date"),
+]
+
+
+@pytest.mark.parametrize(("value", "type_name"), WRONG_TYPES)
+@pytest.mark.parametrize(
+    ("field", "noun"),
+    [("description", "a string"), ("author", "a string"), ("level", "a level or a string")],
+)
+def test_wrong_type_kept_by_collect_errors_in_text_key_is_rejected(field, noun, value, type_name, tmp_path):
+    source = SigmaRuleLocation(tmp_path / "rule.yml")
+    collection = SigmaCollection.from_dicts([_rule_dict(**{field: value})], collect_errors=True, source=source)
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        _convert(collection)
+    assert excinfo.value.args == (f"Rule field {field!r} must be {noun}, not {type_name}",)
+    assert excinfo.value.source == source
+
+
+@pytest.mark.parametrize(
+    ("attribute", "value", "message"),
+    [
+        pytest.param("id", 5, "Rule field 'id' must be a UUID or a string, not int", id="id-number"),
+        pytest.param("id", 0, "Rule field 'id' must be a UUID or a string, not int", id="id-zero"),
+        pytest.param("id", b"x", "Rule field 'id' must be a UUID or a string, not bytes", id="id-bytes"),
+        pytest.param("id", ["x"], "Rule field 'id' must be a UUID or a string, not list", id="id-list"),
+        pytest.param("date", 5, "Rule field 'date' must be a date or a string, not int", id="date-number"),
+        pytest.param("date", 0, "Rule field 'date' must be a date or a string, not int", id="date-zero"),
+        pytest.param("date", [], "Rule field 'date' must be a date or a string, not list", id="date-empty-list"),
+        pytest.param("level", 5, "Rule field 'level' must be a level or a string, not int", id="level-number"),
+        pytest.param(
+            "description", b"x", "Rule field 'description' must be a string, not bytes", id="description-bytes"
+        ),
+    ],
+)
+def test_wrong_type_assigned_after_parsing_in_other_keys_is_rejected(attribute, value, message):
+    collection = _parse()
+    setattr(collection.rules[0], attribute, value)
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        _convert(collection)
+    assert excinfo.value.args == (message,)
+
+
+def test_date_as_a_datetime_is_written_with_its_time():
+    collection = _parse()
+    collection.rules[0].date = datetime.datetime(2024, 2, 3, 4, 5, 6)
+    assert _convert(collection) == _expected("hostile_meta", [TITLE, '    date = "2024-02-03 04:05:06"'])
+
+
+def test_id_that_is_not_a_uuid_is_written_as_text_and_an_empty_one_is_left_out():
+    collection = _parse(collect_errors=True, id="not-a-uuid")
+    assert _convert(collection) == _expected("hostile_meta", [TITLE, '    id = "not-a-uuid"'])
+    collection = _parse(collect_errors=True, id="")
+    assert _convert(collection) == _expected("hostile_meta", [TITLE])
+
+
+def test_unknown_level_text_is_written_capitalized():
+    collection = _parse(collect_errors=True, level="bogus")
+    assert _convert(collection) == _expected("hostile_meta", [TITLE, '    severity = "Bogus"'])
+
+
+@pytest.mark.parametrize(
+    ("field", "item", "type_name"),
+    [
+        pytest.param("references", ["a"], "list", id="references-list"),
+        pytest.param("references", {"a": "b"}, "dict", id="references-dict"),
+        pytest.param("references", True, "bool", id="references-bool"),
+        pytest.param("falsepositives", ["a"], "list", id="falsepositives-list"),
+        pytest.param("falsepositives", {"a": "b"}, "dict", id="falsepositives-dict"),
+        pytest.param("falsepositives", True, "bool", id="falsepositives-bool"),
+    ],
+)
+def test_list_item_that_is_not_text_or_a_number_is_rejected(field, item, type_name):
+    collection = _parse(collect_errors=True, **{field: ["ok", item]})
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        _convert(collection)
+    assert excinfo.value.args == (
+        f"Rule field {field!r} must be a list of strings or numbers, but has an item that is a {type_name}",
+    )
+
+
+def test_yaml_yes_in_references_is_rejected_as_a_bool():
+    """YAML reads an unquoted `yes` as true, and a bool is an int in Python."""
+    collection = SigmaCollection.from_yaml(
+        "title: t\nreferences:\n  - yes\nlogsource: {category: process_creation, product: windows}\n"
+        "detection: {sel: {Image: x.exe}, condition: sel}\n",
+        collect_errors=True,
+    )
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        _convert(collection)
+    assert excinfo.value.args == (
+        "Rule field 'references' must be a list of strings or numbers, but has an item that is a bool",
+    )
+
+
+def test_tags_item_that_is_not_a_tag_or_text_is_rejected():
+    collection = _parse(tags=["attack.execution"])
+    collection.rules[0].tags = [SigmaRuleTag("attack", "execution"), 5]  # type: ignore[list-item]
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        _convert(collection)
+    assert excinfo.value.args == ("Rule field 'tags' must be a list of tags or strings, but has an item that is a int",)
+
+
+def test_tags_that_are_tags_or_text_are_written():
+    collection = _parse(tags=["attack.execution"])
+    mixed: list[Any] = [SigmaRuleTag("attack", "execution"), "other"]
+    collection.rules[0].tags = mixed
+    assert _convert(collection) == _expected(
+        "hostile_meta", [TITLE, '    tags = "attack.execution, other"', '    tactic = "TA0002"']
+    )
+
+
+@pytest.mark.parametrize(
+    ("attribute", "value", "message"),
+    [
+        pytest.param("id", 5, "Rule field 'id' must be a UUID or a string, not int", id="id"),
+        pytest.param("date", 5, "Rule field 'date' must be a date or a string, not int", id="date"),
+        pytest.param("level", 5, "Rule field 'level' must be a level or a string, not int", id="level"),
+        pytest.param("description", [], "Rule field 'description' must be a string, not list", id="description"),
+        pytest.param("author", 0, "Rule field 'author' must be a string, not int", id="author"),
+        pytest.param(
+            "references",
+            [["a"]],
+            "Rule field 'references' must be a list of strings or numbers, but has an item that is a list",
+            id="references",
+        ),
+        pytest.param(
+            "tags",
+            [5],
+            "Rule field 'tags' must be a list of tags or strings, but has an item that is a int",
+            id="tags",
+        ),
+        pytest.param(
+            "fields",
+            [5],
+            "Rule field 'fields' must be a list of strings, but has an item that is a int",
+            id="fields",
+        ),
+    ],
+)
+def test_wrong_meta_type_is_collected_by_the_backend(attribute, value, message, tmp_path):
+    source = SigmaRuleLocation(tmp_path / "rule.yml")
+    collection = SigmaCollection.from_dicts([_rule_dict()], source=source)
+    setattr(collection.rules[0], attribute, value)
+    backend = SecOpsBackend(secops_udm_pipeline())
+    backend.collect_errors = True
+    assert backend.convert(collection, output_format="yara_l") == []
+    assert len(backend.errors) == 1
+    rule, error = backend.errors[0]
+    assert rule is collection.rules[0]
+    assert type(error) is SigmaTransformationError
+    assert error.args == (message,)
+    assert error.source == source
+
+
+@pytest.mark.parametrize(
+    ("value", "type_name"),
+    [(5, "int"), (0, "int"), (None, "NoneType"), (["a"], "list"), (b"x", "bytes"), (datetime.date(2024, 1, 2), "date")],
+)
+def test_meta_line_writes_only_text(value, type_name, tmp_path):
+    source = SigmaRuleLocation(tmp_path / "rule.yml")
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        YaraLPostprocessingTransformation._meta_line("author", value, source)
+    assert excinfo.value.args == (f"Meta value for 'author' must be a string, not {type_name}",)
+    assert excinfo.value.source == source
+    assert YaraLPostprocessingTransformation._meta_line("author", "a", source) == '    author = "a"'
