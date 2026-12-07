@@ -673,7 +673,7 @@ class SecOpsBackend(TextQueryBackend):
             return self._convert_field_eq_str(cond, case_sensitive=False)
         field = self.escape_and_quote_field(cond.field)
         if isinstance(value, (SigmaNumber, SigmaCompareExpression)) and (
-            value_kind(strip_event_variable(cond.field), self.udm_schema) == "string"
+            value_kind(strip_event_variable(cond.field, self.udm_schema), self.udm_schema) == "string"
         ):
             return self._number_on_string_field(cond, field)
         if isinstance(value, SigmaNumber):
@@ -737,7 +737,7 @@ class SecOpsBackend(TextQueryBackend):
         """
         value = cond.value
         source = getattr(cond, "source", None)
-        described_field = strip_event_variable(cond.field)
+        described_field = strip_event_variable(cond.field, self.udm_schema)
         if isinstance(value, SigmaCompareExpression):
             raise SigmaFeatureNotSupportedByBackendError(
                 f"A comparison (|{value.op.name.lower()}) can't be used on the string field {described_field!r}: "
@@ -770,7 +770,7 @@ class SecOpsBackend(TextQueryBackend):
         schema those are all strings, which keep the general writers. A field the schema doesn't have (for example,
         one converted without the SecOps pipeline) has no typed writer.
         """
-        field_type = value_type(strip_event_variable(field), self.udm_schema)
+        field_type = value_type(strip_event_variable(field, self.udm_schema), self.udm_schema)
         return field_type if field_type is not None and field_type.kind in self._TYPED_WRITERS else None
 
     def decide_convert_condition_as_in_expression(
@@ -841,7 +841,7 @@ class SecOpsBackend(TextQueryBackend):
         value = cond.value
         source = getattr(cond, "source", None)
         field = self.escape_and_quote_field(cond.field)
-        udm_field = strip_event_variable(cond.field)
+        udm_field = strip_event_variable(cond.field, self.udm_schema)
         names = enum_type.enum_names
         if not names:
             # Every enum in the bundled schema has names; this keeps a schema without them from writing "".
@@ -1003,7 +1003,9 @@ class SecOpsBackend(TextQueryBackend):
         value = cond.value
         source = getattr(cond, "source", None)
         field = self.escape_and_quote_field(cond.field)
-        described_field = f"the numeric field {strip_event_variable(cond.field)!r} ({field_type.schema_type})"
+        described_field = (
+            f"the numeric field {strip_event_variable(cond.field, self.udm_schema)!r} ({field_type.schema_type})"
+        )
         if isinstance(value, SigmaNull):
             return _Comparison(field, "=", "0")
         if isinstance(value, SigmaExists):
@@ -1169,8 +1171,8 @@ class SecOpsBackend(TextQueryBackend):
         )
         raise SigmaFeatureNotSupportedByBackendError(
             f"{shown} can't be used on the boolean field "
-            f"{strip_event_variable(cond.field)!r}: the SecOps backend writes only true, false, the strings 'true' "
-            "and 'false', null and exists on a boolean field",
+            f"{strip_event_variable(cond.field, self.udm_schema)!r}: the SecOps backend writes only true, false, "
+            "the strings 'true' and 'false', null and exists on a boolean field",
             source=getattr(cond, "source", None),
         )
 

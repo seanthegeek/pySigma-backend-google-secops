@@ -1,6 +1,7 @@
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any
 
 from sigma.conditions import ConditionFieldEqualsValueExpression, ConditionNOT
 from sigma.correlations import SigmaCorrelationRule
@@ -20,22 +21,42 @@ from sigma.types import SigmaNumber, SigmaRegularExpression, SigmaString, SigmaT
 
 from .errors import InvalidUDMFieldError
 from .event_types import EventSource, field_groups_for_event_types, resolve_event_source
+from .field_types import EVENT_VARIABLE_PREFIX, yara_l_field_name
 from .mappings import enum_mappings, get_field_mappings, integrity_level_rids, sysmon_registry_event_types
 from .validators import is_valid_udm_field
 
 
 @dataclass
 class PrependEventVariableTransformation(FieldMappingTransformation):
-    """Prepend event variable to every field name for YARA_L output format/pipeline"""
+    """Write every field name as a YARA-L rule names it: ``$event1.`` in front, and ``grouped.`` before a grouped name.
+
+    pySigma's field mapping applies this to the detection fields, field references, the rule's ``fields`` list and
+    a correlation rule's field names. The name after ``$event1.`` comes from ``yara_l_field_name`` (``field_types.py``),
+    so ``hash`` becomes ``$event1.grouped.hash`` (#145), and the grouped name ``namespace``, which SecOps rules don't
+    have, raises ``SigmaTransformationError`` naming the rule file when the rule was loaded from one.
+    ``strip_event_variable`` gives back the UDM field name.
+
+    ``udm_schema`` is the UDM field schema that holds the grouped names.
+    """
 
     mapping = {}
+    udm_schema: dict[str, Any]
 
     def apply_field_name(self, field: str | None) -> None | str | list[str]:
         # A keyword has no field (None). Returning None leaves it as a keyword, which the
         # backend rejects, instead of turning it into a search on a field named "$event1.None".
         if field is None:
             return None
-        return f"$event1.{field}"
+        return f"{EVENT_VARIABLE_PREFIX}{yara_l_field_name(field, self.udm_schema)}"
+
+    def apply(self, rule: SigmaRule | SigmaCorrelationRule) -> None:
+        try:
+            super().apply(rule)
+        except SigmaTransformationError as error:
+            # apply_field_name isn't given the rule, so the rule file is added here.
+            if error.source is None:
+                error.source = rule.source
+            raise
 
 
 @dataclass

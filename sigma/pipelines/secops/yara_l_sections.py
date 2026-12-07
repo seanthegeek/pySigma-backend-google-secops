@@ -3,8 +3,9 @@
 A YARA-L rule's sections after meta: are events:, then match: and outcome: when the rule has them, then condition:
 (https://docs.cloud.google.com/chronicle/docs/yara-l/getting-started). sections_text() is the only code that lays
 them out. The other functions here are the only writers of the text they return in the section layout and the outcome
-lines; the $event1. prefix inside the query comes from the yara_l pipeline (PrependEventVariableTransformation, and
-the event-type condition written by PrependMetadataPostprocessingTransformation):
+lines; the $event1. prefix inside the query, and the grouped. before a grouped field such as hash (#145), come from
+the yara_l pipeline (PrependEventVariableTransformation, which uses yara_l_field_name in field_types.py, and the
+event-type condition written by PrependMetadataPostprocessingTransformation):
 
 - event_variable() writes an event variable, $event<N>;
 - event_lines() writes the lines of the events: section from the event-type condition and the query, and decides
@@ -166,7 +167,8 @@ def event_field(n: int, name: str) -> str:
     """Write a field of the n-th event outside the query, $event<n>.<name>.
 
     name must fully match _FIELD_NAME: Google's YARA-L documentation describes no way to quote a field name, so a
-    name with any other character could add rule syntax of its own.
+    name with any other character could add rule syntax of its own. name is written as given: a grouped field must
+    already be in its YARA-L form, grouped.<name> (yara_l_field_name in field_types.py, #145).
     """
     variable = event_variable(n)
     if not _FIELD_NAME.fullmatch(name):

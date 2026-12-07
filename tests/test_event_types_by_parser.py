@@ -400,7 +400,7 @@ CASES = {
             'metadata.product_event_type = /4|4624/ nocase AND principal.user.userid = "s" nocase'
             ' AND ip = "1.2.3.4" nocase',
             '$event1.metadata.product_event_type = /4|4624/ nocase AND $event1.principal.user.userid = "s" nocase'
-            ' AND $event1.ip = "1.2.3.4" nocase',
+            ' AND $event1.grouped.ip = "1.2.3.4" nocase',
         ),
     ),
     # Only the first top-level EventID item with a known value in a section counts for the field mappings, as on main:
@@ -418,7 +418,7 @@ CASES = {
             ' AND ip = "1.2.3.4" nocase',
             '$event1.metadata.product_event_type = "4688" nocase'
             ' AND $event1.metadata.product_event_type = "4624" nocase'
-            ' AND $event1.ip = "1.2.3.4" nocase',
+            ' AND $event1.grouped.ip = "1.2.3.4" nocase',
         ),
     ),
     # Windows-only categories (maintainer's decision on #63): no filter on other products or with no product; the
@@ -668,7 +668,7 @@ RULE_FILE = _rule(_category("file_event"), "    selection:\n        CommandLine:
 EXPECTED_A = _expected(
     ["PROCESS_LAUNCH"], "target.process.command_line = /x/ nocase", "$event1.target.process.command_line = /x/ nocase"
 )
-EXPECTED_B = _expected([], 'file_path = "foo.exe" nocase', '$event1.file_path = "foo.exe" nocase')
+EXPECTED_B = _expected([], 'file_path = "foo.exe" nocase', '$event1.grouped.file_path = "foo.exe" nocase')
 
 
 @pytest.mark.parametrize("output_format", ["default", "yara_l"])

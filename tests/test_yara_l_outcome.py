@@ -170,6 +170,7 @@ def test_risk_score_comes_before_the_fields():
         ("NoSuchField", "has no mapping and isn't a UDM field"),
         ("Hashes", "maps to the grouped name hash"),
         ("hostname", "is a grouped name"),
+        ("grouped.hash", "is the grouped name hash as a YARA-L rule writes it (#145)"),
         ("network.is_proxy", "is a bool field"),
         ("metadata.event_timestamp", "is a timestamp"),
         ("principal", "is a message, not a value"),
@@ -179,7 +180,8 @@ def test_risk_score_comes_before_the_fields():
     ],
 )
 def test_a_field_that_cant_be_an_outcome_variable_stays_only_in_meta(field: str, why: str):
-    mapped = "hash" if field == "Hashes" else field
+    # A YARA-L rule names a grouped field grouped.<name> (#145).
+    mapped = {"Hashes": "grouped.hash", "hostname": "grouped.hostname"}.get(field, field)
     output = _convert(_parse(fields=[field, "CommandLine"]))
     assert output == _expected(
         "hostile_meta",

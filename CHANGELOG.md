@@ -101,6 +101,10 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Fixed
 
+- The names `noun` and `noun.<field>` (for example `noun.hostname`) are rejected as field names in both output
+  formats, including inside a value list. `noun` is the schema's internal name for the fields that `principal`,
+  `target`, `src` and the other nouns share. It isn't a UDM field
+  ([#146](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/146)).
 - `not` was dropped, or applied to the wrong part of a condition, in many rule shapes, so the query matched events
   the rule excludes. 1.0.0 did the same
   ([#30](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/30),
@@ -319,6 +323,19 @@ by AttackIQ as `pysigma-backend-secops`.
   event-type line compiles and gives the same results, aren't confirmed on a tenant yet (#55).
 - YARA-L output used the section keyword `conditions:`; YARA-L 2.0 uses `condition:` (AttackIQ#5, by
   @ryanplasma; fixes AttackIQ#3).
+- In YARA-L rules, a grouped field (a UDM search name such as `hash`, `ip` or `hostname` that stands for several
+  fields) is written as `$event1.grouped.<name>`
+  ([#145](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/145)). 1.0.0 wrote
+  `$event1.<name>`, which SecOps rejects (for example `$event1.hostname`). The compile checks behind this change
+  are listed in [#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55). SecOps rules have no
+  `grouped.namespace`, so a YARA-L rule that uses `namespace` (in its detection, its `fields` list or a field
+  reference) raises `SigmaTransformationError` naming the three member fields to use instead. The `meta:` `fields`
+  line names grouped fields as `events:` does, and grouped fields are left out of `outcome:`. A rule that writes
+  `grouped.hash` itself gets the same field type, but the pipeline's step that removes an `MD5|` prefix runs only on
+  the field named `hash` ([#148](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/148)). The
+  `default` (UDM search) format writes the grouped name alone (`hash = "abc" nocase`), as UDM search expects. Of
+  the 1,888 rules converted from SigmaHQ's rules, 57 use a grouped field (`hash` in 32, `file_path` in 20, `user` in
+  3, `hostname` and `process_id` in 1 each).
 - Loading the UDM field schema no longer raises a `DeprecationWarning` on Python 3.11 and 3.12.
 - Documentation: the Python example said the backend applies the SecOps pipeline by itself, which it doesn't; it now
   passes the pipeline explicitly. The installation instructions now explain the upgrade from `pysigma-backend-secops`,

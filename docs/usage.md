@@ -118,8 +118,8 @@ it, except `rule_name`, which is always written. The keys come in this order:
 15. `tactic`: the MITRE ATT&CK tactic IDs found in the `attack.` tags.
 16. `technique`: the MITRE ATT&CK technique IDs found in the `attack.` tags.
 17. `fields`: the field names the rule lists in `fields`, after the pipeline's field mapping, each with `$event1.` in
-    front (`CommandLine` is `$event1.target.process.command_line`). A name with no mapping is kept as written, with
-    the prefix.
+    front (`CommandLine` is `$event1.target.process.command_line`). A grouped field is written as `events:` writes
+    it (`Hashes` is `$event1.grouped.hash`). A name with no mapping is kept as written, with the prefix.
 18. `false_positives`: the rule's false positives.
 19. `scope`: the rule's scope.
 
@@ -171,7 +171,13 @@ Some fields are left out of `outcome:` and appear only in the `meta:` `fields` l
 
 - an unmapped field: a name that isn't a UDM field after mapping, such as a Sigma field with no mapping for the
   rule's log source;
-- a grouped name such as `hostname`, `ip` or `hash` (`Hashes` maps to `hash`);
+- a grouped field such as `hostname`, `ip` or `hash` (`Hashes` maps to `hash`), which a YARA-L rule writes as
+  `$event1.grouped.<name>` (see [Field mappings](field-mappings.md#grouped-fields)), including `grouped.hash` written
+  in the rule itself. Google's [functions page](https://docs.cloud.google.com/chronicle/docs/yara-l/functions) says
+  "For search, you can use grouped fields in the `events` section, but not in the `match` and `outcome` sections."
+  A tenant compiled `array_distinct($event1.grouped.hash)`
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)), but that doesn't show the
+  variable gets values, so grouped fields are left out;
 - a bool field, which holds true or false, such as `network.is_proxy`;
 - a message field, which holds other fields, such as `principal.process`;
 - a field of any other type, such as a timestamp;

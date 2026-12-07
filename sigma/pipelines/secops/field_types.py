@@ -6,6 +6,9 @@ The schema (``udm_field_schema.json``) gives every field a type, such as ``strin
 ``is_valid_udm_field`` in ``validators.py`` uses it too, so field names are checked and typed
 by the same walk. (``is_valid_udm_field_value`` in ``validators.py`` and
 ``utils/compare_udm_schemas.py`` still walk the schema themselves.)
+
+``yara_l_field_name`` gives the name a YARA-L rule uses for a field (``grouped.hash`` for the grouped name ``hash``,
+#145), and ``strip_event_variable`` turns a YARA-L name back into the UDM field name.
 """
 
 import logging
@@ -13,6 +16,8 @@ import sys
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Literal
+
+from sigma.exceptions import SigmaTransformationError
 
 logger = logging.getLogger(__name__)
 
@@ -86,13 +91,64 @@ class UDMFieldType:
     enum_names: tuple[str, ...] = ()
 
 
-def strip_event_variable(field_path: str) -> str:
-    """Remove a leading ``$event1.`` (the YARA-L event variable) from a field name.
+GROUPED_FIELD_PREFIX = "grouped."
+"""The part a YARA-L rule writes before a grouped field's name, as in ``$event1.grouped.hash`` (#145)."""
 
-    Other names are returned as they are, so ``udm_field_type(strip_event_variable(name), schema)``
-    works for names with and without the prefix.
+
+def yara_l_field_name(field_path: str, udm_schema: dict[str, Any]) -> str:
+    """The name a YARA-L rule uses for a UDM field, without the ``$event1.`` in front (#145).
+
+    A grouped name (a key of the schema's ``GroupedFields``, such as ``hash`` or ``ip``) is a UDM search
+    shortcut: SecOps searches all of the group's member fields for the value. SecOps rejects ``$event1.hostname``
+    in a rule and lists eight of the grouped names, all but ``namespace``, as fields of ``grouped`` (#55), so each
+    of those eight is written as ``grouped.<name>``. Every other name is returned as it is.
+
+    Two sets of names are used. A name is grouped when it is a key of ``GroupedFields``. It can be written in a
+    YARA-L rule only when it is also a key of ``TopLevelFields["grouped"]``, the fields Google's UDM field list
+    gives under ``grouped``. A grouped name missing from that second set (``namespace``) raises
+    ``SigmaTransformationError`` naming its member fields, whether the rule wrote ``namespace`` or
+    ``grouped.namespace`` (``$event1.grouped.namespace`` doesn't compile, #55). The message names the bare grouped
+    name in both cases. With the ``secops_udm`` pipeline, a detection field ``grouped.namespace`` is rejected
+    earlier by the UDM field check (``InvalidUDMFieldError``), so for that spelling this error is seen in
+    ``rule.fields``, in a field reference, or without that pipeline.
+
+    ``strip_event_variable`` undoes this, together with the ``$event1.`` prefix.
     """
-    return field_path.removeprefix(EVENT_VARIABLE_PREFIX)
+    name = field_path.removeprefix(GROUPED_FIELD_PREFIX)
+    if name not in udm_schema["GroupedFields"]:
+        return field_path
+    if name not in udm_schema["TopLevelFields"]["grouped"]:
+        members = ", ".join(udm_schema["GroupedFields"][name])
+        raise SigmaTransformationError(
+            f"The grouped field {name!r} can't be used in a YARA-L rule: SecOps rules have no field "
+            f"{GROUPED_FIELD_PREFIX}{name}. Use one of its member fields instead: {members}"
+        )
+    return f"{GROUPED_FIELD_PREFIX}{name}"
+
+
+def strip_event_variable(field_path: str, udm_schema: dict[str, Any]) -> str:
+    """Remove a leading ``$event1.`` (the YARA-L event variable) from a field name, giving the UDM field name.
+
+    This undoes the ``yara_l`` output pipeline's renaming, so the backend's typed writers, its error messages and
+    the ``outcome:`` lines see the same name for a grouped alias in both output formats. After ``$event1.`` is
+    removed, a remaining ``grouped.<name>``, where ``<name>`` is a key of the schema's ``GroupedFields``, becomes
+    ``<name>``, the name ``yara_l_field_name`` started from. The set used is ``GroupedFields``, not
+    ``TopLevelFields["grouped"]``, so ``namespace`` is included, and error messages name the bare alias even when a
+    rule wrote ``grouped.<name>`` (intended, #145). A rule that writes ``grouped.hash`` itself is written
+    ``$event1.grouped.hash`` and gets the same field type and no ``outcome:`` line, but the pipeline's step that
+    removes an ``MD5|`` prefix runs only on the field named ``hash`` (#148).
+
+    Other names are returned as they are, so ``udm_field_type(strip_event_variable(name, schema), schema)``
+    works for names with and without the prefix. A name without ``$event1.`` is never changed: in the ``default``
+    format ``grouped.hash`` stays ``grouped.hash``.
+    """
+    name = field_path.removeprefix(EVENT_VARIABLE_PREFIX)
+    if name == field_path:
+        return name
+    grouped_name = name.removeprefix(GROUPED_FIELD_PREFIX)
+    if grouped_name != name and grouped_name in udm_schema["GroupedFields"]:
+        return grouped_name
+    return name
 
 
 def _kind_of(schema_type: str, subtypes: dict[str, Any]) -> FieldKind:
@@ -139,6 +195,21 @@ def value_kind(field_path: str, udm_schema: dict[str, Any]) -> FieldKind | None:
     return None if field_type is None else field_type.kind
 
 
+def top_level_fields_of(name: str, udm_schema: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the fields directly under the first part ``name`` of a field name, or ``None``.
+
+    A noun (``principal``, ``target``, ``src`` and the other names in ``Nouns``) has
+    the fields the schema keeps under its internal ``noun`` entry of ``TopLevelFields``. Any other event field
+    (``metadata``, ``network`` ...) has its own entry. ``noun`` itself is the schema's name for the shared noun
+    fields, not a field SecOps has, so it and anything else the schema doesn't list gives ``None``.
+    """
+    if name in udm_schema["Nouns"]:
+        return udm_schema["TopLevelFields"]["noun"]
+    if name != "noun" and name in udm_schema["TopLevelFields"]:
+        return udm_schema["TopLevelFields"][name]
+    return None
+
+
 def udm_field_type(field_path: str, udm_schema: dict[str, Any]) -> UDMFieldType | None:
     """Find the type of a UDM field, or return ``None`` if the schema has no such field.
 
@@ -154,11 +225,8 @@ def udm_field_type(field_path: str, udm_schema: dict[str, Any]) -> UDMFieldType 
     if len(parts) == 1 and parts[0] in udm_schema["GroupedFields"]:
         return UDMFieldType("group", "group")
 
-    if parts[0] in udm_schema["Nouns"]:
-        current_level = udm_schema["TopLevelFields"]["noun"]
-    elif parts[0] in udm_schema["TopLevelFields"]:
-        current_level = udm_schema["TopLevelFields"][parts[0]]
-    else:
+    current_level = top_level_fields_of(parts[0], udm_schema)
+    if current_level is None:
         return None
 
     result = UDMFieldType("message", "message")

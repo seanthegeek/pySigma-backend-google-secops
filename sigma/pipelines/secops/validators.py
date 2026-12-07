@@ -1,4 +1,4 @@
-from .field_types import udm_field_type
+from .field_types import top_level_fields_of, udm_field_type
 
 
 def is_valid_udm_field(field_path: str, udm_schema: dict) -> bool:
@@ -22,16 +22,10 @@ def is_valid_udm_field_value(field_path: str, value, udm_schema) -> bool:
         return False
 
     # Start traversal
-    current_level = None
-
-    if parts[0] in udm_schema["Nouns"]:
-        current_level = udm_schema["TopLevelFields"]["noun"]
-        parts = parts[1:]
-    elif parts[0] in udm_schema["TopLevelFields"]:
-        current_level = udm_schema["TopLevelFields"][parts[0]]
-        parts = parts[1:]
-    else:
+    current_level = top_level_fields_of(parts[0], udm_schema)
+    if current_level is None:
         return False
+    parts = parts[1:]
 
     for part in parts[:-1]:  # Traverse until the second-to-last part
         if isinstance(current_level, dict) and part in current_level:
