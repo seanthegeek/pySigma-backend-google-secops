@@ -94,7 +94,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     rule's conditions on its `ConversionState` (a plain attribute), and the `finish_query` override records the
     finished text on the rule, through `grouping.py`, when `bare_or` is false and pySigma's `finish_query` left the
     text unchanged. The `convert_rule` override clears the record first. The postprocessing steps leave out the
-    parentheses around a query only when its exact text is recorded (see `postprocessing.py` below).
+    parentheses around a query only when its exact text is recorded (see `postprocessing.py` and
+    `yara_l_sections.py` below).
   - Negation: `_written` (and `_and_written`, for a `not` argument) hands the negated part of
     the condition to `_negation_of`, which never writes `NOT` in front of a group. It swaps AND and OR under a `not`
     (De Morgan's laws), cancels a double negation, and turns a negated expansion (`|windash`, `|base64offset`) into
@@ -208,14 +209,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   `YaraLPostprocessingTransformation` wraps the query in the rule template.
 - `sigma/pipelines/secops/`:
   - `transformations.py`: the pipeline's transformations;
-  - `postprocessing.py`: the `metadata.event_type` prefix and the YARA-L rule template, with the lines of `events:`
-    (the event type, then the query) written by `_grouped_predicates`, the rule name built by `_rule_name` and each
-    `meta:` line written by `_meta_line`. A line, and the query after the default format's prefix, is put in
-    parentheses unless it can't have an OR outside them (#40, #102): the event-type line has none when it is a single
-    event type (it fully matches `$event1.metadata.event_type = "[A-Z0-9_]+"`) and keeps them for several; the query
-    has none only when its exact text is recorded by the backend (`grouping.py`), so a query that a callback, a query
-    template or another postprocessing step changed keeps them, and so does every query when the steps run without
-    this backend. `_grouped_predicates` still rejects a line break or a blank line in either line. The `meta:` keys
+  - `postprocessing.py`: the `metadata.event_type` prefix and the YARA-L rule: the rule name built by `_rule_name`,
+    the `meta:` block, each line written by `_meta_line`, and the sections after it, laid out by `yara_l_sections.py`.
+    `_grouped_predicates` splits the event-type condition from the query, rejecting a third part or a first part that
+    isn't an event-type condition, and hands both to `event_lines`. The query after the default format's prefix is put
+    in parentheses unless its exact text is recorded by the backend (`grouping.py`), as in `events:`. The `meta:` keys
     are, in this order (the Sigma specification's section order, except that `tags`, `severity`, `tactic` and
     `technique` stay together):
     `rule_name`, `id`, `related`, `name`, `taxonomy`, `status`, `description`, `license`, `author`, `reference`,
@@ -233,6 +231,15 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     written under a key or not written for a stated reason, so a field a later pySigma adds fails the test.
     `ATTACK_TACTIC_IDS` maps the `attack.` tactic tags to MITRE tactic IDs for `tactic`,
     and `_attack_ids` also finds the `technique` IDs;
+  - `yara_l_sections.py`: the only code that lays out the sections after `meta:` (`sections_text`: `events:`, then
+    `match:` and `outcome:` when they have lines, then `condition:`, with a blank line between them, and it rejects a
+    line containing a character in `LINE_BREAK_CHARS`), and the only writer of an event variable (`event_variable`,
+    `$event<N>`) and of the `events:` lines (`event_lines`). A line of `events:` is put in parentheses unless it can't
+    have an OR outside them (#40, #102): the event-type line has none when it is a single event type and keeps them
+    for several; the query has none only when its exact text is recorded by the backend (`grouping.py`), so a query
+    that a callback, a query template or another postprocessing step changed keeps them, and so does every query when
+    the steps run without this backend. `event_lines` rejects an empty line or one with a line break. It imports
+    nothing from the backend;
   - `quoting.py`: `quoted_string`, which writes text between double quotes for both the backend and the YARA-L
     `meta:` block, and `LINE_BREAK_CHARS`. It imports nothing from the backend, so the pipeline modules can use it;
   - `grouping.py`: the record of query texts the backend proved have no OR outside parentheses (#102): the name of
@@ -725,8 +732,10 @@ These rules come from bugs that reviews found in this package.
   pattern is matched against the schema's enum names (and the empty string) with pySigma's `RE2RegexEngine`, not
   Python's `re`. A pattern that engine can't compile, or that can't be encoded as UTF-8 (a lone surrogate), raises
   `SigmaFeatureNotSupportedByBackendError`. Elsewhere the package's own regexes have fixed patterns:
-  `FIELD_NAME_PATTERN` in `sigma/backends/secops/secops.py`, and `_EVENT_TYPE_NAME`, `_EVENT_TYPE_CONDITION`,
-  `_RULE_NAME_OTHER_CHARS` and `_ATTACK_TECHNIQUE` in `sigma/pipelines/secops/postprocessing.py`, `_PLAIN_NUMBER` in
+  `FIELD_NAME_PATTERN` in `sigma/backends/secops/secops.py`, `_EVENT_TYPE_NAME`, `_RULE_NAME_OTHER_CHARS` and
+  `_ATTACK_TECHNIQUE` in `sigma/pipelines/secops/postprocessing.py`, `_EVENT_VARIABLE` and the event-type condition
+  that `is_event_type_condition` builds from an event variable in `sigma/pipelines/secops/yara_l_sections.py`,
+  `_PLAIN_NUMBER` in
   `sigma/pipelines/secops/transformations.py`, and `_INTEGER_TEXT` and `_DECIMAL_TEXT` in
   `sigma/backends/secops/secops.py`.
 - **Escaping:** the code that writes text from a rule's values into the query, all in
