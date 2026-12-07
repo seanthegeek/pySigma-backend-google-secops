@@ -7,6 +7,9 @@ This file gives AI agents and other contributors the project facts and rules for
 A [pySigma](https://github.com/SigmaHQ/pySigma) backend that converts Sigma detection rules into queries for Google
 SecOps (formerly Chronicle). It has two output formats: UDM search queries (`default`) and YARA-L 2.0 rules (`yara_l`).
 
+**Goal:** a backend as close to, as good as or better than pySigma's Splunk backend, subject to the differences of
+YARA-L and UDM search.
+
 This repository is the maintained fork of
 [AttackIQ/pySigma-backend-secops](https://github.com/AttackIQ/pySigma-backend-secops), which has had no commits
 since 2025-11-28. These names are easy to mix up:
@@ -75,11 +78,28 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `NotImplementedError` into a `SigmaFeatureNotSupportedByBackendError` through `_unsupported`, which drops the one
     "(while ... rule ...)" suffix pySigma added and, under `collect_errors`, collects the error and returns no queries.
     Nothing else is caught (see "Errors" under "Python coding standards").
-  - Negation: `convert_condition_not` (and `convert_condition_and`, for a `not` argument) hands the negated part of
+  - Condition writers: one recursive writer, `_written`, writes the whole condition tree, with `_and_written`,
+    `_or_written`, `_field_written` and `_negation_of`. Each returns a `_Written`: the text, the operator at its
+    top level, which tells the caller where to add parentheses, and `bare_or`, whether the text has an OR outside
+    parentheses or the backend can't tell. `bare_or` is false for a single comparison or function call, for a
+    condition that writes its own parentheses (an `_AnyOf`, an `_AllOf`, a negated `|cidr` call, an OR below the
+    top of the tree), for a negated `_AnyOf`, for a value list and a negated one, and for an AND of parts that are
+    each false; it is true for an OR without parentheses of more than one part, and for plain text from pySigma's
+    writers (a query expression). `convert_condition` and the public `convert_condition_or`,
+    `convert_condition_and`, `convert_condition_not` and `convert_condition_field_eq_val` return the text it gives.
+    A positive expansion (`|windash`, `|base64offset`) is built in `_field_written` as an OR of its values with no
+    parent, so, as in pySigma, it has no parentheses of its own (#16), and an AND that contains it has an OR outside
+    parentheses although its top is an AND.
+  - Parentheses around the query (#102): the `convert_condition` override keeps the `_Written` of each of the
+    rule's conditions on its `ConversionState` (a plain attribute), and the `finish_query` override records the
+    finished text on the rule, through `grouping.py`, when `bare_or` is false and pySigma's `finish_query` left the
+    text unchanged. The `convert_rule` override clears the record first. The postprocessing steps leave out the
+    parentheses around a query only when its exact text is recorded (see `postprocessing.py` below).
+  - Negation: `_written` (and `_and_written`, for a `not` argument) hands the negated part of
     the condition to `_negation_of`, which never writes `NOT` in front of a group. It swaps AND and OR under a `not`
     (De Morgan's laws), cancels a double negation, and turns a negated expansion (`|windash`, `|base64offset`) into
     an AND of negated values, until each negation applies to one field condition or one value list.
-    `convert_condition_field_eq_val(cond, state, negated)` is the only place a field condition is negated: the value
+    `_field_written(cond, state, negated)` is the only place a field condition is negated: the value
     writers in `_field_condition` return a `_Comparison`, written with the opposite operator when negated, a
     `_BoolComparison` (a bool field), written with the opposite literal, an `_AnyOf` (several names on an enum field),
     written as `(field = "A" OR field = "B")` and when negated as `field != "A" AND field != "B"`, an `_AllOf` (a
@@ -94,8 +114,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     rule's value against the field's enum names and writes each matching name as `field = "NAME"`, in the schema's
     order, in parentheses joined with OR when there are several. A value list on an enum field is kept off the list
     writers by the `decide_convert_condition_as_in_expression` override, so each value comes back through
-    `_enum_condition`. An expansion (`|windash`, `|base64offset`) isn't sent there itself: pySigma writes it as an OR
-    of its values, and each value comes back through `_enum_condition`. A query expression keeps pySigma's writer.
+    `_enum_condition`. An expansion (`|windash`, `|base64offset`) isn't sent there itself: `_field_written` writes it as
+    an OR of its values, and each value comes back through `_enum_condition`. A query expression keeps pySigma's writer.
     `""` is never written on an enum field: `null`, an empty string and `|exists` compare with the field's first name
     in the schema, and a pattern that also matches the empty string matches that first name too, because the backend
     treats an unset enum field as holding its first name. That rests on a tenant check of `network.ip_protocol` only
@@ -122,7 +142,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     value, as on enum fields.
   - Boolean fields (#93): `_field_condition` sends a condition on a `bool` field to `_bool_condition`, which returns
     a `_BoolComparison` (`field = true` or `field = false`). Negation flips the literal, because `!=` is never written
-    with a bool; `convert_condition_field_eq_val` is still the only place that negates. `true` and the strings
+    with a bool; `_field_written` is still the only place that negates. `true` and the strings
     `'true'` and `'false'` (ASCII, any case) are those literals; `false`, `null`, an empty string and
     `|exists: false` are `= false`, Google's documented zero value for a bool, and `|exists: true` is `= true`. A
     tenant check of `network.is_proxy` (#55) confirmed that `= false` finds events where it is unset, `= true` finds
@@ -142,6 +162,17 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - `output_format_processing_pipeline` adds the YARA-L pipeline when the `yara_l` format is requested.
   - It does not add the SecOps pipeline by itself (`requires_pipeline = True`). Callers pass
     `secops_udm_pipeline()`, or `-p secops_udm` in sigma-cli.
+- **Design rule for pipelines (the maintainer's decision):** `secops_udm` stays generic. It maps each Sigma field to
+  exactly one UDM field, and only where Google's parsers agree on it. Mappings that belong to one parser (fields that
+  live in a map, such as `additional.fields[...]`, and fields a parser fills differently, see
+  [#109](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/109)) go in separate pipelines for that
+  parser, for example a future `secops_sysmon`. Users add such a pipeline with sigma-cli's `-p` only for the products
+  they ingest, as pySigma's Splunk backend does (`splunk_windows`, `splunk_cim`). No Sigma field maps to a list of
+  UDM fields by default, because pySigma turns a list into an OR of the alternatives in every rule that uses the
+  field (`FieldMappingTransformationBase.apply_detection_item` in pySigma 2.2.0's
+  `sigma/processing/transformations/base.py` builds a `SigmaDetection` with `item_linking=ConditionOR`). A parser's
+  pipeline is also where that parser's `metadata.log_type` filter belongs
+  ([#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)).
 - `sigma/pipelines/secops/secops.py`: `secops_udm_pipeline(prepend_metadata=True)`. In order, it:
   1. records the `prepend_metadata` option;
   2. sets the event types, from the log source and, for `product: windows` with `service: sysmon` or one of the
@@ -169,21 +200,45 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      are left as they are.
 
   When `prepend_metadata` is true (the default), a postprocessing step adds `metadata.event_type = ...` in front of
-  each query. When a rule has no event types (for example, an unmapped log source), it adds nothing, so the output
-  equals the `prepend_metadata=False` output.
+  each query, joined to it with AND: `metadata.event_type = "PROCESS_LAUNCH" AND <query>`. Several event types are
+  joined with OR in parentheses, and the query is put in parentheses unless the backend recorded that its text has
+  no OR outside them (#102). When a rule has no event types (for example, an unmapped log source), it adds nothing,
+  so the output equals the `prepend_metadata=False` output.
 - `sigma/pipelines/secops/yara_l.py`: the YARA-L output pipeline. It prefixes fields with `$event1.`, and
   `YaraLPostprocessingTransformation` wraps the query in the rule template.
 - `sigma/pipelines/secops/`:
   - `transformations.py`: the pipeline's transformations;
-  - `postprocessing.py`: the `metadata.event_type` prefix and the YARA-L rule template, with each line of `events:`
-    (the event type, then the query) written in its own parentheses by `_grouped_predicates`, the rule name built by
-    `_rule_name` and each `meta:` line written by `_meta_line`. The `meta:` keys are `rule_name`, `id`,
-    `description`, `author`, `reference`, `date`, `tags`, `severity`, `tactic`, `technique` and `false_positives`,
-    each left out when the rule has no value, except `rule_name`, which is always written.
+  - `postprocessing.py`: the `metadata.event_type` prefix and the YARA-L rule template, with the lines of `events:`
+    (the event type, then the query) written by `_grouped_predicates`, the rule name built by `_rule_name` and each
+    `meta:` line written by `_meta_line`. A line, and the query after the default format's prefix, is put in
+    parentheses unless it can't have an OR outside them (#40, #102): the event-type line has none when it is a single
+    event type (it fully matches `$event1.metadata.event_type = "[A-Z0-9_]+"`) and keeps them for several; the query
+    has none only when its exact text is recorded by the backend (`grouping.py`), so a query that a callback, a query
+    template or another postprocessing step changed keeps them, and so does every query when the steps run without
+    this backend. `_grouped_predicates` still rejects a line break or a blank line in either line. The `meta:` keys
+    are, in this order (the Sigma specification's section order, except that `tags`, `severity`, `tactic` and
+    `technique` stay together):
+    `rule_name`, `id`, `related`, `name`, `taxonomy`, `status`, `description`, `license`, `author`, `reference`,
+    `date`, `modified`, `tags`, `severity`, `tactic`, `technique`, `fields`, `false_positives` and `scope`, each left
+    out when the rule has no value, except `rule_name`, which is always written. A key never repeats. `fields` holds
+    the rule's field names after the pipeline's field mapping, each with `$event1.` in front in YARA-L; a name with
+    no mapping is kept as written, with the prefix. `status` is in
+    lower case, `related` is `<id> (<type>)` pairs, `taxonomy` is left out when it is `sigma` (pySigma gives a rule
+    with none that value), `modified` is written like `date`, and a key that holds several values (`reference`,
+    `tags`, `tactic`, `technique`, `fields`, `false_positives`, `scope`) joins them with `", "`. `logsource` and
+    `detection` aren't written under a key: the log source becomes the event types and the detection becomes
+    `events:` (#114 covers how the output expresses the log source). `custom_attributes` aren't written, because a
+    rule could then choose meta keys, and the other `SigmaRule` fields (`source`, `errors`, `policy`,
+    `applied_processing_items`) aren't metadata. `tests/test_yara_l_meta_layout.py` lists every `SigmaRule` field as
+    written under a key or not written for a stated reason, so a field a later pySigma adds fails the test.
     `ATTACK_TACTIC_IDS` maps the `attack.` tactic tags to MITRE tactic IDs for `tactic`,
     and `_attack_ids` also finds the `technique` IDs;
   - `quoting.py`: `quoted_string`, which writes text between double quotes for both the backend and the YARA-L
     `meta:` block, and `LINE_BREAK_CHARS`. It imports nothing from the backend, so the pipeline modules can use it;
+  - `grouping.py`: the record of query texts the backend proved have no OR outside parentheses (#102): the name of
+    the plain attribute on the rule that holds it (a `frozenset` of exact texts), `record_query_without_bare_or`, which
+    the backend's `finish_query` calls, and `has_no_bare_or`, which the postprocessing steps call. Like `quoting.py`,
+    it imports nothing from the backend;
   - `mappings.py`: field mappings, `sysmon_registry_event_types` and `integrity_level_rids` (the integrity level
     names and SIDs, with the numbers they stand for);
   - `event_types.py`: two separate decisions. `resolve_event_types` chooses the `metadata.event_type` filter from
@@ -312,8 +367,11 @@ third. Read the detail page, not only an overview, because overviews leave out e
     (Google's examples are `rule failed_logins_from_new_location {` on the meta section page and
     `rule DailyFailedLoginAttempts` on the getting-started page; whether SecOps requires exactly that is untested),
     what `!=` means on a repeated field in a YARA-L rule
-    ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)), and whether UDM search's
-    case-sensitivity toggle applies to a `/regex/` literal (#55).
+    ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)), whether UDM search's
+    case-sensitivity toggle applies to a `/regex/` literal (#55), whether SecOps accepts the eight `meta:` keys
+    added in #101 (`related`, `name`, `taxonomy`, `status`, `license`, `modified`, `fields`, `scope`), and whether
+    an unparenthesised query line, with no `OR` outside parentheses, under an unparenthesised event-type line
+    compiles and gives the same results as the parenthesised form (#102; both tracked in #55).
   - Settled on a SecOps tenant (#55): `!=` with a `/regex/` literal works in UDM search and YARA-L; an unanchored
     regular expression matches anywhere in the value (a substring match); `\/` inside a `/regex/` literal is read as
     a plain `/`; `//` inside a double-quoted string doesn't start a comment; and rule names made of lower-case ASCII
@@ -323,13 +381,21 @@ third. Read the detail page, not only an overview, because overviews leave out e
     characters; in UDM search `NOT` binds tighter than `AND` and `OR`, and `!=` on a repeated field means "no element
     matches"; and in a YARA-L `events:` line, a single parenthesised comparison, `nocase` inside parentheses and
     several event types on one line followed by the query line all compile.
-- **Sigma** (the input format): the [Sigma specification](https://github.com/SigmaHQ/sigma-specification), in
-  particular
+  - Confirmed by the maintainer: a YARA-L `meta:` key can't repeat, so the backend writes one line per key and joins
+    several values in that line with a comma and a space (`", "`).
+- **Sigma** (the input format): the [Sigma specification](https://github.com/SigmaHQ/sigma-specification) is the
+  source of truth, in particular
   [rules](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-rules-specification.md),
   [modifiers](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-appendix-modifiers.md),
   [taxonomy](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-appendix-taxonomy.md),
   [filters](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-filters-specification.md) and
   [correlation rules](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-correlation-rules-specification.md).
+  Two pages on sigmahq.io are secondary references: [About Sigma](https://sigmahq.io/docs/guide/about.html) and
+  [Rules](https://sigmahq.io/docs/basics/rules.html). Where they omit something or disagree with the specification,
+  the specification wins. The rules page doesn't mention `name`, `related`, `taxonomy`, `fields` or `scope`; it says
+  the `author` field holds "the singular author", where the specification allows several, separated by commas; and it
+  shows `references` as a single string (as well as a list), where pySigma 2.2.0 requires a list
+  (`sigma/rule/base.py`: "Sigma rule references must be a list").
 - **pySigma and sigma-cli** (the libraries this backend builds on): read the source of the versions actually
   installed, because behaviour changes between releases (pySigma 2.0, for example, changed the default regex engine).
   Find the installed pySigma with:
@@ -520,7 +586,8 @@ These rules come from bugs that reviews found in this package.
   `rule.custom_attributes`, so a rule can set any key there. Don't store bookkeeping in `custom_attributes`, in
   detection items, or in any other map a rule's YAML fills, unless the code checks or replaces the value on every
   pass (as it does for `event_types`). Use a plain Python attribute on the object (as
-  `_secops_own_event_types` in `transformations.py` does) or a separate store.
+  `_secops_own_event_types` in `transformations.py` does, and the record of query texts in `grouping.py`, which a
+  rule key of the same name doesn't touch) or a separate store.
 - **Save a snapshot, not a reference.** A value kept for a later conversion is stored as an immutable copy (a tuple
   or a `frozenset`; a shallow copy is enough while the items are strings), so a caller changing the original object
   can't change later output.
@@ -714,7 +781,7 @@ These rules come from bugs that reviews found in this package.
     event variable (the yara_l pipeline adds `$event1.`). It runs whatever pipeline is used, from four places:
     - the `escape_and_quote_field` override, which the value writers (the backend's and pySigma 2.2.0's) call for
       every condition type except CIDR (field references included);
-    - the start of `convert_condition_field_eq_val`, because pySigma's `convert_condition_field_eq_val_cidr` writes
+    - `_field_written`, before any value writer runs, because pySigma's `convert_condition_field_eq_val_cidr` writes
       the field name without calling `escape_and_quote_field`;
     - `convert_condition_as_in_expression` and `convert_condition_as_in_not_expression`, which check the name before
       building a list of values. These checks exist so that an error for a bad name in a list says which rule file
@@ -725,9 +792,17 @@ These rules come from bugs that reviews found in this package.
 - **YARA-L rule names and `meta:` values** (`YaraLPostprocessingTransformation` in `postprocessing.py`):
   - `_meta_line` is the only code that writes a `meta:` value. It writes `str()` of the value through
     `quoted_string`, so `\` and `"` are escaped and a line break raises `SigmaFeatureNotSupportedByBackendError`
-    naming the meta key. List fields (references, tags, false positives) are joined with `", "` first. `None` counts as
-    empty and leaves the line out; any other value that isn't a list or tuple (a set included, since its order
-    depends on string hashing) raises `SigmaTransformationError`. The keys are fixed names.
+    naming the meta key. List fields (references, tags, fields, false positives, scope) are joined with `", "` first.
+    `None` counts as empty and leaves the line out; any other value that isn't a list or tuple (a set included, since
+    its order depends on string hashing) raises `SigmaTransformationError`, and so does a `fields` or `scope` item
+    that isn't a `str`. pySigma's field mapping rebuilds `rule.fields` by iterating it before any postprocessing step
+    runs (a string would become one name per character), so `SecOpsBackend.convert_rule` checks `fields` first, in
+    both formats, through `YaraLPostprocessingTransformation.check_fields_before_pipeline`; the error is collected
+    when `collect_errors` is on. No other list key is rewritten before postprocessing. The text keys (`name`,
+    `taxonomy`,
+    `license`) accept only a `str`, `status` a `SigmaStatus` or a `str`, `modified` a date or a `str`, and `related`
+    only a `SigmaRelated` of `SigmaRelatedItem`s; a value of another type, such as the raw value pySigma keeps under
+    `collect_errors=True`, raises `SigmaTransformationError` naming the field. The keys are fixed names.
   - `_rule_name` builds the rule name from the title: lower-cased, each run of characters other than ASCII letters,
     digits and `_` replaced by one `_`, and `_` removed from both ends. It adds `sigma_` in front when the result is
     empty, starts with a digit or has no `_` (a one-word name could be a YARA-L keyword). The name always matches

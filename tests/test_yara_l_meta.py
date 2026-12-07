@@ -17,7 +17,7 @@ from sigma.pipelines.secops.quoting import LINE_BREAK_CHARS, quoted_string
 from sigma.rule import SigmaRuleTag
 
 EVENTS = (
-    '    ($event1.metadata.event_type = "PROCESS_LAUNCH")\n    ($event1.target.process.file.full_path = "x.exe" nocase)'
+    '    $event1.metadata.event_type = "PROCESS_LAUNCH"\n    $event1.target.process.file.full_path = "x.exe" nocase'
 )
 
 # The rule name the tests expect must match this pattern; it is written out here rather than
@@ -62,8 +62,8 @@ def test_expected_helper_builds_the_yara_l_template():
     """The helper above is checked against a literal, so the other tests can't share its mistakes."""
     assert _expected("hostile_meta", ['    rule_name = "Hostile meta"', '    author = "a"']) == (
         '\nrule hostile_meta {\n  meta:\n    rule_name = "Hostile meta"\n    author = "a"\n\n  events:\n'
-        '    ($event1.metadata.event_type = "PROCESS_LAUNCH")\n'
-        '    ($event1.target.process.file.full_path = "x.exe" nocase)\n\n'
+        '    $event1.metadata.event_type = "PROCESS_LAUNCH"\n'
+        '    $event1.target.process.file.full_path = "x.exe" nocase\n\n'
         "  condition:\n    $event1\n}\n    "
     )
 
@@ -325,6 +325,14 @@ ASSIGNED_FIELDS = [
     pytest.param("tags", "tags", lambda t: [SigmaRuleTag("x", t)], "x.{t}", id="tag"),
     pytest.param("level", "severity", lambda t: t, "{T}", id="level"),
     pytest.param("falsepositives", "false_positives", lambda t: [t, "f"], "{t}, f", id="falsepositive"),
+    pytest.param("name", "name", lambda t: t, "{t}", id="name"),
+    pytest.param("taxonomy", "taxonomy", lambda t: t, "{t}", id="taxonomy"),
+    pytest.param("status", "status", lambda t: t, "{t}", id="status"),
+    pytest.param("license", "license", lambda t: t, "{t}", id="license"),
+    pytest.param("modified", "modified", lambda t: t, "{t}", id="modified"),
+    # The YARA-L pipeline maps field names and puts $event1. in front of each one.
+    pytest.param("fields", "fields", lambda t: [t, "f"], "$event1.{t}, $event1.f", id="fields"),
+    pytest.param("scope", "scope", lambda t: [t, "f"], "{t}, f", id="scope"),
 ]
 
 

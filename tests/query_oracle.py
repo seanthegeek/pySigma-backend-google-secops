@@ -326,3 +326,55 @@ def disagreements(tree: object, query: str, events: list[Event]) -> Iterator[Dis
         expected = sigma_matches(tree, event)
         if evaluate(event) != expected:
             yield Disagreement(event, expected)
+
+
+def has_or_outside_parentheses(query: str) -> bool:
+    """Whether the query text has an OR that isn't inside parentheses, a "quoted string" or a /regular expression/.
+
+    This reads the text on its own, without the backend's code or the tokenizer above, so tests can check the
+    backend's decision to leave out the parentheses around a query (#102) against the text itself. A backslash
+    escapes the next character inside a string or a regular expression. Outside them, a "/" can only start a
+    regular expression, because the backend writes "/" nowhere else. OR counts as a word: not part of a field name
+    or a longer word. Unbalanced parentheses, or a string or regular expression that isn't closed, raise
+    UnsupportedQuery.
+    """
+    depth = 0
+    position = 0
+    found = False
+    while position < len(query):
+        char = query[position]
+        if char in '"/':
+            end = position + 1
+            while end < len(query) and query[end] != char:
+                end += 2 if query[end] == "\\" else 1
+            if end >= len(query):
+                raise UnsupportedQuery(f"A string or regular expression isn't closed in {query!r}")
+            position = end + 1
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth < 0:
+                raise UnsupportedQuery(f"Unbalanced parentheses in {query!r}")
+        elif (
+            depth == 0
+            and query.startswith("OR", position)
+            and (position == 0 or not (query[position - 1].isalnum() or query[position - 1] in "_.$"))
+            and (position + 2 == len(query) or not (query[position + 2].isalnum() or query[position + 2] in "_."))
+        ):
+            found = True
+        position += 1
+    if depth != 0:
+        raise UnsupportedQuery(f"Unbalanced parentheses in {query!r}")
+    return found
+
+
+def query_line(query: str) -> str:
+    """The query as the events: section or the default format's event-type prefix writes it after an event type.
+
+    In parentheses when its text has an OR outside them (has_or_outside_parentheses), without them otherwise (#102).
+    Only for queries the backend writes from typed comparisons, value lists and the joins of those, where it can
+    prove the text has no OR; plain text such as a query expression keeps the parentheses whatever it holds.
+    """
+    return f"({query})" if has_or_outside_parentheses(query) else query

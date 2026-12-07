@@ -47,7 +47,6 @@ def test_yara_l_meta_omits_unset_optional_fields():
     rule = SigmaRule.from_yaml(
         """
         title: Meta Omission Test
-        status: test
         logsource:
             category: process_creation
             product: windows
@@ -125,6 +124,7 @@ def test_yara_l_meta_preserves_set_optional_fields():
         "  meta:\n"
         '    rule_name = "Meta Complete Test"\n'
         '    id = "11111111-1111-1111-1111-111111111111"\n'
+        '    status = "test"\n'
         '    description = "Test description"\n'
         '    author = "Anwesh Mahapatra"\n'
         '    reference = "https://example.com/ref1, https://example.com/ref2"\n'
@@ -187,6 +187,7 @@ def test_yara_l_full_output_with_all_meta_fields():
         "  meta:\n"
         '    rule_name = "Full Metadata Rule"\n'
         '    id = "0e1f2a3b-4c5d-6e7f-8091-a2b3c4d5e6f7"\n'
+        '    status = "test"\n'
         '    description = "Detects the full template"\n'
         '    author = "Alice, Bob"\n'
         '    reference = "https://example.com/a, https://example.com/b"\n'
@@ -198,8 +199,8 @@ def test_yara_l_full_output_with_all_meta_fields():
         '    false_positives = "Admin activity, Testing"\n'
         "\n"
         "  events:\n"
-        '    ($event1.metadata.event_type = "PROCESS_LAUNCH")\n'
-        "    ($event1.target.process.command_line = /mimikatz\\.exe/ nocase)\n"
+        '    $event1.metadata.event_type = "PROCESS_LAUNCH"\n'
+        "    $event1.target.process.command_line = /mimikatz\\.exe/ nocase\n"
         "\n"
         "  condition:\n"
         "    $event1\n"
@@ -213,7 +214,6 @@ def test_yara_l_full_output_with_only_a_title():
     result = _convert_yara_l(
         """
         title: Bare Rule
-        status: test
         logsource:
             category: process_creation
             product: windows
@@ -231,8 +231,8 @@ def test_yara_l_full_output_with_only_a_title():
         '    rule_name = "Bare Rule"\n'
         "\n"
         "  events:\n"
-        '    ($event1.metadata.event_type = "PROCESS_LAUNCH")\n'
-        "    ($event1.target.process.command_line = /mimikatz\\.exe/ nocase)\n"
+        '    $event1.metadata.event_type = "PROCESS_LAUNCH"\n'
+        "    $event1.target.process.command_line = /mimikatz\\.exe/ nocase\n"
         "\n"
         "  condition:\n"
         "    $event1\n"

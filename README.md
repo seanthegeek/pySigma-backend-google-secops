@@ -106,7 +106,7 @@ It was originally developed by Stephen Lincoln at AttackIQ. See the
    Output:
 
    ```text
-   (metadata.event_type = "PROCESS_LAUNCH") AND (target.process.command_line = /mimikatz\.exe/ nocase)
+   metadata.event_type = "PROCESS_LAUNCH" AND target.process.command_line = /mimikatz\.exe/ nocase
    ```
 
 ## Documentation

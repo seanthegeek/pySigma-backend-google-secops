@@ -21,6 +21,7 @@ from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaRuleLocation, SigmaTypeError
 from sigma.pipelines.secops import secops_udm_pipeline
+from tests.query_oracle import query_line
 
 FORMATS = pytest.mark.parametrize("output_format", ["default", "yara_l"])
 CONDITIONS = ["sel", "not sel", "other and sel", "other or not sel"]
@@ -40,8 +41,8 @@ detection:
 """
 
 YARA_L = (
-    '\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n\n  events:\n'
-    '    ($event1.metadata.event_type = "NETWORK_CONNECTION")\n    ({query})'
+    '\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n'
+    '    $event1.metadata.event_type = "NETWORK_CONNECTION"\n    {query}'
     "\n\n  condition:\n    $event1\n}}\n    "
 )
 
@@ -77,8 +78,8 @@ _FIELD_NAMES = re.compile(
 
 def _expected(query: str, output_format: str) -> str:
     if output_format == "default":
-        return f'(metadata.event_type = "NETWORK_CONNECTION") AND ({query})'
-    return YARA_L.format(query=_FIELD_NAMES.sub(r"$event1.\1", query))
+        return f'metadata.event_type = "NETWORK_CONNECTION" AND {query_line(query)}'
+    return YARA_L.format(query=query_line(_FIELD_NAMES.sub(r"$event1.\1", query)))
 
 
 def _under(condition: str, positive: str, negated: str) -> str:
@@ -273,15 +274,16 @@ def test_grouped_field_keeps_the_string_writers(condition: str, output_format: s
 def test_yara_l_query_for_a_number_list_in_full() -> None:
     # One case written out without the helpers above.
     assert _convert("DestinationPort: [80, 443]", "other or not sel", "yara_l") == (
-        '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n\n  events:\n'
-        '    ($event1.metadata.event_type = "NETWORK_CONNECTION")\n'
+        '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n'
+        '    $event1.metadata.event_type = "NETWORK_CONNECTION"\n'
         '    ($event1.principal.user.userid = "alice" nocase OR '
         "($event1.target.port != 80 AND $event1.target.port != 443))"
         "\n\n  condition:\n    $event1\n}\n    "
     )
 
 
-_COMPARISON = re.compile(r" (?:=|!=|<|<=|>|>=) ([^ ()]+)( nocase)?")
+# The value ends at a space, a parenthesis or the end of the line.
+_COMPARISON = re.compile(r" (?:=|!=|<|<=|>|>=) ([^\s()]+)( nocase)?")
 
 
 @FORMATS

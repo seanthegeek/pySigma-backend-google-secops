@@ -24,14 +24,30 @@ by AttackIQ as `pysigma-backend-secops`.
 - pySigma 2.x checks rule regular expressions with Google's RE2 engine by default, which rejects some Python regex
   features such as lookarounds and backreferences. Rules using them converted with 1.0.0 (on pySigma 1.x) and now
   fail to convert.
-- YARA-L `meta:` has a new layout ([#22](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/22)).
+- YARA-L `meta:` has a new layout ([#22](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/22),
+  [#101](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/101)).
   1.0.0 wrote `id`, `title`, `description`, `author`, `reference`, `date`, `tags`, `severity` and `falsepositives`,
   with `"None"` or `""` for fields the rule doesn't set, and `falsepositives = "Unknown"` when a rule listed none.
   Now:
-  - the keys, in this order, are `rule_name`, `id`, `description`, `author`, `reference`, `date`, `tags`, `severity`,
-    `tactic`, `technique` and `false_positives`. `title` is now `rule_name`, `falsepositives` is now
-    `false_positives`, and `rule_name` is written first, before `id`;
+  - the keys, in this order, are `rule_name`, `id`, `related`, `name`, `taxonomy`, `status`, `description`,
+    `license`, `author`, `reference`, `date`, `modified`, `tags`, `severity`, `tactic`, `technique`, `fields`,
+    `false_positives` and `scope`: every field of a Sigma rule that is metadata, with `tactic` and
+    `technique` read from the tags. The keys follow the order of the Sigma specification's sections, except that
+    `tags`, `severity`, `tactic` and `technique` stay together. `title` is now `rule_name`, `falsepositives`
+    is now `false_positives`, and `rule_name` is written first, before `id`. A key never appears twice;
   - a key is left out when the rule doesn't set it (AttackIQ#6, by @Anwesh-Mahapatra);
+  - `status` is in lower case, as Sigma writes it (`test`);
+  - `related` lists each related rule as `<id> (<type>)`, joined with a comma and a space;
+  - `taxonomy` is left out when it is `sigma`, because pySigma gives every rule that value unless the rule names
+    another;
+  - `modified` is written like `date`, as `YYYY-MM-DD`; a YAML timestamp with a time is written with its time
+    (`2024-01-02 10:11:12`, or `2024-01-02 10:11:12+00:00` with a time zone);
+  - `fields` and `scope` list their values joined with a comma and a space. `fields` holds the names after the
+    pipeline's field mapping, each with `$event1.` in front (`CommandLine` is
+    `$event1.target.process.command_line`); a name with no mapping is kept as written, with the prefix. A `fields`
+    or `scope` value that isn't a list of strings is rejected, `fields` before the pipeline runs, because pySigma's
+    field mapping would otherwise split a string into one name per character;
+  - `logsource` and `detection` aren't metadata and aren't written;
   - `severity` is capitalized: `High` instead of `high`;
   - `tactic` lists the MITRE ATT&CK tactic IDs of the rule's `attack.` tags, in tag order and without repeats
     (`attack.execution` gives `TA0002`, so `attack.persistence` and `attack.execution` give `TA0003, TA0002`);
@@ -268,17 +284,29 @@ by AttackIQ as `pysigma-backend-secops`.
   the query had a top-level `OR`, Google's documentation doesn't say whether that means
   `type AND (a OR b)` or `(type AND a) OR b`, which would match every event type for `b`. Google says only that
   predicates on separate lines are joined with `and` and that an explicit `or` groups the predicates around it
-  ([expressions](https://docs.cloud.google.com/chronicle/docs/yara-l/expressions), "Logical expressions"). Each
-  line is now written in parentheses, so the output means `(type) AND (query)`. For example, the rule
-  `a or b` gives `($event1.metadata.event_type = "PROCESS_LAUNCH")` followed by
-  `($event1.target.process.file.full_path = "x.exe" nocase OR $event1.target.process.command_line = "y" nocase)`.
-  1.0.0 wrote the same unparenthesised lines. All 1,889 YARA-L rules converted from SigmaHQ's rules change, only
-  by the added parentheses; 199 of them have a top-level `OR` in the query. The default format is unchanged.
-  Google's documentation shows parenthesised groups in `events:` (the same page, "Logical expressions" and "Data
-  table lookups in logical expressions", and the "Suspicious process launch" example on the
-  [examples page](https://docs.cloud.google.com/chronicle/docs/yara-l/yara-l-2-0-examples)), but not a line that is
-  a single comparison in parentheses, or `nocase` inside parentheses. Those two haven't been confirmed on a SecOps
-  tenant ([#40](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/40)).
+  ([expressions](https://docs.cloud.google.com/chronicle/docs/yara-l/expressions), "Logical expressions"). A line
+  is now written in parentheses unless it can't have an `OR` outside them
+  ([#40](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/40),
+  [#102](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/102)):
+  - the event-type line has none for a single event type, and keeps them for several, which are joined with `OR`;
+  - the query line has none only when the backend wrote it from the rule's condition and knows its text has no `OR`
+    outside parentheses. It keeps them when the text has one (including an `AND` that contains a `|windash` or
+    `|base64offset` expansion, which is written as an `OR` without parentheses of its own, #16), when the backend
+    can't tell (a query expression), and when a conversion callback, a query template or another postprocessing
+    step changed the text.
+
+  For example, the rule `a or b` gives `$event1.metadata.event_type = "PROCESS_LAUNCH"` followed by
+  `($event1.target.process.file.full_path = "x.exe" nocase OR $event1.target.process.command_line = "y" nocase)`,
+  and `a and b` gives both lines without parentheses. The default format's prefix follows the same rule: 1.0.0 wrote
+  `(metadata.event_type = "PROCESS_LAUNCH") AND (target.process.command_line = /mimikatz\.exe/ nocase)`, and the
+  output is now `metadata.event_type = "PROCESS_LAUNCH" AND target.process.command_line = /mimikatz\.exe/ nocase`,
+  with parentheses around several event types and around a query that could have an `OR` outside them. Of the
+  1,888 rules converted from SigmaHQ's rules, the YARA-L event-type line has no parentheses in 1,794, keeps them in
+  the 33 with several event types, and is absent in 61; the query line has none in 1,689 and keeps them in 199. The
+  default format's prefix has no parentheses in 1,824 of the 1,827 rules that have one; the other 3 have several
+  event types and a query that keeps its parentheses, so they match 1.0.0's layout.
+  Whether SecOps accepts the new `meta:` keys, and whether an unparenthesised query line under an unparenthesised
+  event-type line compiles and gives the same results, aren't confirmed on a tenant yet (#55).
 - YARA-L output used the section keyword `conditions:`; YARA-L 2.0 uses `condition:` (AttackIQ#5, by
   @ryanplasma; fixes AttackIQ#3).
 - Loading the UDM field schema no longer raises a `DeprecationWarning` on Python 3.11 and 3.12.

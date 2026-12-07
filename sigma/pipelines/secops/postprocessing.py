@@ -1,10 +1,12 @@
+import datetime
 import re
 from collections.abc import Sequence
 
 from sigma.exceptions import SigmaRuleLocation, SigmaTransformationError
+from sigma.pipelines.secops.grouping import has_no_bare_or
 from sigma.pipelines.secops.quoting import LINE_BREAK_CHARS, quoted_string
 from sigma.processing.postprocessing import QueryPostprocessingTransformation
-from sigma.rule import SigmaRule
+from sigma.rule import SigmaRelated, SigmaRelatedItem, SigmaRule, SigmaStatus
 
 # UDM event type names are upper-case letters, digits and underscores only.
 _EVENT_TYPE_NAME = re.compile(r"[A-Z0-9_]+")
@@ -13,6 +15,8 @@ _EVENT_TYPE_NAME = re.compile(r"[A-Z0-9_]+")
 _EVENT_TYPE_CONDITION = re.compile(
     r'\$event1\.metadata\.event_type = "[A-Z0-9_]+"(?: OR \$event1\.metadata\.event_type = "[A-Z0-9_]+")*'
 )
+# The same condition for a single event type, which has no OR and needs no parentheses.
+_SINGLE_EVENT_TYPE_CONDITION = re.compile(r'\$event1\.metadata\.event_type = "[A-Z0-9_]+"')
 
 # Characters a YARA-L rule name is built from. Google's YARA-L documentation gives no character
 # set for rule names, only examples such as "rule failed_logins_from_new_location {"
@@ -57,6 +61,15 @@ _ATTACK_TECHNIQUE = re.compile(r"t[0-9]{4}(\.[0-9]{3})?")
 
 
 class PrependMetadataPostprocessingTransformation(QueryPostprocessingTransformation):
+    """Put the rule's event types in front of its query, as a metadata.event_type condition.
+
+    In the default format the result is "<event types> AND <query>". Several event types are joined with OR in
+    parentheses, and a single one has none. The query is put in parentheses unless the backend recorded that its
+    exact text has no OR outside parentheses (grouping.py, #102), so an OR in the query can't group with the event
+    types. For YARA-L output the event types and the query are written on lines of their own, separated by a blank
+    line, for YaraLPostprocessingTransformation's events: section.
+    """
+
     def apply(self, rule: SigmaRule, query: str) -> str:  # type: ignore
         event_types = self._checked_event_types(rule.custom_attributes.get("event_types", set()))
         if not event_types:
@@ -70,7 +83,11 @@ class PrependMetadataPostprocessingTransformation(QueryPostprocessingTransformat
             return f"{metadata_eventtype}\n\n{query}"
         else:
             metadata_eventtype = " OR ".join([f'metadata.event_type = "{event_type}"' for event_type in event_types])
-            return f"({metadata_eventtype}) AND ({query})"
+            if len(event_types) > 1:
+                metadata_eventtype = f"({metadata_eventtype})"
+            if not has_no_bare_or(rule, query):
+                query = f"({query})"
+            return f"{metadata_eventtype} AND {query}"
 
     @staticmethod
     def _checked_event_types(value: object) -> list[str]:
@@ -105,13 +122,30 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
     def apply(self, rule: SigmaRule, query: str) -> str:  # type: ignore
         name = self._rule_name(rule.title, rule.source)
 
-        indented_query = "\n    ".join(self._grouped_predicates(query))
+        indented_query = "\n    ".join(self._grouped_predicates(rule, query))
 
         meta: list[tuple[str, object]] = [("rule_name", rule.title)]
         if rule.id:
             meta.append(("id", rule.id))
+        related = self._related_value(rule)
+        if related:
+            meta.append(("related", related))
+        sigma_name = self._text_field(rule, "name")
+        if sigma_name:
+            meta.append(("name", sigma_name))
+        # pySigma gives a rule with no taxonomy the value "sigma", so that value says nothing.
+        taxonomy = self._text_field(rule, "taxonomy")
+        if taxonomy and taxonomy != "sigma":
+            meta.append(("taxonomy", taxonomy))
+        # Every status except None is checked, so a falsy wrong value (false, 0, []) raises rather than being dropped.
+        status = None if rule.status is None else self._status_value(rule)
+        if status:
+            meta.append(("status", status))
         if rule.description:
             meta.append(("description", rule.description))
+        rule_license = self._text_field(rule, "license")
+        if rule_license:
+            meta.append(("license", rule_license))
         if rule.author:
             meta.append(("author", rule.author))
         references = self._list_field(rule, "references")
@@ -119,6 +153,9 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
             meta.append(("reference", ", ".join(str(item) for item in references)))
         if rule.date:
             meta.append(("date", rule.date))
+        modified = self._modified_value(rule)
+        if modified:
+            meta.append(("modified", modified))
         tags = self._list_field(rule, "tags")
         if tags:
             meta.append(("tags", ", ".join(str(tag) for tag in tags)))
@@ -129,9 +166,15 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
             meta.append(("tactic", ", ".join(tactics)))
         if techniques:
             meta.append(("technique", ", ".join(techniques)))
+        fields = self._list_field(rule, "fields", strings_only=True)
+        if fields:
+            meta.append(("fields", ", ".join(str(item) for item in fields)))
         false_positives = self._list_field(rule, "falsepositives")
         if false_positives:
             meta.append(("false_positives", ", ".join(str(item) for item in false_positives)))
+        scope = self._list_field(rule, "scope", strings_only=True)
+        if scope:
+            meta.append(("scope", ", ".join(str(item) for item in scope)))
 
         meta_block = "\n".join(self._meta_line(key, value, rule.source) for key, value in meta)
 
@@ -149,15 +192,20 @@ rule {name} {{
     """
 
     @staticmethod
-    def _grouped_predicates(query: str) -> list[str]:
-        """Return the text for the events: section as parenthesised lines: the event type, if any, then the query.
+    def _grouped_predicates(rule: SigmaRule, query: str) -> list[str]:
+        """Return the lines of the events: section: the event type, if any, then the query.
 
         PrependMetadataPostprocessingTransformation writes the event-type condition, a blank line (two line feeds)
-        and the query. With prepend_metadata=False, or when no event type applies, there is only the query. Each
-        part is written as one line in parentheses, so a top-level OR inside it stays inside the group. Google
+        and the query. With prepend_metadata=False, or when no event type applies, there is only the query. Google
         documents that predicates on separate lines are joined with "and", and that a predicate on either side of
         an explicit "or" is grouped with it (https://docs.cloud.google.com/chronicle/docs/yara-l/expressions,
         "Logical expressions"), but not how a line with an OR in the middle groups with the line before it (#40).
+        So a line that could have an OR outside parentheses is written in parentheses, and the others aren't (#102):
+
+        - the event-type line has none when it is a single event type, and keeps them for several, joined with OR;
+        - the query line has none only when the backend recorded that its exact text has no OR outside parentheses
+          (grouping.py). Any other text keeps them, including one that a callback or another postprocessing step
+          changed, and every query when this step runs without the SecOps backend.
 
         The backend writes the query on one line, because values containing a line break are rejected
         (quoting.py). So a line break inside a part, or a first part that isn't an event-type condition, means an
@@ -174,7 +222,12 @@ rule {name} {{
                 raise SigmaTransformationError(
                     "The YARA-L query has a line break or is empty, so it can't be put in the events: section"
                 )
-        return [f"({part})" for part in parts]
+        lines = [f"({part})" for part in parts]
+        if len(parts) == 2 and _SINGLE_EVENT_TYPE_CONDITION.fullmatch(parts[0]):
+            lines[0] = parts[0]
+        if has_no_bare_or(rule, parts[-1]):
+            lines[-1] = parts[-1]
+        return lines
 
     @staticmethod
     def _attack_ids(tags: Sequence[object]) -> tuple[list[str], list[str]]:
@@ -224,15 +277,84 @@ rule {name} {{
         return f"    {key} = {quoted_string(str(value), source, label)}"
 
     @staticmethod
-    def _list_field(rule: SigmaRule, name: str) -> list[object] | tuple[object, ...]:
-        """Return a list field of the rule (references, tags or falsepositives), or raise if it isn't a list.
+    def _text_field(rule: SigmaRule, name: str) -> str:
+        """Return a text field of the rule (name, taxonomy or license), or "" for None, or raise if it isn't text.
+
+        When a rule is parsed with collect_errors=True, pySigma keeps a value of the wrong type (a number for
+        license, say) and records an error, and a caller can assign any value to the field. Only text is written.
+        """
+        value: object = getattr(rule, name)
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise SigmaTransformationError(
+                f"Rule field {name!r} must be a string, not {type(value).__name__}", source=rule.source
+            )
+        return value
+
+    @staticmethod
+    def _status_value(rule: SigmaRule) -> str:
+        """Return the rule's status in lower case, as Sigma writes it ("test"), or raise if it isn't a status or text.
+
+        pySigma stores a SigmaStatus. With collect_errors=True it keeps an unknown status as the text it was given.
+        """
+        value: object = rule.status
+        if isinstance(value, SigmaStatus):
+            return str(value)
+        if isinstance(value, str):
+            return value.lower()
+        raise SigmaTransformationError(
+            f"Rule field 'status' must be a status or a string, not {type(value).__name__}", source=rule.source
+        )
+
+    @staticmethod
+    def _modified_value(rule: SigmaRule) -> datetime.date | str | None:
+        """Return the rule's modified date, written like date, or raise if it is neither a date nor text."""
+        value: object = rule.modified
+        if value is None or isinstance(value, datetime.date | str):
+            return value
+        raise SigmaTransformationError(
+            f"Rule field 'modified' must be a date or a string, not {type(value).__name__}", source=rule.source
+        )
+
+    @staticmethod
+    def _related_value(rule: SigmaRule) -> str:
+        """Return the rule's related rules as "<id> (<type>)" pairs joined with ", ", or "" for none.
+
+        pySigma stores a SigmaRelated whose items have a UUID id and a type from a fixed list; with
+        collect_errors=True it keeps the raw value of a wrong shape instead. Only a SigmaRelated is written,
+        and each item must have the id and type attributes of SigmaRelatedItem.
+        """
+        value: object = rule.related
+        if value is None:
+            return ""
+        if not isinstance(value, SigmaRelated) or not isinstance(value.related, list | tuple):
+            raise SigmaTransformationError(
+                f"Rule field 'related' must be parsed related rules (a SigmaRelated), not {type(value).__name__}",
+                source=rule.source,
+            )
+        pairs: list[str] = []
+        for item in value.related:
+            if not isinstance(item, SigmaRelatedItem):
+                raise SigmaTransformationError(
+                    f"Rule field 'related' has an item that is a {type(item).__name__}, not a related rule",
+                    source=rule.source,
+                )
+            pairs.append(f"{item.id} ({item.type})")
+        return ", ".join(pairs)
+
+    @staticmethod
+    def _list_field(rule: SigmaRule, name: str, strings_only: bool = False) -> list[object] | tuple[object, ...]:
+        """Return a list field of the rule (references, tags, fields, falsepositives or scope), or raise if not a list.
 
         None counts as empty, as it does for the other meta fields, so the line is left out. When a
-        rule is parsed with collect_errors=True, pySigma keeps a references or falsepositives value
-        that isn't a list (it records an error and drops a tags value that isn't a list), and a
-        caller can assign any value to any of the three. Joining a string would split it into its
+        rule is parsed with collect_errors=True, pySigma keeps a value that isn't a list for references,
+        falsepositives, fields and scope (it records an error and drops a tags value that isn't a list), and
+        a caller can assign any value to any of the five. Joining a string would split it into its
         characters, joining a number raises TypeError, and a set's order depends on Python's string
-        hashing, so anything but None, a list or a tuple is rejected.
+        hashing, so anything but None, a list or a tuple is rejected. With strings_only (fields and scope,
+        whose items are plain text), an item that isn't a string is rejected too, because str() of a
+        list or a number would write a Python representation.
         """
         value: object = getattr(rule, name)
         if value is None:
@@ -241,7 +363,26 @@ rule {name} {{
             raise SigmaTransformationError(
                 f"Rule field {name!r} must be a list, not {type(value).__name__}", source=rule.source
             )
+        if strings_only:
+            for item in value:
+                if not isinstance(item, str):
+                    raise SigmaTransformationError(
+                        f"Rule field {name!r} must be a list of strings, but has an item that is a "
+                        f"{type(item).__name__}",
+                        source=rule.source,
+                    )
         return value
+
+    @staticmethod
+    def check_fields_before_pipeline(rule: SigmaRule) -> None:
+        """Raise SigmaTransformationError if the rule's fields value isn't a list or tuple of strings.
+
+        pySigma's field-mapping step rebuilds rule.fields by iterating it, before any postprocessing step
+        runs, so a string would be split into characters and a set written in hash order. The backend calls
+        this before the pipeline runs. scope and the other list keys are not rewritten by pySigma and are
+        checked when the meta: block is written.
+        """
+        YaraLPostprocessingTransformation._list_field(rule, "fields", strings_only=True)
 
     @staticmethod
     def _rule_name(title: object, source: SigmaRuleLocation | None) -> str:

@@ -19,7 +19,12 @@ from sigma.conversion.base import TextQueryBackend
 from sigma.conversion.deferred import DeferredQueryExpression
 from sigma.conversion.state import ConversionState
 from sigma.correlations import SigmaCorrelationRule
-from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaPlaceholderError, SigmaRuleLocation
+from sigma.exceptions import (
+    SigmaFeatureNotSupportedByBackendError,
+    SigmaPlaceholderError,
+    SigmaRuleLocation,
+    SigmaTransformationError,
+)
 from sigma.pipelines.secops.field_types import (
     FLOAT_MAXIMUMS,
     INTEGER_MAXIMUMS,
@@ -30,6 +35,8 @@ from sigma.pipelines.secops.field_types import (
     value_kind,
     value_type,
 )
+from sigma.pipelines.secops.grouping import clear_recorded_queries, record_query_without_bare_or
+from sigma.pipelines.secops.postprocessing import YaraLPostprocessingTransformation
 from sigma.pipelines.secops.quoting import _check_no_line_break, quoted_string
 from sigma.pipelines.secops.yara_l import yara_l_pipeline
 from sigma.policy.regex_engine import RE2RegexEngine
@@ -271,7 +278,7 @@ class _AnyOf:
     Positive, it is written in its own parentheses, so it stays one condition inside an AND. Negated,
     it is field != "A" AND field != "B" without parentheses, like any other negated condition: the
     callers put a negated condition in parentheses where it is one part of an OR (see
-    SecOpsBackend._grouped_in and convert_condition_or), and an AND needs none. The values are query
+    SecOpsBackend._grouped_in and _or_written), and an AND needs none. The values are query
     text that has already been quoted.
     """
 
@@ -291,7 +298,7 @@ class _AllOf:
     Negated, it is written by De Morgan's law as the opposite of each comparison joined with OR:
     (field >= 1024 OR field = 0). Both forms are written in their own parentheses, so the text stays one condition
     wherever it is placed, inside an AND or an OR. Where a caller adds parentheses around a negated condition (as a
-    part of an OR, see SecOpsBackend._grouped_in and convert_condition_or), the text gets a second pair.
+    part of an OR, see SecOpsBackend._grouped_in and _or_written), the text gets a second pair.
     """
 
     parts: tuple[_Comparison, ...]
@@ -320,15 +327,23 @@ class _FunctionCall:
 
 @dataclass(frozen=True)
 class _Written:
-    """Query text for part of a condition, and the operator that joins its outermost parts.
+    """Query text for part of a condition, the operator that joins its outermost parts, and whether it has a bare OR.
 
     top is "AND" or "OR" when the text is parts joined by that operator without parentheses
     around them, "NOT" for a negated field condition or value list, and "" for a positive
     condition that needs no parentheses. The caller uses it to decide where to add parentheses.
+
+    bare_or is true when the text has an OR outside parentheses, or when the backend can't tell (plain text from
+    pySigma's writers, such as a query expression). It is false only where the writer knows the text's structure: a
+    single comparison or function call, a condition that writes its own parentheses, a value list, a negated
+    condition (whose AND has no OR beside it), and joins of those. The YARA-L events: section and the default
+    format's event-type prefix leave out the parentheses around a query only when bare_or is false (#102, see
+    SecOpsBackend.finish_query).
     """
 
     text: str
     top: Literal["AND", "OR", "NOT", ""]
+    bare_or: bool
 
 
 class SecOpsBackend(TextQueryBackend):
@@ -358,7 +373,7 @@ class SecOpsBackend(TextQueryBackend):
     - Forward slashes delimit regex in UDM, so values written inside a regex escape them.
     - The aim is to write nocase wherever Sigma's meaning is case-insensitive and SecOps allows it, so
       those comparisons don't depend on UDM search's case-sensitivity toggle (case-insensitive by default).
-    - Negation is written without NOT in front of a group (convert_condition_not). A negated AND
+    - Negation is written without NOT in front of a group (_negation_of). A negated AND
       or OR is rewritten by De Morgan's laws (NOT (a AND b) is (NOT a) OR (NOT b), and NOT (a OR
       b) is (NOT a) AND (NOT b)), a double negation cancels, and a negated expansion such as
       |windash becomes an AND of its negated values. Each negated field condition is then
@@ -376,6 +391,9 @@ class SecOpsBackend(TextQueryBackend):
       under a NOT and gives inconsistent results for NOT compared with !=. That is why the
       backend writes != rather than NOT wherever it can, and splits a negated value list into
       one condition per value. Neither note has been checked on a SecOps tenant (#55, optional).
+    - The backend's own writer doesn't call pySigma's public convert_condition_or, convert_condition_and,
+      convert_condition_not and convert_condition_field_eq_val methods, so a subclass that overrides those hooks
+      doesn't change how a rule is converted.
     """
 
     name: ClassVar[str] = "Google SecOps UDM backend"
@@ -486,7 +504,21 @@ class SecOpsBackend(TextQueryBackend):
         output_format: str | None = None,
         callback: Callable[[SigmaRule | SigmaCorrelationRule, str | None, int, Any, Any], Any] | None = None,
     ) -> list[Any]:
-        """Convert one rule, reporting a NotImplementedError as a SigmaFeatureNotSupportedByBackendError."""
+        """Convert one rule, reporting a NotImplementedError as a SigmaFeatureNotSupportedByBackendError.
+
+        The query texts finish_query records for the rule's previous conversion are forgotten first. A rule whose
+        fields value isn't a list or tuple of strings is rejected before the pipeline runs, because pySigma's
+        field mapping rebuilds that value by iterating it (a string would become one name per character). The
+        error is collected when collect_errors is on, as pySigma does for its own errors.
+        """
+        clear_recorded_queries(rule)
+        try:
+            YaraLPostprocessingTransformation.check_fields_before_pipeline(rule)
+        except SigmaTransformationError as error:
+            if self.collect_errors:
+                self.errors.append((rule, error))
+                return []
+            raise
         try:
             return super().convert_rule(rule, output_format, callback)
         except NotImplementedError as error:
@@ -560,7 +592,7 @@ class SecOpsBackend(TextQueryBackend):
         The value writers (this backend's and pySigma 2.2.0's) pass field names through this
         method for every condition type except CIDR, including both fields of a field reference
         (fieldref). The CIDR conversion writes the field name directly, so
-        convert_condition_field_eq_val checks the name itself before dispatching.
+        _field_written checks the name itself before dispatching.
         """
         self._check_field_name(field_name)
         return super().escape_and_quote_field(field_name)
@@ -570,27 +602,50 @@ class SecOpsBackend(TextQueryBackend):
     ) -> Any:
         """Write one field condition, or, when negated is true, a condition with the opposite meaning.
 
+        The text comes from _field_written; see there.
+        """
+        written = self._field_written(cond, state, negated)
+        return None if written is None else written.text
+
+    def _field_written(
+        self, cond: ConditionFieldEqualsValueExpression, state: ConversionState, negated: bool
+    ) -> _Written | None:
+        """Write one field condition, or, when negated is true, a condition with the opposite meaning.
+
         This is the only place a field condition is negated. _field_condition returns the condition as a
         _Comparison, a _BoolComparison, an _AnyOf, an _AllOf or a _FunctionCall without knowing about the negation,
         and this method writes it with the opposite operator (for an _AnyOf, != joined with AND; for an _AllOf, the
         opposite of each comparison joined with OR), a _BoolComparison with the opposite literal, or a function call
-        with NOT in front of it.
+        with NOT in front of it. None of those texts has an OR outside parentheses.
         A value type whose writer returns plain text can't be negated this way, so a negated one raises
-        NotImplementedError instead of being written without its negation.
+        NotImplementedError instead of being written without its negation. A positive one is written as it is, and
+        the backend can't tell whether it has an OR outside parentheses.
+
+        An expansion (|windash, |base64offset) stands for an OR of its values. Positive, it is written as that OR,
+        built here as a ConditionOR with no parent, so that, as with pySigma 2.2.0's
+        convert_condition_field_eq_expansion, it has no parentheses of its own (#16). Negated, it is an AND of its
+        negated values.
         """
+        source = getattr(cond, "source", None)
+        if isinstance(cond.value, SigmaExpansion):
+            values = [ConditionFieldEqualsValueExpression(cond.field, value) for value in cond.value.values]
+            if negated:
+                return self._joined("AND", [self._field_written(value, state, True) for value in values])
+            self._check_field_name(cond.field, source=source)
+            return self._or_written(ConditionOR([*values], source), state)
         # pySigma's CIDR conversion (convert_condition_field_eq_val_cidr in pySigma 2.2.0)
         # writes cond.field without calling escape_and_quote_field, so check the field name
         # here, before any value-specific method runs. A condition that pySigma or this backend
         # builds during conversion, such as one value of a windash expansion, has no "source" attribute.
-        self._check_field_name(cond.field, source=getattr(cond, "source", None))
+        self._check_field_name(cond.field, source=source)
         condition = self._field_condition(cond, state)
         if isinstance(condition, (_Comparison, _BoolComparison, _AnyOf, _AllOf, _FunctionCall)):
-            return condition.text(negated)
+            return _Written(condition.text(negated), "NOT" if negated else "", False)
         if negated:
             raise NotImplementedError(
                 f"A negated {type(cond.value).__name__} condition isn't supported by the SecOps backend"
             )
-        return condition
+        return _Written(condition, "", True)
 
     def _field_condition(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
@@ -598,20 +653,19 @@ class SecOpsBackend(TextQueryBackend):
         """Write a field condition for each value type pySigma 2.2.0 has (see its convert_condition_field_eq_val).
 
         A field whose kind of value (see value_type in field_types.py) has a writer in _TYPED_WRITERS goes to that
-        writer first, for every value type except an expansion and a query expression: an enum field to
+        writer first, for every value type except a query expression: an enum field to
         _enum_condition, a numeric field to _number_condition and a bool field to _bool_condition. A number or a
         comparison on a string field (or a grouped field whose members are all strings) goes to
         _number_on_string_field. For other fields: strings, numbers, regular expressions, comparisons, null and
         exists become a _Comparison, and CIDR values a _FunctionCall. The other types keep pySigma's writers, which
         return plain text or raise: a boolean or a field reference raises NotImplementedError, because the backend
-        defines no template for them, a query expression returns its text, and an expansion returns an OR of its
-        values.
+        defines no template for them, and a query expression returns its text. An expansion never gets here:
+        _field_written writes it as an OR of its values, each of which comes back here.
         """
         value = cond.value
         typed = self._typed_field_type(cond.field)
-        if typed is not None and not isinstance(value, (SigmaExpansion, SigmaQueryExpression)):
-            # An expansion (|windash, |base64offset) is written by pySigma as an OR of its values, each of which
-            # comes back here and takes this branch. A query expression is text the operator's pipeline supplies.
+        if typed is not None and not isinstance(value, SigmaQueryExpression):
+            # A query expression is text the operator's pipeline supplies.
             return self._TYPED_WRITERS[typed.kind](self, cond, typed)
         if isinstance(value, SigmaCasedString):
             return self._convert_field_eq_str(cond, case_sensitive=True)
@@ -651,10 +705,8 @@ class SecOpsBackend(TextQueryBackend):
             return self.convert_condition_field_eq_field(cond, state)
         if isinstance(value, SigmaQueryExpression):
             return self.convert_condition_field_eq_query_expr(cond, state)
-        if isinstance(value, SigmaExpansion):
-            return self.convert_condition_field_eq_expansion(cond, state)
-        # Only a value type that pySigma 2.2.0 doesn't have gets here. Raising keeps the condition from being
-        # silently left out of the query.
+        # Only a value type that pySigma 2.2.0 doesn't have gets here (an expansion is written by _field_written).
+        # Raising keeps the condition from being silently left out of the query.
         raise NotImplementedError(
             f"A {type(value).__name__} value isn't supported by the SecOps backend (field {cond.field!r})"
         )
@@ -672,7 +724,7 @@ class SecOpsBackend(TextQueryBackend):
         decide_convert_condition_as_in_expression send every string list down the one-comparison-per-value path,
         which changes the output of lists (#28, #18). Here only a single number is handled; a list of numbers keeps
         the list writers. A grouped field whose members are all strings (value_kind says "string") takes this
-        branch too. Negation stays in convert_condition_field_eq_val, which writes the opposite operator.
+        branch too. Negation stays in _field_written, which writes the opposite operator.
 
         The digits written are the number's digits as pySigma read it, which match the rule's text for a plain
         decimal number. Where they can't, a single number is rejected with a message that says to quote it: a whole
@@ -730,9 +782,8 @@ class SecOpsBackend(TextQueryBackend):
         kind has a writer in _TYPED_WRITERS (an enum, numeric or bool field) is never written as a value list, because
         the list writers write a regular expression, which SecOps rejects on an enum field (#79), on a numeric field
         (#83) and on a bool field (#93). The OR or AND is written as its separate conditions instead, each through that
-        kind's writer. This method is the only way to the list writers: pySigma 2.2.0's convert_condition and this
-        backend's _negation_of call them only when it returns True (_positive also asks it, to tell how the text was
-        written).
+        kind's writer. This method is the only way to the list writers: this backend's _written and _negation_of call
+        them only when it returns True.
         """
         if not super().decide_convert_condition_as_in_expression(cond, state):
             return False
@@ -1245,68 +1296,152 @@ class SecOpsBackend(TextQueryBackend):
         "bool": _bool_condition,
     }
 
-    def convert_condition_or(self, cond: ConditionOR, state: ConversionState) -> str | DeferredQueryExpression | None:
-        """Conversion of OR conditions.
+    def convert_condition(
+        self,
+        cond: ConditionItem | ConditionFieldEqualsValueExpression | ConditionValueExpression | None,
+        state: ConversionState,
+    ) -> str | DeferredQueryExpression:
+        """Write a condition, or None for one that a pipeline removed entirely. The text comes from _written.
 
-        A part that a pipeline removed (see _negation_of) is left out, and an OR with no parts left is None, as in
-        pySigma 2.2.0's version.
+        pySigma 2.2.0's convert_rule calls this once for each of the rule's conditions, with a new ConversionState for
+        each, and then finish_query with the same state. The result is kept on the state for finish_query (see
+        _WRITTEN_ATTRIBUTE). The backend's own writers don't call this method for the parts of a condition; if
+        something did, the outermost call would still set the state last.
         """
-        joiner = self.token_separator + self.or_token + self.token_separator
-        parts = [
-            converted
-            for converted in (
-                (
-                    self.convert_condition(arg, state)
-                    if self.compare_precedence(cond, arg)
-                    else self.convert_condition_group(arg, state)
-                )
-                for arg in cond.args
-            )
-            if converted is not None and not isinstance(converted, DeferredQueryExpression)
-        ]
-        if not parts:
-            return None
-        converted = joiner.join(parts)
+        written = self._written(cond, state)
+        setattr(state, self._WRITTEN_ATTRIBUTE, written)
+        # pySigma annotates the result as never None, but its own convert_condition returns None for a removed
+        # condition, and convert_rule checks for it.
+        return None if written is None else written.text  # pyright: ignore[reportReturnType]
 
-        # Don't group OR conditions if they do not have a parent, i.e. we are at the root level of a detection
-        # See backend test `test_secops_or_expression_parens` for example
-        if cond.parent is None:
-            return converted
-        return self.group_expression.format(expr=converted)
+    # Name of the plain Python attribute of a ConversionState that holds the _Written result of the whole condition.
+    _WRITTEN_ATTRIBUTE: ClassVar[str] = "_secops_written"
+
+    def finish_query(self, rule: SigmaRule | SigmaCorrelationRule, query: Any, state: ConversionState) -> Any:
+        """Finish the query as pySigma 2.2.0 does, and record its text when it has no OR outside parentheses (#102).
+
+        pySigma's convert_rule calls this after convert_condition, with the same state, for each condition that
+        wrote a query. The text is recorded on the rule (grouping.py) only when the condition's _Written has
+        bare_or false and pySigma's finish_query returned exactly its text, so a query template or deferred parts
+        that change the text keep the parentheses. The postprocessing steps then leave the parentheses out only
+        for a query that still has exactly that text.
+        """
+        finished = super().finish_query(rule, query, state)
+        written = getattr(state, self._WRITTEN_ATTRIBUTE, None)
+        if (
+            isinstance(rule, SigmaRule)
+            and isinstance(written, _Written)
+            and not written.bare_or
+            and finished == written.text
+        ):
+            record_query_without_bare_or(rule, finished)
+        return finished
+
+    def convert_condition_or(self, cond: ConditionOR, state: ConversionState) -> str | DeferredQueryExpression | None:
+        """Write an OR condition. The text comes from _or_written."""
+        written = self._or_written(cond, state)
+        return None if written is None else written.text
 
     def convert_condition_and(self, cond: ConditionAND, state: ConversionState) -> str | DeferredQueryExpression | None:
-        """Conversion of AND conditions.
-
-        A NOT argument is written through _negation_of, and put in parentheses only when its text is an OR.
-        No other argument is put in parentheses here: with this backend's precedence tuple, compare_precedence
-        is true for every argument of an AND except a NOT, and an OR argument adds its own parentheses
-        (see convert_condition_or). A part that a pipeline removed is left out, and an AND with no parts left is
-        None, as in pySigma 2.2.0's version.
-        """
-        joiner = self.token_separator + self.and_token + self.token_separator
-        parts: list[str] = []
-        for arg in cond.args:
-            if isinstance(arg, ConditionNOT):
-                written = self._negation_of(arg.args[0], state)
-                converted = None if written is None else self._grouped_in("AND", written)
-            else:
-                converted = self.convert_condition(arg, state)
-            if converted is not None and not isinstance(converted, DeferredQueryExpression):
-                parts.append(converted)
-        return joiner.join(parts) if parts else None
+        """Write an AND condition. The text comes from _and_written."""
+        written = self._and_written(cond, state)
+        return None if written is None else written.text
 
     def convert_condition_not(self, cond: ConditionNOT, state: ConversionState) -> str | None:
         """Write a NOT condition.
 
         The backend never writes NOT in front of a group: _negation_of rewrites the negated condition so that
         each negation applies to a single field condition or value list. Every NOT goes through _negation_of,
-        from here or from convert_condition_and, which writes a NOT argument itself because it needs to know
-        whether the result is an OR. The text is returned without parentheses around it; convert_condition_or
-        adds them through convert_condition_group, and at the top of the query none are needed. A negated
-        condition that a pipeline removed entirely is None.
+        from _written or from _and_written, which writes a NOT argument itself because it needs to know
+        whether the result is an OR. The text is returned without parentheses around it; _or_written
+        adds them, and at the top of the query none are needed. A negated condition that a pipeline removed
+        entirely is None.
         """
         written = self._negation_of(cond.args[0], state)
         return None if written is None else written.text
+
+    def _written(
+        self,
+        cond: ConditionItem | ConditionFieldEqualsValueExpression | ConditionValueExpression | None,
+        state: ConversionState,
+    ) -> _Written | None:
+        """Write cond as it is, with the operator at its top level and whether it has an OR outside parentheses.
+
+        This is the one writer for every part of a condition: convert_condition and the convert_condition_* methods
+        return the text it gives. A NOT goes to _negation_of, an AND or OR to the list writers (when
+        decide_convert_condition_as_in_expression says so) or to _and_written and _or_written, and a field condition
+        to _field_written. A value without a field, and anything else, goes to pySigma 2.2.0's convert_condition,
+        which writes a query expression through convert_condition_val, rejects every other keyword, and raises
+        TypeError for a type it doesn't know; the backend can't tell whether that text has an OR outside
+        parentheses. A condition that a pipeline removed (None) is None.
+        """
+        if isinstance(cond, ConditionNOT):
+            return self._negation_of(cond.args[0], state)
+        if isinstance(cond, ConditionAND | ConditionOR):
+            if self.decide_convert_condition_as_in_expression(cond, state):
+                # One "field = /a|b/ nocase" comparison.
+                return _Written(cast(str, self.convert_condition_as_in_expression(cond, state)), "", False)
+            if isinstance(cond, ConditionAND):
+                return self._and_written(cond, state)
+            return self._or_written(cond, state)
+        if isinstance(cond, ConditionFieldEqualsValueExpression):
+            return self._field_written(cond, state, negated=False)
+        converted = super().convert_condition(cond, state)
+        if converted is None:
+            return None
+        # This backend writes no deferred expressions (the parts pySigma adds after the main query), so the
+        # result is text.
+        return _Written(cast(str, converted), "", True)
+
+    def _or_written(self, cond: ConditionOR, state: ConversionState) -> _Written | None:
+        """Write an OR condition.
+
+        An AND or NOT argument is put in parentheses (pySigma's compare_precedence is false for it). An OR with no
+        parent, at the top of the query or built for an expansion, is written without parentheses of its own, and
+        with more than one part its text has an OR outside parentheses; any other OR writes its own parentheses
+        (see test_secops_or_expression_parens). A part that a pipeline removed (see _negation_of) is left out, and
+        an OR with no parts left is None, as in pySigma 2.2.0's version.
+        """
+        parts: list[tuple[str, bool]] = []
+        for arg in cond.args:
+            written = self._written(arg, state)
+            if written is None:
+                continue
+            if self.compare_precedence(cond, arg):
+                parts.append((written.text, written.bare_or))
+            else:
+                parts.append((self.group_expression.format(expr=written.text), False))
+        if not parts:
+            return None
+        converted = (self.token_separator + self.or_token + self.token_separator).join(text for text, _ in parts)
+        if cond.parent is None:
+            return _Written(converted, "OR", len(parts) > 1 or parts[0][1])
+        return _Written(self.group_expression.format(expr=converted), "OR", False)
+
+    def _and_written(self, cond: ConditionAND, state: ConversionState) -> _Written | None:
+        """Write an AND condition.
+
+        A NOT argument is written through _negation_of, and put in parentheses only when its text is an OR.
+        No other argument is put in parentheses here: with this backend's precedence tuple, compare_precedence
+        is true for every argument of an AND except a NOT, and an OR argument adds its own parentheses
+        (see _or_written), except one built for an expansion (#16). The text has an OR outside parentheses when
+        any part's text does. A part that a pipeline removed is left out, and an AND with no parts left is
+        None, as in pySigma 2.2.0's version.
+        """
+        parts: list[tuple[str, bool]] = []
+        for arg in cond.args:
+            if isinstance(arg, ConditionNOT):
+                written = self._negation_of(arg.args[0], state)
+                if written is not None:
+                    parts.append(self._grouped_in("AND", written))
+            else:
+                written = self._written(arg, state)
+                if written is not None:
+                    parts.append((written.text, written.bare_or))
+        if not parts:
+            return None
+        converted = (self.token_separator + self.and_token + self.token_separator).join(text for text, _ in parts)
+        return _Written(converted, "AND", any(bare_or for _, bare_or in parts))
 
     def _negation_of(
         self,
@@ -1318,10 +1453,9 @@ class SecOpsBackend(TextQueryBackend):
         - NOT (a AND b) becomes (NOT a) OR (NOT b), and NOT (a OR b) becomes (NOT a) AND (NOT b) (De Morgan's
           laws), applied again to each part.
         - NOT (NOT a) becomes a.
-        - A negated expansion (such as |windash), which stands for an OR of its values, becomes an AND of the
-          negated values.
-        - A negated field condition is written by convert_condition_field_eq_val, and a negated value list by
-          convert_condition_as_in_not_expression.
+        - A negated field condition, including an expansion (such as |windash), is written by _field_written, and
+          a negated value list by convert_condition_as_in_not_expression, as one != comparison per value in
+          parentheses.
         - A condition that a pipeline removed (None, left by DropDetectionItemTransformation) is None, and so is
           an AND or OR whose parts were all removed. pySigma 2.2.0 leaves a removed condition out of the query
           whether or not it is negated (its convert_condition_not returns None for one), and the backend does
@@ -1331,12 +1465,9 @@ class SecOpsBackend(TextQueryBackend):
         if cond is None:
             return None
         if isinstance(cond, ConditionNOT):
-            return self._positive(cond.args[0], state)
+            return self._written(cond.args[0], state)
         if isinstance(cond, ConditionFieldEqualsValueExpression):
-            if isinstance(cond.value, SigmaExpansion):
-                values = [ConditionFieldEqualsValueExpression(cond.field, value) for value in cond.value.values]
-                return self._joined("AND", [self._negation_of(value, state) for value in values])
-            return _Written(self.convert_condition_field_eq_val(cond, state, negated=True), "NOT")
+            return self._field_written(cond, state, negated=True)
         if isinstance(cond, ConditionValueExpression):
             # Every keyword except a query expression raises NotImplementedError here (see
             # convert_condition_val). A query expression is plain text, which can't be negated.
@@ -1346,59 +1477,37 @@ class SecOpsBackend(TextQueryBackend):
             )
         if isinstance(cond, ConditionOR):
             if self.decide_convert_condition_as_in_expression(cond, state):
-                return _Written(self.convert_condition_as_in_not_expression(cond, state), "NOT")
+                return _Written(self.convert_condition_as_in_not_expression(cond, state), "NOT", False)
             return self._joined("AND", [self._negation_of(arg, state) for arg in cond.args])
         if isinstance(cond, ConditionAND):
             return self._joined("OR", [self._negation_of(arg, state) for arg in cond.args])
         # Only a condition type that pySigma 2.2.0 doesn't have gets here.
         raise NotImplementedError(f"A negated {type(cond).__name__} condition isn't supported by the SecOps backend")
 
-    def _positive(
-        self,
-        cond: ConditionItem | ConditionFieldEqualsValueExpression | ConditionValueExpression | None,
-        state: ConversionState,
-    ) -> _Written | None:
-        """Write cond as it is, the result of cancelling a double negation, with the operator at its top level.
-
-        A condition that a pipeline removed is None, as in _negation_of.
-        """
-        if isinstance(cond, ConditionNOT):
-            return self._negation_of(cond.args[0], state)
-        converted = self.convert_condition(cond, state)
-        if converted is None:
-            return None
-        # This backend writes no deferred expressions (the parts pySigma adds after the main query), so the
-        # result is text.
-        text = cast(str, converted)
-        if isinstance(cond, (ConditionAND, ConditionOR)) and not self.decide_convert_condition_as_in_expression(
-            cond, state
-        ):
-            return _Written(text, "AND" if isinstance(cond, ConditionAND) else "OR")
-        if isinstance(cond, ConditionFieldEqualsValueExpression) and isinstance(cond.value, SigmaExpansion):
-            # pySigma writes an expansion as an OR of its values, without parentheses (#16).
-            return _Written(text, "OR")
-        return _Written(text, "")
-
-    def _grouped_in(self, operator: Literal["AND", "OR"], part: _Written) -> str:
-        """The text of part, in parentheses where it is one argument of an AND or OR (operator).
+    def _grouped_in(self, operator: Literal["AND", "OR"], part: _Written) -> tuple[str, bool]:
+        """The text of part, in parentheses where it is one argument of an AND or OR (operator), and its bare_or.
 
         In an AND, a part whose text is an OR needs them. In an OR, an AND or a negated condition gets them,
-        as convert_condition_or does for an AND or NOT argument; they aren't needed there, but keep the output
-        in the same style.
+        as _or_written does for an AND or NOT argument; they aren't needed there, but keep the output
+        in the same style. Text in parentheses has no OR outside them.
         """
         needs_group = part.top == "OR" if operator == "AND" else part.top in ("AND", "NOT")
-        return self.group_expression.format(expr=part.text) if needs_group else part.text
+        if needs_group:
+            return self.group_expression.format(expr=part.text), False
+        return part.text, part.bare_or
 
     def _joined(self, operator: Literal["AND", "OR"], parts: list[_Written | None]) -> _Written | None:
         """Join parts with an AND or OR (operator), adding parentheses where _grouped_in needs them.
 
-        Parts that a pipeline removed (None) are left out; with none left, the result is None.
+        The text has an OR outside parentheses when it is an OR of more than one part, or when any part's text
+        has one. Parts that a pipeline removed (None) are left out; with none left, the result is None.
         """
-        kept = [part for part in parts if part is not None]
-        if not kept:
+        grouped = [self._grouped_in(operator, part) for part in parts if part is not None]
+        if not grouped:
             return None
         joiner = self.token_separator + (self.and_token if operator == "AND" else self.or_token) + self.token_separator
-        return _Written(joiner.join(self._grouped_in(operator, part) for part in kept), operator)
+        bare_or = (operator == "OR" and len(grouped) > 1) or any(part_bare_or for _, part_bare_or in grouped)
+        return _Written(joiner.join(text for text, _ in grouped), operator, bare_or)
 
     def _convert_field_eq_str(self, cond: ConditionFieldEqualsValueExpression, case_sensitive: bool) -> _Comparison:
         """Write a field = string value condition, for |cased values (case_sensitive) and all other strings.

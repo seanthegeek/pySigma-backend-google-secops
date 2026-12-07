@@ -18,6 +18,7 @@ from sigma.pipelines.secops.transformations import (
 )
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.rule import SigmaRule
+from tests.query_oracle import query_line
 
 RULE = """
 title: t
@@ -53,10 +54,13 @@ def _expected(filter_types: list[str], query_default: str, query_yara_l: str) ->
     """The whole expected output of both formats, for a rule with the given filter and query."""
     default = " OR ".join(f'metadata.event_type = "{name}"' for name in filter_types)
     yara_l = " OR ".join(f'$event1.metadata.event_type = "{name}"' for name in filter_types)
+    if len(filter_types) > 1:
+        default, yara_l = f"({default})", f"({yara_l})"
     return {
-        "default": [f"({default}) AND ({query_default})"],
+        "default": [f"{default} AND {query_line(query_default)}"],
         "yara_l": [
-            f'\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n\n  events:\n    ({yara_l})\n    ({query_yara_l})'
+            f'\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n    status = "test"\n\n'
+            f"  events:\n    {yara_l}\n    {query_line(query_yara_l)}"
             "\n\n  condition:\n    $event1\n}\n    "
         ],
     }
@@ -132,8 +136,8 @@ def test_without_the_filter_only_the_converted_value_is_written(output_format):
     expected = {
         "default": [f'metadata.event_type = "REGISTRY_DELETION" AND {KEY}'],
         "yara_l": [
-            '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n\n  events:\n'
-            f'    ($event1.metadata.event_type = "REGISTRY_DELETION" AND $event1.{KEY})'
+            '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n'
+            f'    $event1.metadata.event_type = "REGISTRY_DELETION" AND $event1.{KEY}'
             "\n\n  condition:\n    $event1\n}\n    "
         ],
     }
@@ -239,6 +243,7 @@ def test_a_negated_event_type_is_not_supported(rule, output_format):
 def test_a_negated_test_of_another_field_is_not_affected(output_format):
     rule = """
 title: t
+status: test
 logsource: {category: registry_set, product: windows}
 detection:
     selection:
@@ -396,7 +401,7 @@ def test_a_rule_converted_twice_gives_the_same_output():
     backend = SecOpsBackend(secops_udm_pipeline())
     collection = SigmaCollection.from_yaml(RULE.format(category="registry_set", value="SetValue"))
     expected = [
-        f'(metadata.event_type = "REGISTRY_MODIFICATION") AND (metadata.event_type = "REGISTRY_MODIFICATION" AND {KEY})'
+        f'metadata.event_type = "REGISTRY_MODIFICATION" AND metadata.event_type = "REGISTRY_MODIFICATION" AND {KEY}'
     ]
     assert backend.convert(collection) == expected
     assert backend.convert(collection) == expected
@@ -431,6 +436,7 @@ SIGMAHQ_SHAPES = {
     "add": (
         """
 title: t
+status: test
 logsource: {product: windows, category: registry_add}
 detection:
     selection:
@@ -452,6 +458,7 @@ detection:
     "recycle": (
         """
 title: t
+status: test
 logsource: {product: windows, category: registry_event}
 detection:
     selection_create:
@@ -472,6 +479,7 @@ detection:
     "minint": (
         """
 title: t
+status: test
 logsource: {product: windows, category: registry_event}
 detection:
     selection:
@@ -490,6 +498,7 @@ detection:
     "mstsc": (
         """
 title: t
+status: test
 logsource: {product: windows, category: registry_delete}
 detection:
     selection1:

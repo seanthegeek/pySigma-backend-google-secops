@@ -21,6 +21,7 @@ from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaRuleLocation
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.pipelines.secops.field_types import udm_field_type
+from tests.query_oracle import query_line
 
 FORMATS = pytest.mark.parametrize("output_format", ["default", "yara_l"])
 CONDITIONS = ["sel", "not sel", "other and sel", "other or not sel"]
@@ -40,8 +41,8 @@ detection:
 """
 
 YARA_L = (
-    '\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n\n  events:\n'
-    '    ($event1.metadata.event_type = "NETWORK_CONNECTION")\n    ({query})'
+    '\nrule sigma_t {{\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n'
+    '    $event1.metadata.event_type = "NETWORK_CONNECTION"\n    {query}'
     "\n\n  condition:\n    $event1\n}}\n    "
 )
 
@@ -58,8 +59,10 @@ def _convert(sel: str, condition: str, output_format: str) -> str:
 
 def _expected(query: str, output_format: str) -> str:
     if output_format == "default":
-        return f'(metadata.event_type = "NETWORK_CONNECTION") AND ({query})'
-    return YARA_L.format(query=re.sub(r"\b(network\.is_proxy|principal\.user\.userid)\b", r"$event1.\1", query))
+        return f'metadata.event_type = "NETWORK_CONNECTION" AND {query_line(query)}'
+    return YARA_L.format(
+        query=query_line(re.sub(r"\b(network\.is_proxy|principal\.user\.userid)\b", r"$event1.\1", query))
+    )
 
 
 def _under(condition: str, positive: str, negated: str) -> str:
@@ -119,8 +122,8 @@ def test_all_modifier_joins_the_values_with_and(condition: str, output_format: s
 def test_yara_l_query_for_a_negated_bool_in_full() -> None:
     # One case written out without the helpers above.
     assert _convert(f"{B}: true", "other or not sel", "yara_l") == (
-        '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n\n  events:\n'
-        '    ($event1.metadata.event_type = "NETWORK_CONNECTION")\n'
+        '\nrule sigma_t {\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n'
+        '    $event1.metadata.event_type = "NETWORK_CONNECTION"\n'
         '    ($event1.principal.user.userid = "alice" nocase OR ($event1.network.is_proxy = false))'
         "\n\n  condition:\n    $event1\n}\n    "
     )

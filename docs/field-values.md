@@ -7,7 +7,7 @@ How the backend converts the values of particular Sigma fields, one `##` section
 Sysmon registry events have a field named `EventType` (`SetValue`, `CreateKey` and so on). For a rule with the
 `registry` field mappings, its values are replaced with UDM event types, because the `registry` group maps the field
 to `metadata.event_type`, which only holds UDM names. A `registry_set` rule with `EventType: SetValue` therefore gets
-`(metadata.event_type = "REGISTRY_MODIFICATION") AND (metadata.event_type = "REGISTRY_MODIFICATION" AND ...)`.
+`metadata.event_type = "REGISTRY_MODIFICATION" AND metadata.event_type = "REGISTRY_MODIFICATION" AND ...`.
 How a rule gets the `registry` field mappings is on [Field mappings](field-mappings.md).
 
 - `CreateKey` and `CreateValue` become `REGISTRY_CREATION`.
