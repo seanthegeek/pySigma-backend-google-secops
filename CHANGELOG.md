@@ -57,10 +57,12 @@ by AttackIQ as `pysigma-backend-secops`.
   - `tags` still lists every tag as written. Other ATT&CK IDs (groups, software, data sources, mitigations,
     assets), unknown `attack.` names and tags from other namespaces appear only there;
   - each key writes only the types it can hold, and any other value raises `SigmaTransformationError` naming the
-    field, also when the value is `0`, `False` or `[]`: `id` accepts a UUID or text, `description`, `author`, `name`,
-    `taxonomy` and `license` text, `status` and `severity` (the rule's `level`) a Sigma value or text, `date` and
-    `modified` a date or text, `references` and `false_positives` lists of text or numbers (not `true` or `false`),
-    `tags` a list of tags or text, and `fields` and `scope` lists of text.
+    field. A falsy value of the wrong type (`0`, `False`, `{}`) raises too, rather than leaving the line out; an empty
+    list is valid and leaves the line out. The rule's `id` accepts a UUID or text; `description`, `author`, `name`,
+    `taxonomy` and `license` text; `status` and `level` a Sigma value or text; `date` and `modified` a date or text;
+    `references` and `falsepositives` lists of text or numbers (not `true` or `false`); `tags` a list of text or of
+    tags whose namespace and name are text; `related` items with a UUID id and a related type; and `fields` and
+    `scope` lists of text.
 
   The tactic names are the 12 in the Sigma tags appendix, plus `reconnaissance` (TA0043), `resource-development`
   (TA0042), `stealth` (TA0005, MITRE's current name for what the appendix calls `defense-evasion`) and

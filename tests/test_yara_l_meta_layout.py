@@ -7,6 +7,7 @@ the tests don't share a mistake with the table in the code.
 import dataclasses
 import datetime
 import re
+import uuid
 from typing import Any
 
 import pytest
@@ -16,7 +17,7 @@ from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaRuleLocation, SigmaTransformationError
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.pipelines.secops.postprocessing import ATTACK_TACTIC_IDS, YaraLPostprocessingTransformation
-from sigma.rule import SigmaRelated, SigmaRule, SigmaRuleTag
+from sigma.rule import SigmaRelated, SigmaRelatedItem, SigmaRelatedType, SigmaRule, SigmaRuleTag
 from tests.test_yara_l_meta import _OUTPUT, _convert, _expected, _meta_block, _parse, _rule_dict
 
 # Sigma tags appendix slug -> MITRE ATT&CK enterprise tactic ID, from
@@ -622,15 +623,17 @@ def test_tag_read_from_its_text(tag, meta_lines):
 
 
 @pytest.mark.parametrize(
-    ("name", "shown"),
-    [pytest.param(5, "5", id="int-name"), pytest.param(None, "None", id="none-name")],
+    ("name", "type_name"),
+    [pytest.param(5, "int", id="int-name"), pytest.param(None, "NoneType", id="none-name")],
 )
-def test_tag_with_a_non_string_name_is_only_in_tags(name, shown):
-    """A name that isn't text used to raise AttributeError; the tag is written in tags and counts for nothing else."""
+def test_tag_with_a_non_string_name_is_rejected(name, type_name):
+    """A name that isn't text used to be written in tags as str() of the tag (#141); it is rejected now."""
     collection = _parse()
     collection.rules[0].tags = [SigmaRuleTag("attack", name), SigmaRuleTag("attack", "execution")]
-    assert _convert(collection) == _expected(
-        "hostile_meta", [TITLE, _tags_line(f"attack.{shown}", "attack.execution"), '    tactic = "TA0002"']
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        _convert(collection)
+    assert excinfo.value.args == (
+        f"Rule field 'tags' must be a list of tags or strings, but has a tag whose name is a {type_name}",
     )
 
 
@@ -660,6 +663,7 @@ WRONG_TYPES = [
     pytest.param([], "list", id="empty-list"),
     pytest.param(["a", "b"], "list", id="list"),
     pytest.param({"a": "b"}, "dict", id="dict"),
+    pytest.param({}, "dict", id="empty-dict"),
     pytest.param(datetime.date(2024, 1, 2), "date", id="date"),
 ]
 
@@ -825,3 +829,62 @@ def test_meta_line_writes_only_text(value, type_name, tmp_path):
     assert excinfo.value.args == (f"Meta value for 'author' must be a string, not {type_name}",)
     assert excinfo.value.source == source
     assert YaraLPostprocessingTransformation._meta_line("author", "a", source) == '    author = "a"'
+
+
+@pytest.mark.parametrize(
+    ("tag", "message"),
+    [
+        pytest.param(
+            SigmaRuleTag(["a"], {"b": 1}),  # type: ignore[arg-type]
+            "Rule field 'tags' must be a list of tags or strings, but has a tag whose namespace is a list",
+            id="namespace-list",
+        ),
+        pytest.param(
+            SigmaRuleTag("attack", 5),  # type: ignore[arg-type]
+            "Rule field 'tags' must be a list of tags or strings, but has a tag whose name is a int",
+            id="name-int",
+        ),
+    ],
+)
+def test_tag_with_a_part_that_is_not_text_is_rejected(tag, message):
+    collection = _parse()
+    mixed: list[Any] = [tag]
+    collection.rules[0].tags = mixed
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        _convert(collection)
+    assert excinfo.value.args == (message,)
+
+
+@pytest.mark.parametrize(
+    ("item", "message"),
+    [
+        pytest.param(
+            SigmaRelatedItem(["a"], {"b": 1}),  # type: ignore[arg-type]
+            "Rule field 'related' must have items whose id is a UUID, but has one that is a list",
+            id="id-list",
+        ),
+        pytest.param(
+            SigmaRelatedItem(uuid.UUID(int=1), "derived"),  # type: ignore[arg-type]
+            "Rule field 'related' must have items whose type is a related type, but has one that is a str",
+            id="type-str",
+        ),
+        pytest.param(
+            SigmaRelatedItem("abc", SigmaRelatedType.DERIVED),  # type: ignore[arg-type]
+            "Rule field 'related' must have items whose id is a UUID, but has one that is a str",
+            id="id-str",
+        ),
+    ],
+)
+def test_related_item_with_a_part_of_the_wrong_type_is_rejected(item, message):
+    collection = _parse()
+    collection.rules[0].related = SigmaRelated(related=[item])
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        _convert(collection)
+    assert excinfo.value.args == (message,)
+
+
+def test_related_with_a_bad_id_or_type_kept_by_collect_errors_is_rejected():
+    collection = _parse(collect_errors=True, related=[{"id": "nope", "type": "bogus"}])
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        _convert(collection)
+    assert excinfo.value.args == ("Rule field 'related' must be parsed related rules (a SigmaRelated), not list",)

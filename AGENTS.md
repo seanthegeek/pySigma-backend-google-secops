@@ -803,11 +803,13 @@ These rules come from bugs that reviews found in this package.
     `taxonomy`,
     `license`, `description`, `author`) accept only a `str`, `id` a `UUID` or a `str`, `status` a `SigmaStatus` or a
     `str`, `level` a `SigmaLevel` or a `str`, `date` and `modified` a date or a `str`, and `related` only a
-    `SigmaRelated` of `SigmaRelatedItem`s. List items must be a `str`, a `SigmaRuleTag` or a `str` for `tags`, and a
-    `str`, `int` or `float` (never a `bool`) for `references` and `falsepositives`. A value of another type, such as
+    `SigmaRelated` of `SigmaRelatedItem`s with a `UUID` id and a `SigmaRelatedType` type. List items: `fields` and
+    `scope` take a `str`; `references` and `falsepositives` take a `str`, `int` or `float`, never a `bool`; `tags`
+    take a `str` or a `SigmaRuleTag` whose `namespace` and `name` are both `str`. A value of another type, such as
     the raw value pySigma keeps under `collect_errors=True`, raises `SigmaTransformationError` naming the field. The
-    type is checked before whether the value is empty, so `0`, `False` and `[]` raise instead of leaving the line out
-    (#141). The keys are fixed names.
+    type of a text, date, id, status or level key is checked before whether the value is empty, so a falsy value of
+    the wrong type (`0`, `False`, `[]`, `{}`) raises instead of leaving the line out; an empty list is valid for a
+    list key and leaves its line out (#141). The keys are fixed names.
   - `_rule_name` builds the rule name from the title: lower-cased, each run of characters other than ASCII letters,
     digits and `_` replaced by one `_`, and `_` removed from both ends. It adds `sigma_` in front when the result is
     empty, starts with a digit or has no `_` (a one-word name could be a YARA-L keyword). The name always matches

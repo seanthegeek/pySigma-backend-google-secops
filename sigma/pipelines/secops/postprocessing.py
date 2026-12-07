@@ -8,7 +8,15 @@ from sigma.exceptions import SigmaRuleLocation, SigmaTransformationError
 from sigma.pipelines.secops.grouping import has_no_bare_or
 from sigma.pipelines.secops.quoting import LINE_BREAK_CHARS, quoted_string
 from sigma.processing.postprocessing import QueryPostprocessingTransformation
-from sigma.rule import SigmaLevel, SigmaRelated, SigmaRelatedItem, SigmaRule, SigmaRuleTag, SigmaStatus
+from sigma.rule import (
+    SigmaLevel,
+    SigmaRelated,
+    SigmaRelatedItem,
+    SigmaRelatedType,
+    SigmaRule,
+    SigmaRuleTag,
+    SigmaStatus,
+)
 
 # UDM event type names are upper-case letters, digits and underscores only.
 _EVENT_TYPE_NAME = re.compile(r"[A-Z0-9_]+")
@@ -120,8 +128,9 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
     output in two places only: the rule name, built by _rule_name, and the meta values, each
     written by _meta_line. _meta_line writes only text, so each key's value is checked and turned into
     text first, and a value of a type its key can't write raises SigmaTransformationError naming the
-    field. The type is checked before whether the value is empty, so 0, False and [] raise instead of
-    leaving the line out.
+    field. For a text, date, id, status or level key the type is checked before whether the value is empty,
+    so a falsy value of the wrong type (0, False, [] or {}) raises instead of leaving the line out. An empty
+    list is valid for a list key and leaves its line out.
     """
 
     # The item types of a list of text or numbers (references, falsepositives). A bool is excluded in _list_field.
@@ -146,7 +155,7 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         taxonomy = self._text_field(rule, "taxonomy")
         if taxonomy and taxonomy != "sigma":
             meta.append(("taxonomy", taxonomy))
-        # Every status except None is checked, so a falsy wrong value (false, 0, []) raises rather than being dropped.
+        # The type is checked first, so a falsy wrong value (false, 0, [], {}) raises rather than being dropped.
         status = self._enum_field(rule, "status", SigmaStatus, "status").lower()
         if status:
             meta.append(("status", status))
@@ -369,7 +378,7 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
 
         pySigma stores a SigmaRelated whose items have a UUID id and a type from a fixed list; with
         collect_errors=True it keeps the raw value of a wrong shape instead. Only a SigmaRelated is written,
-        and each item must have the id and type attributes of SigmaRelatedItem.
+        and each item must be a SigmaRelatedItem whose id is a UUID and whose type is a SigmaRelatedType.
         """
         value: object = rule.related
         if value is None:
@@ -384,6 +393,18 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
             if not isinstance(item, SigmaRelatedItem):
                 raise SigmaTransformationError(
                     f"Rule field 'related' has an item that is a {type(item).__name__}, not a related rule",
+                    source=rule.source,
+                )
+            if not isinstance(item.id, uuid.UUID):
+                raise SigmaTransformationError(
+                    f"Rule field 'related' must have items whose id is a UUID, but has one that is a "
+                    f"{type(item.id).__name__}",
+                    source=rule.source,
+                )
+            if not isinstance(item.type, SigmaRelatedType):
+                raise SigmaTransformationError(
+                    f"Rule field 'related' must have items whose type is a related type, but has one that is a "
+                    f"{type(item.type).__name__}",
                     source=rule.source,
                 )
             pairs.append(f"{item.id} ({item.type})")
@@ -408,6 +429,7 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         - strings for fields and scope;
         - strings or numbers for references and falsepositives, which pySigma accepts numbers in;
         - SigmaRuleTag or strings for tags, which is checked before the tags are read for tactics and techniques.
+          A SigmaRuleTag's namespace and name must both be strings, because str() of the tag joins them.
         """
         value: object = getattr(rule, name)
         if value is None:
@@ -423,6 +445,15 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
                     f"{type(item).__name__}",
                     source=rule.source,
                 )
+            if isinstance(item, SigmaRuleTag):
+                for part in ("namespace", "name"):
+                    part_value: object = getattr(item, part)
+                    if not isinstance(part_value, str):
+                        raise SigmaTransformationError(
+                            f"Rule field {name!r} must be a list of {item_noun}, but has a tag whose {part} is a "
+                            f"{type(part_value).__name__}",
+                            source=rule.source,
+                        )
         return value
 
     @staticmethod
