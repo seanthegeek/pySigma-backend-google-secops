@@ -441,13 +441,12 @@ third. Read the detail page, not only an overview, because overviews leave out e
     characters; in UDM search `NOT` binds tighter than `AND` and `OR`, and `!=` on a repeated field means "no element
     matches"; and in a YARA-L `events:` line, a single parenthesised comparison, `nocase` inside parentheses and
     several event types on one line followed by the query line all compile. Grouped fields in YARA-L (#145, tests
-    G2 to G12, compile only): `$event1.hostname` doesn't compile; a comparison with a quoted string compiled on
-    each of the eight names (`$event1.grouped.hash = "abc" nocase`, `ip`, `hostname`, `user` and `file_path` with
-    `nocase`, `domain` and `email` with `nocase` and `process_id` without it); a regular expression on
-    `grouped.file_path` and on `grouped.hostname`, `!=` on `grouped.user`,
-    `net.ip_in_range_cidr($event1.grouped.ip, "...")` alone and with `NOT`, `$group_hostname =
-    $event1.grouped.hostname` as a `match:` key, and `array_distinct($event1.grouped.hash)` in `outcome:` compiled;
-    other forms on other names weren't tried;
+    G2 to G7 and G11 to G13, compile only; G8 to G10 are open): `$event1.hostname` doesn't compile (T7); each of
+    the eight names compiled in a comparison with a quoted string and `nocase` (G2, G11, G12, and G13 for
+    `$event1.grouped.process_id = "1234" nocase`); a regular expression on `grouped.file_path` and on
+    `grouped.hostname`, `!=` on `grouped.user`, `net.ip_in_range_cidr($event1.grouped.ip, "...")` alone and with
+    `NOT`, `grouped.hostname` as a `match:` key (`$group_hostname = $event1.grouped.hostname`), and
+    `array_distinct($event1.grouped.hash)` in `outcome:` compiled; other forms on other names weren't tried;
     `$event1.grouped.namespace` doesn't ("field "namespace" does not exist, valid fields are: "ip", "domain",
     "hostname", "user", "email", "file_path", "hash", "process_id"").
   - Confirmed by the maintainer: a YARA-L `meta:` key can't repeat, so the backend writes one line per key and joins

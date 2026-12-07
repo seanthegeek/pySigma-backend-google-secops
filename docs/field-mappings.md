@@ -110,14 +110,13 @@ The two output formats write a grouped field differently:
 
 - The `default` format writes the grouped name alone, as UDM search expects: `hash = "abc" nocase`.
 - A YARA-L rule writes it as `$event1.grouped.<name>`: `$event1.grouped.hash = "abc" nocase`. A SecOps tenant
-  rejected `$event1.hostname` and compiled `$event1.grouped.<name>` in a comparison with a quoted string for each
-  of `ip`, `domain`, `hostname`, `user`, `email`, `file_path`, `hash` and `process_id`. Other forms that compiled: a
-  regular expression on `file_path` and on `hostname`, `!=` on `user`, `net.ip_in_range_cidr` (and `NOT` with it) on
-  `ip`, `grouped.hostname` as a `match:` key, and `array_distinct` on `grouped.hash` in
-  `outcome:`. Compiling doesn't show which events a rule matches
+  rejects `$event1.<grouped name>` in a rule and compiles `$event1.grouped.<name>` for the eight names other than
+  `namespace`, in the forms the backend writes. Compile checks show nothing about which events match
   ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55),
-  [#145](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/145)). A rule that writes
-  `grouped.hash` itself is treated as `hash`.
+  [#145](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/145)). A rule that
+  writes `grouped.hash` itself gets the same field type and is left out of `outcome:`, but the pipeline's value
+  steps for `hash` (removing an `MD5|` prefix) apply only to the field named `hash`
+  ([#148](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/148)).
 - SecOps rules have no `grouped.namespace`, so a YARA-L rule that uses `namespace` is rejected with an error that
   names its member fields, `principal.namespace`, `src.namespace` and `target.namespace`. Use one of those instead.
 

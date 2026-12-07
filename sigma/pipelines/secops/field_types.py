@@ -99,18 +99,18 @@ def yara_l_field_name(field_path: str, udm_schema: dict[str, Any]) -> str:
     """The name a YARA-L rule uses for a UDM field, without the ``$event1.`` in front (#145).
 
     A grouped name (a key of the schema's ``GroupedFields``, such as ``hash`` or ``ip``) is a UDM search
-    shortcut: SecOps searches all of the group's member fields for the value. A YARA-L rule doesn't accept
-    ``$event1.hash`` (a tenant check, #55, gave "field "hostname" does not exist" for ``$event1.hostname``), but
-    it does accept ``$event1.grouped.hash``, so a grouped name ``<name>`` is written as ``grouped.<name>``.
-    Every other name is returned as it is.
+    shortcut: SecOps searches all of the group's member fields for the value. SecOps rejects ``$event1.hash`` in
+    a rule, but ``$event1.grouped.hash`` compiles (#55), so a grouped name ``<name>`` is written as
+    ``grouped.<name>``. Every other name is returned as it is.
 
     Two sets of names are used. A name is grouped when it is a key of ``GroupedFields``. It can be written in a
     YARA-L rule only when it is also a key of ``TopLevelFields["grouped"]``, the fields Google's UDM field list
     gives under ``grouped``. A grouped name missing from that second set (``namespace``) raises
     ``SigmaTransformationError`` naming its member fields, whether the rule wrote ``namespace`` or
-    ``grouped.namespace``: a tenant check (#55) rejected ``$event1.grouped.namespace`` with "field "namespace"
-    does not exist, valid fields are: "ip", "domain", "hostname", "user", "email", "file_path", "hash",
-    "process_id"". The message names the bare grouped name in both cases.
+    ``grouped.namespace`` (``$event1.grouped.namespace`` doesn't compile, #55). The message names the bare grouped
+    name in both cases. With the ``secops_udm`` pipeline, a detection field ``grouped.namespace`` is rejected
+    earlier by the UDM field check (``InvalidUDMFieldError``), so this error is seen for ``rule.fields`` or
+    without that pipeline.
 
     ``strip_event_variable`` undoes this, together with the ``$event1.`` prefix.
     """
@@ -130,12 +130,13 @@ def strip_event_variable(field_path: str, udm_schema: dict[str, Any]) -> str:
     """Remove a leading ``$event1.`` (the YARA-L event variable) from a field name, giving the UDM field name.
 
     This undoes the ``yara_l`` output pipeline's renaming, so the backend's typed writers, its error messages and
-    the ``outcome:`` lines see the same name in both output formats. After ``$event1.`` is removed, a remaining
-    ``grouped.<name>``, where ``<name>`` is a key of the schema's ``GroupedFields``, becomes ``<name>``, the name
-    ``yara_l_field_name`` started from. The set used is ``GroupedFields``, not ``TopLevelFields["grouped"]``, so
-    ``namespace`` is included, and error messages name the bare alias even when a rule wrote ``grouped.<name>``
-    (intended, #145: both spellings are the same grouped field in YARA-L). A rule that writes ``grouped.hash``
-    itself is treated the same way in YARA-L, as the grouped name ``hash``.
+    the ``outcome:`` lines see the same name for a grouped alias in both output formats. After ``$event1.`` is
+    removed, a remaining ``grouped.<name>``, where ``<name>`` is a key of the schema's ``GroupedFields``, becomes
+    ``<name>``, the name ``yara_l_field_name`` started from. The set used is ``GroupedFields``, not
+    ``TopLevelFields["grouped"]``, so ``namespace`` is included, and error messages name the bare alias even when a
+    rule wrote ``grouped.<name>`` (intended, #145). A rule that writes ``grouped.hash`` itself is written
+    ``$event1.grouped.hash`` and gets the same field type and no ``outcome:`` line, but the pipeline's value steps
+    for ``hash`` (removing an ``MD5|`` prefix) apply only to the field named ``hash`` (#148).
 
     Other names are returned as they are, so ``udm_field_type(strip_event_variable(name, schema), schema)``
     works for names with and without the prefix. A name without ``$event1.`` is never changed: in the ``default``

@@ -2,11 +2,9 @@
 
 A grouped field (hash, file_path, user, hostname, ip, domain, email, process_id and namespace) is a UDM search
 shortcut that searches all of the group's member fields. The default (UDM search) format writes the grouped name as
-it is. A YARA-L rule doesn't accept $event1.hostname (a tenant check, #55: "field "hostname" does not exist"), but it
-does compile $event1.grouped.<name> in a comparison with a quoted string for eight of the nine names (#55, tests
-G2, G11 and G12; compiling shows nothing about which events match). SecOps rejected $event1.grouped.namespace ("field
-"namespace" does not exist, valid fields are: "ip", "domain", "hostname", "user", "email", "file_path", "hash",
-"process_id""), so namespace is an error in YARA-L.
+it is. SecOps rejects $event1.<grouped name> in a rule and compiles $event1.grouped.<name> for the eight names other
+than namespace, in the forms the backend writes; grouped.namespace doesn't compile, so namespace is an error in YARA-L.
+Compile checks show nothing about which events match. Details are in #55.
 
 Every expected output below is written out in full, not built by the code under test.
 """
@@ -25,8 +23,8 @@ from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaTransf
 from sigma.pipelines.secops import field_types, secops_udm_pipeline
 from sigma.processing.pipeline import ProcessingPipeline
 
-# The eight grouped names that compiled in a comparison with a quoted string under grouped. (#55, tests G2, G11 and
-# G12), in the order of SecOps's error message. Compiling shows nothing about which events match.
+# The eight grouped names that compile under grouped. (#55), in the order of SecOps's error message. Compiling shows
+# nothing about which events match.
 RULE_GROUPED_NAMES = ["ip", "domain", "hostname", "user", "email", "file_path", "hash", "process_id"]
 
 # A log source with no event types, so the query isn't preceded by a metadata.event_type condition.
@@ -175,7 +173,7 @@ def test_meta_fields_and_outcome():
 
 
 @pytest.mark.parametrize("name", ["hash", "grouped.hash"])
-def test_grouped_field_written_out_behaves_like_the_grouped_name_in_yara_l(name: str):
+def test_grouped_field_written_out_gets_the_grouped_name_in_yara_l(name: str):
     output = _convert(f"        {name}: abc", "yara_l", extra=f"fields: [{name}]")
     assert output == _yara_l('$event1.grouped.hash = "abc" nocase', meta='    fields = "$event1.grouped.hash"\n')
 
