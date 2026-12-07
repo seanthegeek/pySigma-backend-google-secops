@@ -211,7 +211,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   field name, which pySigma's field mapping applies to detection fields, field references, `rule.fields` and a
   correlation rule's field names. It takes the name after `$event1.` from `yara_l_field_name` (`field_types.py`), so a
   grouped name (a key of the schema's `GroupedFields`, such as `hash`) is written `$event1.grouped.hash` (#145): a
-  tenant check (#55) rejected `$event1.hostname` and compiled `$event1.grouped.<name>`. A grouped name the schema's
+  tenant check (#55) rejected `$event1.hostname` and compiled `$event1.grouped.<name>` in a comparison for all eight
+  names (see "Settled on a SecOps tenant" for the other forms checked). A grouped name the schema's
   `TopLevelFields["grouped"]` doesn't list (`namespace`) raises `SigmaTransformationError` naming its member fields,
   with the rule file added by the transformation's `apply`. It gets the schema `secops.py` loaded as its
   `udm_schema`. The `default` format writes grouped names as they are.
@@ -247,8 +248,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `network.is_proxy`; a bare assignment of a bool compiles but would fail on a repeated field, which the schema
     doesn't mark. One line per UDM field, up to `MAX_OUTCOME_VARIABLES` (20) lines in all. A rule with no lines gets
     no `outcome:` section. `fields` holds
-    the rule's field names after the pipeline's field mapping, each with `$event1.` in front in YARA-L; a name with
-    no mapping is kept as written, with the prefix. `status` is in
+    the rule's field names after the pipeline's field mapping, each with `$event1.` in front in YARA-L; a grouped
+    name is written `$event1.grouped.<name>`, as `events:` writes it, and a name with no mapping is kept as
+    written, with the prefix. `status` is in
     lower case, `related` is `<id> (<type>)` pairs, `taxonomy` is left out when it is `sigma` (pySigma gives a rule
     with none that value), `modified` is written like `date`, and a key that holds several values (`reference`,
     `tags`, `tactic`, `technique`, `fields`, `false_positives`, `scope`) joins them with `", "`. `logsource` and
@@ -297,14 +299,16 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     writers, its error messages and `_outcome_lines` see the same name in both formats (`grouped.hash` without
     `$event1.` stays as it is). `value_type()` and
     `value_kind()` give a grouped name its members' shared type, and the backend uses them to find enum, numeric,
-    bool and string fields. `INTEGER_MAXIMUMS` and `FLOAT_MAXIMUMS` give each numeric type's largest value;
-  - `validators.py`: UDM field-name checks;
-  - `top_level_fields_of()` in `field_types.py` is the only reader of `TopLevelFields` for a name's first part
-    (#146): the shared noun fields for a name in `Nouns`, the entry for any other event field, and `None` for
-    anything else, including `noun`. `noun` is the schema's internal key for the fields the nouns share, not a
-    field SecOps has, so `noun.hostname` is rejected. `udm_field_type`, `is_valid_udm_field_value` and
-    `utils/compare_udm_schemas.py` (`_first_parts`, `_first_level`) use it; search for another reader with
+    bool and string fields. `INTEGER_MAXIMUMS` and `FLOAT_MAXIMUMS` give each numeric type's largest value.
+    `top_level_fields_of()` is the only reader of `TopLevelFields` for a name's first part (#146): the shared noun
+    fields for a name in `Nouns`, the entry for any other event field, and `None` for anything else, including
+    `noun`, the schema's internal key for the fields the nouns share, not a field SecOps has, so `noun.hostname` is
+    rejected. `udm_field_type`, `is_valid_udm_field_value` and `utils/compare_udm_schemas.py` (`_first_parts`,
+    `_first_level`) use it. Two other readers of `TopLevelFields` don't look up a name's first part:
+    `yara_l_field_name` reads `TopLevelFields["grouped"]`, and `_counts` in `utils/compare_udm_schemas.py` counts
+    the keys, which include the internal `noun`. Search for another reader with
     `grep -rn 'TopLevelFields' sigma utils`;
+  - `validators.py`: UDM field-name checks;
   - `errors.py`: `InvalidUDMFieldError`, a `SigmaTransformationError` that names the field, and the rule file when
     the rule was loaded from a file.
 - `udm_field_schema.json`: the UDM field schema. `utils/get_field_schema_from_docs.py` generates it from Google's
@@ -436,10 +440,11 @@ third. Read the detail page, not only an overview, because overviews leave out e
     characters; in UDM search `NOT` binds tighter than `AND` and `OR`, and `!=` on a repeated field means "no element
     matches"; and in a YARA-L `events:` line, a single parenthesised comparison, `nocase` inside parentheses and
     several event types on one line followed by the query line all compile. Grouped fields in YARA-L (#145, compile
-    only): `$event1.hostname` doesn't compile; `$event1.grouped.hash = "abc" nocase`, a regular expression on
-    `grouped.file_path` and on `grouped.hostname`, `!=` on `grouped.user`,
+    only): `$event1.hostname` doesn't compile; a comparison compiled on each of the eight names
+    (`$event1.grouped.hash = "abc" nocase`, and `domain`, `email` and `process_id` with a plain value), a regular
+    expression on `grouped.file_path` and on `grouped.hostname`, `!=` on `grouped.user`,
     `net.ip_in_range_cidr($event1.grouped.ip, "...")` alone and with `NOT`, and
-    `array_distinct($event1.grouped.hash)` in `outcome:` all compile;
+    `array_distinct($event1.grouped.hash)` in `outcome:` compiled; other forms on other names weren't tried;
     `$event1.grouped.namespace` doesn't ("field "namespace" does not exist, valid fields are: "ip", "domain",
     "hostname", "user", "email", "file_path", "hash", "process_id"").
   - Confirmed by the maintainer: a YARA-L `meta:` key can't repeat, so the backend writes one line per key and joins

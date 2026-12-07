@@ -22,8 +22,9 @@ from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaTransformationError
 from sigma.pipelines.secops import field_types, secops_udm_pipeline
+from sigma.processing.pipeline import ProcessingPipeline
 
-# The eight grouped names a YARA-L rule accepts under grouped., in the order of SecOps's error message (#55).
+# The eight grouped names that compiled in a comparison under grouped., in the order of SecOps's error message (#55).
 RULE_GROUPED_NAMES = ["ip", "domain", "hostname", "user", "email", "file_path", "hash", "process_id"]
 
 # A log source with no event types, so the query isn't preceded by a metadata.event_type condition.
@@ -205,6 +206,20 @@ def test_yara_l_field_name_and_strip_event_variable_undo_each_other(udm_schema):
         assert field_types.strip_event_variable(f"$event1.{name}", udm_schema) == name
     with pytest.raises(SigmaTransformationError) as error:
         field_types.yara_l_field_name("namespace", udm_schema)
+    assert str(error.value) == NAMESPACE_ERROR
+
+
+def test_a_literal_grouped_namespace_is_rejected_like_namespace(udm_schema):
+    with pytest.raises(SigmaTransformationError) as error:
+        field_types.yara_l_field_name("grouped.namespace", udm_schema)
+    assert str(error.value) == NAMESPACE_ERROR
+
+
+def test_a_literal_grouped_namespace_is_rejected_in_yara_l_with_no_field_mapping_pipeline():
+    # With no secops_udm pipeline, the rule's own field name grouped.namespace reaches the yara_l pipeline as it is.
+    rule = SigmaCollection.from_yaml(RULE.format(sel="        grouped.namespace: v", condition="sel", extra=""))
+    with pytest.raises(SigmaTransformationError) as error:
+        SecOpsBackend(ProcessingPipeline()).convert(rule, "yara_l")
     assert str(error.value) == NAMESPACE_ERROR
 
 

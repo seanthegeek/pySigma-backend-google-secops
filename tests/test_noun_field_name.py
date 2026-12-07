@@ -22,7 +22,7 @@ detection:
     condition: sel
 """
 
-ERROR = "Field 'noun.hostname' isn't a UDM field"
+ERROR = "Field 'noun.hostname' isn't a UDM field, and the secops_udm pipeline didn't map it to one"
 
 
 def _convert(sel: str, output_format: str) -> str:
@@ -42,7 +42,7 @@ def _convert(sel: str, output_format: str) -> str:
 def test_noun_field_is_rejected(sel: str, output_format: str):
     with pytest.raises(InvalidUDMFieldError) as error:
         _convert(sel, output_format)
-    assert str(error.value).startswith(ERROR)
+    assert str(error.value) == ERROR
 
 
 def test_a_noun_name_is_still_written():
