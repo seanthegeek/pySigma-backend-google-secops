@@ -99,7 +99,7 @@ it, except `rule_name`, which is always written. The keys come in this order:
 8. `license`: the rule's license.
 9. `author`: the rule's author.
 10. `reference`: the rule's references.
-11. `date`: the creation date, as `YYYY-MM-DD`.
+11. `date`: the creation date, as `YYYY-MM-DD`, or with its time when a rule's date has one, like `modified`.
 12. `modified`: the last modified date, as `YYYY-MM-DD`. A YAML timestamp with a time is written with its time
     (`2024-01-02 10:11:12`, or `2024-01-02 10:11:12+00:00` with a time zone).
 13. `tags`: the rule's tags.
@@ -114,6 +114,9 @@ it, except `rule_name`, which is always written. The keys come in this order:
 
 A key that holds several values (`reference`, `tags`, `tactic`, `technique`, `fields`, `false_positives` and `scope`)
 writes them in one line, joined with a comma and a space.
+
+A value of a type its key can't write, such as a number for `description` or a list inside `tags`, is rejected with an
+error that names the field.
 
 The lines of `events:` are the event type, then the query. A line is put in parentheses unless it can't have an `OR`
 outside them:

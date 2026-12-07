@@ -25,7 +25,8 @@ by AttackIQ as `pysigma-backend-secops`.
   features such as lookarounds and backreferences. Rules using them converted with 1.0.0 (on pySigma 1.x) and now
   fail to convert.
 - YARA-L `meta:` has a new layout ([#22](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/22),
-  [#101](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/101)).
+  [#101](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/101),
+  [#141](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/141)).
   1.0.0 wrote `id`, `title`, `description`, `author`, `reference`, `date`, `tags`, `severity` and `falsepositives`,
   with `"None"` or `""` for fields the rule doesn't set, and `falsepositives = "Unknown"` when a rule listed none.
   Now:
@@ -54,7 +55,14 @@ by AttackIQ as `pysigma-backend-secops`.
   - `technique` lists the technique and sub-technique IDs of the `attack.` tags in upper case (`attack.t1059.001`
     gives `T1059.001`);
   - `tags` still lists every tag as written. Other ATT&CK IDs (groups, software, data sources, mitigations,
-    assets), unknown `attack.` names and tags from other namespaces appear only there.
+    assets), unknown `attack.` names and tags from other namespaces appear only there;
+  - each key writes only the types it can hold, and any other value raises `SigmaTransformationError` naming the
+    field. A falsy value of the wrong type (`0`, `False`, `{}`) raises too, rather than leaving the line out; an empty
+    list is valid and leaves the line out. The rule's `id` accepts a UUID or text; `description`, `author`, `name`,
+    `taxonomy` and `license` text; `status` and `level` a Sigma value or text; `date` and `modified` a date or text;
+    `references` and `falsepositives` lists of text or numbers (not `true` or `false`); `tags` a list of text or of
+    tags whose namespace and name are text; `related` items with a UUID id and a related type; and `fields` and
+    `scope` lists of text.
 
   The tactic names are the 12 in the Sigma tags appendix, plus `reconnaissance` (TA0043), `resource-development`
   (TA0042), `stealth` (TA0005, MITRE's current name for what the appendix calls `defense-evasion`) and
