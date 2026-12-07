@@ -99,8 +99,8 @@ def yara_l_field_name(field_path: str, udm_schema: dict[str, Any]) -> str:
     """The name a YARA-L rule uses for a UDM field, without the ``$event1.`` in front (#145).
 
     A grouped name (a key of the schema's ``GroupedFields``, such as ``hash`` or ``ip``) is a UDM search
-    shortcut: SecOps searches all of the group's member fields for the value. SecOps rejects ``$event1.hash`` in
-    a rule, but ``$event1.grouped.hash`` compiles (#55), so a grouped name ``<name>`` is written as
+    shortcut: SecOps searches all of the group's member fields for the value. SecOps rejects ``$event1.hostname``
+    in a rule and lists the grouped names as fields of ``grouped`` (#55), so a grouped name ``<name>`` is written as
     ``grouped.<name>``. Every other name is returned as it is.
 
     Two sets of names are used. A name is grouped when it is a key of ``GroupedFields``. It can be written in a
@@ -109,8 +109,8 @@ def yara_l_field_name(field_path: str, udm_schema: dict[str, Any]) -> str:
     ``SigmaTransformationError`` naming its member fields, whether the rule wrote ``namespace`` or
     ``grouped.namespace`` (``$event1.grouped.namespace`` doesn't compile, #55). The message names the bare grouped
     name in both cases. With the ``secops_udm`` pipeline, a detection field ``grouped.namespace`` is rejected
-    earlier by the UDM field check (``InvalidUDMFieldError``), so this error is seen for ``rule.fields`` or
-    without that pipeline.
+    earlier by the UDM field check (``InvalidUDMFieldError``), so for that spelling this error is seen in
+    ``rule.fields``, in a field reference, or without that pipeline.
 
     ``strip_event_variable`` undoes this, together with the ``$event1.`` prefix.
     """
@@ -135,8 +135,8 @@ def strip_event_variable(field_path: str, udm_schema: dict[str, Any]) -> str:
     ``<name>``, the name ``yara_l_field_name`` started from. The set used is ``GroupedFields``, not
     ``TopLevelFields["grouped"]``, so ``namespace`` is included, and error messages name the bare alias even when a
     rule wrote ``grouped.<name>`` (intended, #145). A rule that writes ``grouped.hash`` itself is written
-    ``$event1.grouped.hash`` and gets the same field type and no ``outcome:`` line, but the pipeline's value steps
-    for ``hash`` (removing an ``MD5|`` prefix) apply only to the field named ``hash`` (#148).
+    ``$event1.grouped.hash`` and gets the same field type and no ``outcome:`` line, but the pipeline's step that
+    removes an ``MD5|`` prefix runs only on the field named ``hash`` (#148).
 
     Other names are returned as they are, so ``udm_field_type(strip_event_variable(name, schema), schema)``
     works for names with and without the prefix. A name without ``$event1.`` is never changed: in the ``default``
