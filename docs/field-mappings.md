@@ -110,7 +110,8 @@ The two output formats write a grouped field differently:
 
 - The `default` format writes the grouped name alone, as UDM search expects: `hash = "abc" nocase`.
 - A YARA-L rule writes it as `$event1.grouped.<name>`: `$event1.grouped.hash = "abc" nocase`. SecOps rejects
-  `$event1.hostname` in a rule; the compile checks behind this are listed in
+  `$event1.hostname` in a rule ([#145](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/145));
+  the compile checks behind writing `grouped.<name>` are listed in
   [#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55). A rule that writes `grouped.hash`
   itself gets the same field type, but the pipeline's step that removes an `MD5|` prefix runs only on the field
   named `hash` ([#148](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/148)).

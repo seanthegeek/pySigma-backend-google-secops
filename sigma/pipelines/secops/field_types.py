@@ -100,8 +100,8 @@ def yara_l_field_name(field_path: str, udm_schema: dict[str, Any]) -> str:
 
     A grouped name (a key of the schema's ``GroupedFields``, such as ``hash`` or ``ip``) is a UDM search
     shortcut: SecOps searches all of the group's member fields for the value. SecOps rejects ``$event1.hostname``
-    in a rule and lists the grouped names as fields of ``grouped`` (#55), so a grouped name ``<name>`` is written as
-    ``grouped.<name>``. Every other name is returned as it is.
+    in a rule and lists eight of the grouped names, all but ``namespace``, as fields of ``grouped`` (#55), so each
+    of those eight is written as ``grouped.<name>``. Every other name is returned as it is.
 
     Two sets of names are used. A name is grouped when it is a key of ``GroupedFields``. It can be written in a
     YARA-L rule only when it is also a key of ``TopLevelFields["grouped"]``, the fields Google's UDM field list

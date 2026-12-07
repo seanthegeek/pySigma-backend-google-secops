@@ -2,8 +2,8 @@
 
 A grouped field (hash, file_path, user, hostname, ip, domain, email, process_id and namespace) is a UDM search
 shortcut that searches all of the group's member fields. The default (UDM search) format writes the grouped name as
-it is. SecOps rejects $event1.hostname in a rule, and rules have no grouped.namespace, so namespace is an error in
-YARA-L. The compile checks behind this are listed in #55.
+it is. SecOps rejects $event1.hostname in a rule, so a grouped name is written grouped.<name>; rules have no
+grouped.namespace, so namespace is an error in YARA-L. The compile checks behind this are listed in #55.
 
 Every expected output below is written out in full, not built by the code under test.
 """
