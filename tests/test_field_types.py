@@ -16,7 +16,7 @@ from sigma.pipelines.secops.field_types import (
     value_kind,
     value_type,
 )
-from sigma.pipelines.secops.validators import is_valid_udm_field
+from sigma.pipelines.secops.validators import is_valid_udm_field, is_valid_udm_field_value
 
 
 @pytest.fixture(scope="module")
@@ -213,8 +213,16 @@ def test_is_valid_udm_field_agrees_with_the_old_walk(udm_schema):
     ]
     paths = _schema_paths(udm_schema) + tricky
     assert len(paths) > 10000
+    # The one stated exception (#146): "noun" is the schema's internal name for the shared noun fields,
+    # not a field SecOps has, so "noun" and "noun.*" were accepted by the old walk and are not now.
     wrong = [p for p in paths if is_valid_udm_field(p, udm_schema) != _old_is_valid_udm_field(p, udm_schema)]
-    assert wrong == []
+    assert wrong
+    assert all(p == "noun" or p.startswith("noun.") for p in wrong)
+    assert all(_old_is_valid_udm_field(p, udm_schema) and not is_valid_udm_field(p, udm_schema) for p in wrong)
+    assert {p for p in paths if p == "noun" or p.startswith("noun.")} >= set(wrong)
+    assert {
+        p for p in paths if (p == "noun" or p.startswith("noun.")) and _old_is_valid_udm_field(p, udm_schema)
+    } == set(wrong)
     # Not all paths are valid, so the comparison covers both answers.
     valid = [p for p in paths if _old_is_valid_udm_field(p, udm_schema)]
     assert 0 < len(valid) < len(paths)
@@ -287,3 +295,23 @@ def test_numeric_maximums():
     assert FLOAT_MAXIMUMS["double"] == Decimal(struct.unpack(">d", bytes.fromhex("7fefffffffffffff"))[0])
     assert FLOAT_MAXIMUMS["double"] == Decimal(sys.float_info.max)
     assert FLOAT_MAXIMUMS["float"] == Decimal(340282346638528859811704183484516925440)
+
+
+def test_noun_is_not_a_field_name(udm_schema):
+    """#146: the schema's internal "noun" entry is not a field SecOps has."""
+    assert udm_field_type("noun", udm_schema) is None
+    assert udm_field_type("noun.hostname", udm_schema) is None
+    assert udm_field_type("noun.process.pid", udm_schema) is None
+    assert not is_valid_udm_field("noun.hostname", udm_schema)
+    assert is_valid_udm_field_value("principal.hostname", "x", udm_schema)
+    assert not is_valid_udm_field_value("noun.hostname", "x", udm_schema)
+    assert not is_valid_udm_field_value("noun", "x", udm_schema)
+
+
+def test_every_noun_still_has_the_shared_fields(udm_schema):
+    for noun in udm_schema["Nouns"]:
+        assert udm_field_type(noun, udm_schema) == UDMFieldType("message", "message")
+        assert udm_field_type(f"{noun}.hostname", udm_schema) == udm_field_type("principal.hostname", udm_schema)
+        assert is_valid_udm_field(f"{noun}.hostname", udm_schema)
+    assert is_valid_udm_field("security_result.about.hostname", udm_schema)
+    assert not is_valid_udm_field("security_result.about.nosuchfield", udm_schema)

@@ -101,6 +101,10 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Fixed
 
+- A name that starts with `noun`, such as `noun.hostname`, is rejected as a field name in both output formats,
+  including inside a value list. `noun` is the schema's internal name for the fields that `principal`, `target`,
+  `src` and the other nouns share. It isn't a UDM field
+  ([#146](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/146)).
 - `not` was dropped, or applied to the wrong part of a condition, in many rule shapes, so the query matched events
   the rule excludes. 1.0.0 did the same
   ([#30](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/30),

@@ -55,6 +55,7 @@ if __name__ == "__main__" and not __package__:
     # Run as a file: make the repository root importable, as it is under python -m and in the tests.
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
+from sigma.pipelines.secops.field_types import top_level_fields_of  # noqa: E402 - after the path setup
 from sigma.pipelines.secops.validators import is_valid_udm_field  # noqa: E402 - after the path setup
 
 logger = logging.getLogger(__name__)
@@ -115,7 +116,8 @@ class SchemaComparison(TypedDict):
 
 def _first_parts(schema: dict[str, Any]) -> set[str]:
     """Every name the validator accepts as the first part of a field name, or as a whole name."""
-    return set(schema["GroupedFields"]) | set(schema["Nouns"]) | set(schema["TopLevelFields"])
+    top_level = {name for name in schema["TopLevelFields"] if top_level_fields_of(name, schema) is not None}
+    return set(schema["GroupedFields"]) | set(schema["Nouns"]) | top_level
 
 
 def _first_level(schema: dict[str, Any], name: str) -> Level:
@@ -123,11 +125,7 @@ def _first_level(schema: dict[str, Any], name: str) -> Level:
 
     None for a name accepted only on its own, such as a grouped-field alias.
     """
-    if name in schema["Nouns"]:
-        return schema["TopLevelFields"]["noun"]
-    if name in schema["TopLevelFields"]:
-        return schema["TopLevelFields"][name]
-    return None
+    return top_level_fields_of(name, schema)
 
 
 def _next_level(schema: dict[str, Any], field_type: Any) -> Level:
@@ -192,7 +190,7 @@ def compare_schemas(old: dict[str, Any], new: dict[str, Any]) -> SchemaCompariso
     # grouped-field alias: then the names below it are accepted by one schema only. A first
     # part only one schema accepts is reported above and not walked. Nouns go first, so that
     # a difference in the Noun type is reported under a noun such as "about" rather than under
-    # the "noun" entry of TopLevelFields (which the validator also accepts).
+    # the "noun" entry of TopLevelFields (which the validator doesn't accept as a field name).
     shared = _first_parts(old) & _first_parts(new)
     nouns = sorted(set(old["Nouns"]) & set(new["Nouns"]))
     for name in nouns + sorted(shared - set(nouns)):

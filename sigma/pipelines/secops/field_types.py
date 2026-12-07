@@ -189,6 +189,21 @@ def value_kind(field_path: str, udm_schema: dict[str, Any]) -> FieldKind | None:
     return None if field_type is None else field_type.kind
 
 
+def top_level_fields_of(name: str, udm_schema: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the fields directly under the first part ``name`` of a field name, or ``None``.
+
+    A noun (``principal``, ``target``, ``src`` and the other names in ``Nouns``) has
+    the fields the schema keeps under its internal ``noun`` entry of ``TopLevelFields``. Any other event field
+    (``metadata``, ``network`` ...) has its own entry. ``noun`` itself is the schema's name for the shared noun
+    fields, not a field SecOps has, so it and anything else the schema doesn't list gives ``None``.
+    """
+    if name in udm_schema["Nouns"]:
+        return udm_schema["TopLevelFields"]["noun"]
+    if name != "noun" and name in udm_schema["TopLevelFields"]:
+        return udm_schema["TopLevelFields"][name]
+    return None
+
+
 def udm_field_type(field_path: str, udm_schema: dict[str, Any]) -> UDMFieldType | None:
     """Find the type of a UDM field, or return ``None`` if the schema has no such field.
 
@@ -204,11 +219,8 @@ def udm_field_type(field_path: str, udm_schema: dict[str, Any]) -> UDMFieldType 
     if len(parts) == 1 and parts[0] in udm_schema["GroupedFields"]:
         return UDMFieldType("group", "group")
 
-    if parts[0] in udm_schema["Nouns"]:
-        current_level = udm_schema["TopLevelFields"]["noun"]
-    elif parts[0] in udm_schema["TopLevelFields"]:
-        current_level = udm_schema["TopLevelFields"][parts[0]]
-    else:
+    current_level = top_level_fields_of(parts[0], udm_schema)
+    if current_level is None:
         return None
 
     result = UDMFieldType("message", "message")

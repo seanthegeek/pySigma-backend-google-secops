@@ -288,3 +288,26 @@ def test_an_empty_enum_has_no_first_value_to_compare() -> None:
     assert backward["changed_first_values"] == []
     assert forward["changed_enums"] == {"noun.platform": {"removed": ["Google Cloud", "LINUX"], "added": []}}
     assert backward["changed_enums"] == {"noun.platform": {"removed": [], "added": ["Google Cloud", "LINUX"]}}
+
+
+def test_the_internal_noun_entry_is_not_a_first_part() -> None:
+    """#146: "noun" holds the shared noun fields and is not a name SecOps accepts, so it isn't walked or listed."""
+    old = schema()
+
+    assert "noun" in old["TopLevelFields"]
+    assert cmp._first_parts(old) == {"hostname", "namespace", "principal", "target", "metadata", "security_result"}
+    assert cmp._first_level(old, "noun") is None
+    assert cmp._first_level(old, "principal") is old["TopLevelFields"]["noun"]
+    assert cmp._first_level(old, "metadata") is old["TopLevelFields"]["metadata"]
+    assert cmp._first_level(old, "nosuchname") is None
+
+
+def test_the_bundled_schema_compared_with_itself_reports_nothing() -> None:
+    bundled = json.loads(BUNDLED.read_text(encoding="utf-8"))
+
+    comparison = cmp.compare_schemas(bundled, copy.deepcopy(bundled))
+
+    assert comparison["removed_fields"] == []
+    assert comparison["added_fields"] == []
+    assert comparison["changed_field_types"] == []
+    assert not cmp.has_removals(comparison)
