@@ -42,6 +42,10 @@ detection:
     sel:
         CommandLine|contains: mimikatz.exe
     condition: sel
+fields:
+    - CommandLine
+    - User
+level: high
 """
 
 # The backend needs the SecOps UDM pipeline, which maps Sigma fields to UDM fields
@@ -70,10 +74,17 @@ rule mimikatz_commandline {
   meta:
     rule_name = "Mimikatz CommandLine"
     status = "test"
+    severity = "High"
+    fields = "$event1.target.process.command_line, $event1.target.user.userid"
 
   events:
     $event1.metadata.event_type = "PROCESS_LAUNCH"
     $event1.target.process.command_line = /mimikatz\.exe/ nocase
+
+  outcome:
+    $risk_score = 80
+    $field_target_process_command_line = array_distinct($event1.target.process.command_line)
+    $field_target_user_userid = array_distinct($event1.target.user.userid)
 
   condition:
     $event1
@@ -127,6 +138,56 @@ outside them:
   parentheses. Any other query keeps them, for example when a query callback or another postprocessing step changed
   it.
 - The `default` format follows the same rule for the query after the `metadata.event_type` prefix.
+
+The sections come in this order: `meta:`, `events:`, `outcome:` and `condition:`, with a blank line between them.
+`outcome:` is left out when it would have no lines, and it is only written in YARA-L; the `default` format has no
+equivalent. Google's [outcome section page](https://docs.cloud.google.com/chronicle/docs/yara-l/outcome-syntax)
+describes the section. Its lines are:
+
+1. `$risk_score = <score>`, from the rule's `level` (see "Risk scores" below). A rule with no `level`, or with a
+   `level` that isn't one of Sigma's five, gets no `$risk_score`, so SecOps's default applies: Google's page says
+   that is 40 for a rule that generates alerts and 15 for one that doesn't.
+2. One variable for each field the rule lists in `fields`, in the rule's order:
+   `$field_<name> = array_distinct($event1.<UDM field>)`. The UDM field is the field name after the pipeline's field
+   mapping, as in the `meta:` `fields` line. `<name>` is that UDM field in lower case, with each run of characters
+   other than ASCII letters, digits and `_` replaced by one `_` (`target.user.userid` gives `field_target_user_userid`),
+   and `_2`, `_3` and so on added if the name is already used. `array_distinct` lists the field's distinct values;
+   it is used for every field because a field that holds several values needs it, and the schema doesn't record
+   which fields do. Google's page says the list is cut to 25 values chosen at random in a rule.
+
+Some fields are left out of `outcome:` and appear only in the `meta:` `fields` line:
+
+- a field name that isn't a UDM field after mapping, such as a Sigma field with no mapping for the rule's log source;
+- a grouped name such as `hostname`, `ip` or `hash` (`Hashes` maps to `hash`);
+- a field whose UDM type isn't text or a number: an enumerated field such as `network.ip_protocol`, a true/false
+  field, a timestamp, or a field that holds other fields;
+- a second field name that maps to a UDM field already written (`Image` and `CurrentDirectory` both map to
+  `target.process.file.full_path` in a `process_creation` rule);
+- every field after the 20th outcome variable, counting `$risk_score`, because Google's page says "You can define
+  up to 20 outcome variables".
+
+### Risk scores
+
+`$risk_score` is the lowest score of the range Google's
+[outcome section page](https://docs.cloud.google.com/chronicle/docs/yara-l/outcome-syntax) recommends for the
+severity with the same name:
+
+| Sigma `level` | `$risk_score` | Google's recommended range |
+| --- | --- | --- |
+| `critical` | 90 | Alerting - Critical, 90 - 100 |
+| `high` | 80 | Alerting - High, 80 - 89 |
+| `medium` | 50 | Alerting - Medium, 50 - 79 |
+| `low` | 20 | Non-Alerting - Low, 20 - 49 |
+| `informational` | 1 | Non-Alerting Observations, 1 - 19 |
+
+The lowest score is used because a Sigma level claims less than Google's description of the same band, most of all
+for `high`. Google describes its High band as "Active compromise of a single endpoint or entity. Should receive
+immediate review." The
+[Sigma rules specification](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-rules-specification.md)
+describes `high` as "Relevant event that should trigger an internal alert and requires a prompt review.", which
+doesn't require a compromise; that is closer to Google's Medium band, "Potential security issue requiring
+investigation. No confirmed compromise but escalation is possible." Google's page also says the score is stored in
+the `security_result.risk_score` UDM field and is used for entity risk scores, so it affects more than the one rule.
 
 ## Output Formats
 

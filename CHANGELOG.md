@@ -592,6 +592,14 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Added
 
+- YARA-L rules have an `outcome:` section between `events:` and `condition:`
+  ([#116](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/116)). It holds `$risk_score`, from
+  the rule's `level` (critical 90, high 80, medium 50, low 20, informational 1: the lowest score of the range Google
+  recommends for the band with the same name), and one `$field_<name> = array_distinct($event1.<UDM field>)` line
+  for each field the rule lists in `fields` whose UDM field holds text or a number, in the rule's order, up to
+  Google's limit of 20 outcome variables. A rule with no `level`, or one Sigma doesn't define, gets no `$risk_score`,
+  and a rule with nothing to write gets no `outcome:` section. The `default` format has no `outcome:`. See
+  [Usage](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/usage.md#yara-l-rule-layout).
 - `SECURITY.md`, `CHANGELOG.md` and `AGENTS.md`.
 - `utils/compare_conversions.py`, for checking that a change doesn't alter the generated queries.
 - `utils/compare_udm_schemas.py`, for reviewing a regenerated UDM schema: it lists every field name, enumerated type

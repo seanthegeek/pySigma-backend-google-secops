@@ -5,6 +5,7 @@ meta: block back with a checker written here, independent of the code under test
 """
 
 import re
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -48,13 +49,15 @@ def _convert(collection: SigmaCollection) -> str:
     return output[0]
 
 
-def _expected(name: str, meta_lines: list[str]) -> str:
+def _expected(name: str, meta_lines: list[str], outcome_lines: Sequence[str] = ()) -> str:
     """The whole YARA-L output for the detection above. The events: layout (#40) is pinned as
-    it is today, and the text runs from "rule" to the closing brace with nothing around it (#19)."""
+    it is today, and the text runs from "rule" to the closing brace with nothing around it (#19).
+    outcome_lines, already indented, make an outcome: section between events: and condition: (#116)."""
+    outcome = "".join(f"\n\n  outcome:\n{line}" if i == 0 else f"\n{line}" for i, line in enumerate(outcome_lines))
     return (
         f"rule {name} {{\n  meta:\n"
         + "\n".join(meta_lines)
-        + f"\n\n  events:\n{EVENTS}\n\n  condition:\n    $event1\n}}"
+        + f"\n\n  events:\n{EVENTS}{outcome}\n\n  condition:\n    $event1\n}}"
     )
 
 
@@ -64,6 +67,13 @@ def test_expected_helper_builds_the_yara_l_template():
         'rule hostile_meta {\n  meta:\n    rule_name = "Hostile meta"\n    author = "a"\n\n  events:\n'
         '    $event1.metadata.event_type = "PROCESS_LAUNCH"\n'
         '    $event1.target.process.file.full_path = "x.exe" nocase\n\n'
+        "  condition:\n    $event1\n}"
+    )
+    assert _expected("hostile_meta", ['    rule_name = "Hostile meta"'], ["    $risk_score = 1", "    $x = 2"]) == (
+        'rule hostile_meta {\n  meta:\n    rule_name = "Hostile meta"\n\n  events:\n'
+        '    $event1.metadata.event_type = "PROCESS_LAUNCH"\n'
+        '    $event1.target.process.file.full_path = "x.exe" nocase\n\n'
+        "  outcome:\n    $risk_score = 1\n    $x = 2\n\n"
         "  condition:\n    $event1\n}"
     )
 
@@ -201,6 +211,7 @@ def _meta_block(block: str) -> list[tuple[str, str]]:
 _OUTPUT = re.compile(
     r"rule (?P<name>[^ ]*) \{\n  meta:\n(?P<meta>.*?)\n\n  events:\n"
     + re.escape(EVENTS)
+    + r"(?:\n\n  outcome:\n(?P<outcome>(?:    \$[a-z][a-z0-9_]* = [^\n]*\n?)+?))?"
     + r"\n\n  condition:\n    \$event1\n\}",
     re.DOTALL,
 )

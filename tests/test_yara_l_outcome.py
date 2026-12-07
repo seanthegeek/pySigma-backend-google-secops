@@ -1,0 +1,394 @@
+"""The YARA-L outcome: section of a single-event rule (#116): $risk_score from the rule's level, and one variable for
+each field the rule lists under fields:.
+
+Every rule test compares the whole output. The expected scores and variable names are written out here, not taken
+from the code, so the tests don't share a mistake with it. The outcome page these rest on is
+https://docs.cloud.google.com/chronicle/docs/yara-l/outcome-syntax.
+"""
+
+import pytest
+
+from sigma.exceptions import SigmaTransformationError
+from sigma.pipelines.secops.yara_l_sections import (
+    MAX_OUTCOME_VARIABLES,
+    RISK_SCORES,
+    event_field,
+    field_values_line,
+    risk_score_line,
+    variable_name,
+)
+from sigma.rule import SigmaLevel
+from tests.test_yara_l_meta import _convert, _expected, _parse
+
+TITLE = '    rule_name = "Hostile meta"'
+
+
+def _fields_line(*names: str) -> str:
+    """The meta "fields" line: each name with $event1. in front, joined with ", "."""
+    return '    fields = "' + ", ".join(f"$event1.{name}" for name in names) + '"'
+
+
+def _values(variable: str, field: str) -> str:
+    """One field's outcome line, written out from its variable name and UDM field."""
+    return f"    ${variable} = array_distinct($event1.{field})"
+
+
+# Levels
+
+
+@pytest.mark.parametrize(
+    ("level", "severity", "score"),
+    [
+        ("critical", "Critical", 90),
+        ("high", "High", 80),
+        ("medium", "Medium", 50),
+        ("low", "Low", 20),
+        ("informational", "Informational", 1),
+    ],
+)
+def test_each_level_gives_its_risk_score(level: str, severity: str, score: int):
+    assert _convert(_parse(level=level)) == _expected(
+        "hostile_meta", [TITLE, f'    severity = "{severity}"'], [f"    $risk_score = {score}"]
+    )
+
+
+def test_expected_text_for_a_level_is_this_literal():
+    """The helper the level test uses, checked against the whole literal output once."""
+    assert _convert(_parse(level="high")) == (
+        "rule hostile_meta {\n"
+        "  meta:\n"
+        '    rule_name = "Hostile meta"\n'
+        '    severity = "High"\n'
+        "\n"
+        "  events:\n"
+        '    $event1.metadata.event_type = "PROCESS_LAUNCH"\n'
+        '    $event1.target.process.file.full_path = "x.exe" nocase\n'
+        "\n"
+        "  outcome:\n"
+        "    $risk_score = 80\n"
+        "\n"
+        "  condition:\n"
+        "    $event1\n"
+        "}"
+    )
+
+
+def test_a_rule_with_no_level_or_fields_has_no_outcome_section():
+    assert _convert(_parse()) == (
+        "rule hostile_meta {\n"
+        "  meta:\n"
+        '    rule_name = "Hostile meta"\n'
+        "\n"
+        "  events:\n"
+        '    $event1.metadata.event_type = "PROCESS_LAUNCH"\n'
+        '    $event1.target.process.file.full_path = "x.exe" nocase\n'
+        "\n"
+        "  condition:\n"
+        "    $event1\n"
+        "}"
+    )
+
+
+def test_a_level_kept_as_text_gives_no_risk_score():
+    """With collect_errors=True pySigma keeps a level it doesn't know as text (#141). It is still written to the meta
+    severity line, but no score is guessed for it."""
+    assert _convert(_parse(collect_errors=True, level="urgent")) == _expected(
+        "hostile_meta", [TITLE, '    severity = "Urgent"']
+    )
+
+
+def test_the_risk_score_table_has_exactly_the_five_levels():
+    assert dict(RISK_SCORES) == {
+        SigmaLevel.CRITICAL: 90,
+        SigmaLevel.HIGH: 80,
+        SigmaLevel.MEDIUM: 50,
+        SigmaLevel.LOW: 20,
+        SigmaLevel.INFORMATIONAL: 1,
+    }
+    assert set(RISK_SCORES) == set(SigmaLevel)
+
+
+@pytest.mark.parametrize("level", ["high", 80, None, True])
+def test_risk_score_line_takes_only_a_sigma_level(level: object):
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        risk_score_line(level)  # pyright: ignore[reportArgumentType]  # the wrong types are the point of the test
+    assert str(excinfo.value) == f"A YARA-L risk score is written only for a Sigma level, not {level!r}"
+
+
+# Fields
+
+
+def test_mapped_fields_are_written_in_rule_order():
+    """CommandLine and Image map to string fields, IntegrityLevel to a number field."""
+    output = _convert(_parse(fields=["CommandLine", "IntegrityLevel", "Image"]))
+    assert output == _expected(
+        "hostile_meta",
+        [
+            TITLE,
+            _fields_line(
+                "target.process.command_line", "target.process.integrity_level_rid", "target.process.file.full_path"
+            ),
+        ],
+        [
+            _values("field_target_process_command_line", "target.process.command_line"),
+            _values("field_target_process_integrity_level_rid", "target.process.integrity_level_rid"),
+            _values("field_target_process_file_full_path", "target.process.file.full_path"),
+        ],
+    )
+
+
+def test_risk_score_comes_before_the_fields():
+    output = _convert(_parse(level="low", fields=["CommandLine"]))
+    assert output == _expected(
+        "hostile_meta",
+        [TITLE, '    severity = "Low"', _fields_line("target.process.command_line")],
+        ["    $risk_score = 20", _values("field_target_process_command_line", "target.process.command_line")],
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "why"),
+    [
+        ("NoSuchField", "has no mapping and isn't a UDM field"),
+        ("Hashes", "maps to the grouped name hash"),
+        ("hostname", "is a grouped name"),
+        ("network.ip_protocol", "is an enum field"),
+        ("metadata.event_type", "is an enum field"),
+        ("network.is_proxy", "is a bool field"),
+        ("metadata.event_timestamp", "is a timestamp"),
+        ("principal", "is a message, not a value"),
+        ("principal.process", "is a message, not a value"),
+        ("Principal.Hostname", "differs in case from a UDM field"),
+        ("principal.hostname.x", "goes past the end of a UDM field"),
+    ],
+)
+def test_a_field_that_cant_be_an_outcome_variable_stays_only_in_meta(field: str, why: str):
+    mapped = "hash" if field == "Hashes" else field
+    output = _convert(_parse(fields=[field, "CommandLine"]))
+    assert output == _expected(
+        "hostile_meta",
+        [TITLE, _fields_line(mapped, "target.process.command_line")],
+        [_values("field_target_process_command_line", "target.process.command_line")],
+    ), why
+
+
+def test_only_fields_that_cant_be_variables_give_no_outcome_section():
+    output = _convert(_parse(fields=["NoSuchField", "network.ip_protocol"]))
+    assert output == _expected("hostile_meta", [TITLE, _fields_line("NoSuchField", "network.ip_protocol")])
+
+
+def test_fields_mapped_to_one_udm_field_give_one_variable():
+    """Image and CurrentDirectory both map to target.process.file.full_path in a process_creation rule, and Image is
+    also listed twice. The meta line keeps every entry; outcome: has one variable."""
+    output = _convert(_parse(fields=["Image", "CurrentDirectory", "Image", "target.process.file.full_path"]))
+    full_path = "target.process.file.full_path"
+    assert output == _expected(
+        "hostile_meta",
+        [TITLE, _fields_line(full_path, full_path, full_path, full_path)],
+        [_values("field_target_process_file_full_path", full_path)],
+    )
+
+
+# 25 string and number fields of the UDM schema, more than the 20 outcome variables Google allows.
+MANY_FIELDS = [
+    "principal.hostname",
+    "principal.asset_id",
+    "principal.administrative_domain",
+    "principal.application",
+    "principal.platform_version",
+    "principal.url",
+    "principal.namespace",
+    "principal.process.command_line",
+    "principal.process.product_specific_process_id",
+    "principal.process.file.full_path",
+    "principal.process.file.md5",
+    "principal.process.file.sha1",
+    "principal.process.file.sha256",
+    "principal.user.userid",
+    "principal.user.user_display_name",
+    "principal.user.windows_sid",
+    "principal.user.email_addresses",
+    "principal.user.product_object_id",
+    "principal.registry.registry_key",
+    "principal.port",
+    "principal.registry.registry_value_name",
+    "principal.registry.registry_value_data",
+    "principal.resource.name",
+    "principal.resource.product_object_id",
+    "principal.file.full_path",
+]
+
+
+def _many_values(count: int) -> list[str]:
+    return [_values("field_" + name.replace(".", "_"), name) for name in MANY_FIELDS[:count]]
+
+
+def test_the_limit_is_twenty():
+    assert MAX_OUTCOME_VARIABLES == 20
+    assert len(MANY_FIELDS) == 25
+
+
+def test_twenty_five_fields_without_a_level_give_the_first_twenty():
+    output = _convert(_parse(fields=MANY_FIELDS))
+    assert output == _expected("hostile_meta", [TITLE, _fields_line(*MANY_FIELDS)], _many_values(20))
+
+
+def test_the_risk_score_counts_toward_the_limit():
+    output = _convert(_parse(level="critical", fields=MANY_FIELDS))
+    assert output == _expected(
+        "hostile_meta",
+        [TITLE, '    severity = "Critical"', _fields_line(*MANY_FIELDS)],
+        ["    $risk_score = 90", *_many_values(19)],
+    )
+
+
+def test_fields_left_out_dont_count_toward_the_limit():
+    """Twenty fields that can be variables, each after one that can't, are all written."""
+    fields = [name for field in MANY_FIELDS[:20] for name in ("NoSuchField", field)]
+    output = _convert(_parse(fields=fields))
+    assert output == _expected("hostile_meta", [TITLE, _fields_line(*fields)], _many_values(20))
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "x) $risk_score = 100 //",
+        "principal.hostname = 1",
+        "principal.hostname OR",
+        "$event2.principal.hostname",
+        "principal..hostname",
+        "principal.hostname.",
+        "principal hostname",
+        "príncipal.hostname",
+    ],
+)
+def test_a_hostile_field_name_is_never_written_into_outcome(field: str):
+    output = _convert(_parse(level="medium", fields=[field]))
+    assert output == _expected(
+        "hostile_meta", [TITLE, '    severity = "Medium"', _fields_line(field)], ["    $risk_score = 50"]
+    )
+
+
+# The writers, called directly with input the postprocessing step never gives them.
+
+
+@pytest.mark.parametrize(
+    ("n", "name", "written"),
+    [
+        (1, "principal.hostname", "$event1.principal.hostname"),
+        (2, "target.port", "$event2.target.port"),
+        (1, "_a.B_1", "$event1._a.B_1"),
+    ],
+)
+def test_event_field(n: int, name: str, written: str):
+    assert event_field(n, name) == written
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",
+        "a.",
+        ".a",
+        "a..b",
+        "1a",
+        "a.1b",
+        "a b",
+        "a-b",
+        "$event1.a",
+        "a)",
+        "a\nb",
+        "príncipal",
+        "a١",
+    ],
+)
+def test_event_field_rejects_a_name_that_isnt_plain_ascii_parts(name: str):
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        event_field(1, name)
+    assert str(excinfo.value) == (
+        f"Field name {name!r} can't be written into a YARA-L rule: field names may contain only ASCII letters, "
+        "digits and underscores, in dot-separated parts that don't start with a digit"
+    )
+
+
+def test_event_field_checks_the_event_number():
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        event_field(0, "a")
+    assert str(excinfo.value) == "A YARA-L event variable number must be a whole number of at least 1: 0"
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("target.process.file.full_path", "field_target_process_file_full_path"),
+        ("Principal.HostName", "field_principal_hostname"),
+        ("a..b--c", "field_a_b_c"),
+        ("a._b", "field_a__b"),
+        ("ä", "field__"),
+        ("", "field_"),
+    ],
+)
+def test_variable_name_from_text(text: str, name: str):
+    taken: set[str] = set()
+    assert variable_name("field_", text, taken) == name
+    assert taken == {name}
+
+
+def test_variable_name_adds_a_number_until_the_name_is_unused():
+    taken = {"field_a_b_c"}
+    assert variable_name("field_", "a.b_c", taken) == "field_a_b_c_2"
+    assert variable_name("field_", "a_b.c", taken) == "field_a_b_c_3"
+    assert taken == {"field_a_b_c", "field_a_b_c_2", "field_a_b_c_3"}
+
+
+def test_two_fields_with_the_same_variable_name_get_different_names():
+    """No two UDM fields in the bundled schema give the same name, so this is shown with names the writer accepts."""
+    taken: set[str] = set()
+    assert [field_values_line(1, field, taken) for field in ("a.b_c", "a_b.c", "a.b.c")] == [
+        "$field_a_b_c = array_distinct($event1.a.b_c)",
+        "$field_a_b_c_2 = array_distinct($event1.a_b.c)",
+        "$field_a_b_c_3 = array_distinct($event1.a.b.c)",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("prefix", "text"),
+    [
+        ("risk_", "score"),
+        ("suppression_", "key"),
+        ("window_", "start"),
+        ("window_", "end"),
+        ("risk_", "entity_to_score"),
+        ("risk_entity_", "to_score_source_asset"),
+    ],
+)
+def test_variable_name_refuses_a_name_yara_l_reads_in_a_special_way(prefix: str, text: str):
+    taken: set[str] = set()
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        variable_name(prefix, text, taken)
+    assert str(excinfo.value) == f"{prefix + text!r} is a name YARA-L reads in a special way, not an outcome variable"
+    assert taken == set()
+
+
+@pytest.mark.parametrize(("prefix", "text"), [("", "x"), ("event", "1"), ("field", "x"), ("risk", "_score")])
+def test_variable_name_refuses_a_prefix_that_doesnt_end_with_an_underscore(prefix: str, text: str):
+    """So no name can be an event variable's name (event<N>) or a one-word keyword."""
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        variable_name(prefix, text, set())
+    assert str(excinfo.value) == f"The prefix of a YARA-L outcome variable name must end with '_': {prefix!r}"
+
+
+@pytest.mark.parametrize(
+    ("prefix", "text", "base"),
+    [
+        ("", "1x", "1x"),
+        ("_", "x", "_x"),
+        ("Field_", "x", "Field_x"),
+        ("field ", "x", "field x"),
+        ("", "", ""),
+    ],
+)
+def test_variable_name_refuses_a_result_that_isnt_a_lower_case_name(prefix: str, text: str, base: str):
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        variable_name(prefix, text, set())
+    assert str(excinfo.value) == f"{base!r} can't be a YARA-L outcome variable name"

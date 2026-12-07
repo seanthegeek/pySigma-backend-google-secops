@@ -1,13 +1,25 @@
 import datetime
+import json
 import re
 import uuid
 from collections.abc import Sequence
 from enum import Enum
+from importlib import resources
+from typing import Any
 
 from sigma.exceptions import SigmaRuleLocation, SigmaTransformationError
+from sigma.pipelines.secops.field_types import strip_event_variable, udm_field_type
 from sigma.pipelines.secops.grouping import has_no_bare_or
 from sigma.pipelines.secops.quoting import quoted_string
-from sigma.pipelines.secops.yara_l_sections import event_lines, event_variable, is_event_type_condition, sections_text
+from sigma.pipelines.secops.yara_l_sections import (
+    MAX_OUTCOME_VARIABLES,
+    event_lines,
+    event_variable,
+    field_values_line,
+    is_event_type_condition,
+    risk_score_line,
+    sections_text,
+)
 from sigma.processing.postprocessing import QueryPostprocessingTransformation
 from sigma.rule import (
     SigmaLevel,
@@ -17,6 +29,11 @@ from sigma.rule import (
     SigmaRule,
     SigmaRuleTag,
     SigmaStatus,
+)
+
+# The bundled UDM field schema, for the kinds of the fields the outcome: section lists.
+_UDM_SCHEMA: dict[str, Any] = json.loads(
+    resources.files("sigma.pipelines.secops").joinpath("udm_field_schema.json").read_text(encoding="utf-8")
 )
 
 # UDM event type names are upper-case letters, digits and underscores only.
@@ -116,13 +133,16 @@ class PrependMetadataPostprocessingTransformation(QueryPostprocessingTransformat
 
 
 class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
-    """Wrap a query in a YARA-L 2.0 rule: the rule name, a meta: block, events: and condition:.
+    """Wrap a query in a YARA-L 2.0 rule: the rule name, a meta: block, events:, outcome: when it has lines, and
+    condition:.
 
     Apart from the query, which the backend has already written, text from the rule reaches the
-    output in two places only: the rule name, built by _rule_name, and the meta values, each
-    written by _meta_line. _meta_line writes only text, so each key's value is checked and turned into
-    text first, and a value of a type its key can't write raises SigmaTransformationError naming the
-    field. For a text, date, id, status or level key the type is checked before whether the value is empty,
+    output in three places only: the rule name, built by _rule_name, the meta values, each
+    written by _meta_line, and the field names in outcome:, each written by event_field
+    (yara_l_sections.py) only when it names a string or numeric field of the UDM schema.
+    _meta_line writes only text, so each key's value is checked and turned into text first, and a
+    value of a type its key can't write raises SigmaTransformationError naming the field. For a
+    text, date, id, status or level key the type is checked before whether the value is empty,
     so a falsy value of the wrong type (0, False, [] or {}) raises instead of leaving the line out. An empty
     list is valid for a list key and leaves its line out.
     """
@@ -194,8 +214,42 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
 
         meta_block = "\n".join(self._meta_line(key, value, rule.source) for key, value in meta)
 
-        sections = sections_text(events, [event_variable(1)])
+        outcome = self._outcome_lines(rule, fields)
+        sections = sections_text(events, [event_variable(1)], outcome=outcome)
         return f"rule {name} {{\n  meta:\n{meta_block}\n\n{sections}\n}}"
+
+    @staticmethod
+    def _outcome_lines(rule: SigmaRule, fields: Sequence[object]) -> list[str]:
+        """Return the lines of the outcome: section, which may be none (#116).
+
+        - $risk_score comes first, from the rule's level (RISK_SCORES in yara_l_sections.py). A rule with no level,
+          or with a level pySigma kept as text (collect_errors=True), gets none, so SecOps's default applies; the
+          text is still written to the meta "severity" line.
+        - Then each of the rule's fields, as the pipeline's field mapping left them (with $event1. in front),
+          becomes $field_<name> = array_distinct($event1.<field>), in the rule's order. Only names of string or
+          numeric fields in the UDM schema are written: an unmapped name, a grouped name such as "ip", and an
+          enum, bool, timestamp, message or other field are left out, and stay in the meta "fields" line. A field
+          listed twice, or two Sigma fields mapped to one UDM field, give one line.
+        - Google allows at most 20 outcome variables (MAX_OUTCOME_VARIABLES), $risk_score included, so fields
+          after that are left out too.
+
+        fields is the value _list_field returned for "fields", already checked to hold only strings.
+        """
+        lines: list[str] = []
+        if isinstance(rule.level, SigmaLevel):
+            lines.append(risk_score_line(rule.level))
+        taken: set[str] = set()
+        seen: set[str] = set()
+        for item in fields:
+            if len(lines) >= MAX_OUTCOME_VARIABLES:
+                break
+            name = strip_event_variable(str(item))
+            field_type = udm_field_type(name, _UDM_SCHEMA)
+            if name in seen or field_type is None or field_type.kind not in ("string", "number"):
+                continue
+            seen.add(name)
+            lines.append(field_values_line(1, name, taken))
+        return lines
 
     @staticmethod
     def _grouped_predicates(rule: SigmaRule, query: str) -> list[str]:
