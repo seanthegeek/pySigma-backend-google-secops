@@ -2,7 +2,9 @@
 
 A YARA-L rule's sections after meta: are events:, then match: and outcome: when the rule has them, then condition:
 (https://docs.cloud.google.com/chronicle/docs/yara-l/getting-started). sections_text() is the only code that lays
-them out. The other functions here are the only writers of the text they return:
+them out. The other functions here are the only writers of the text they return in the section layout and the outcome
+lines; the $event1. prefix inside the query comes from the yara_l pipeline (PrependEventVariableTransformation, and
+the event-type condition written by PrependMetadataPostprocessingTransformation):
 
 - event_variable() writes an event variable, $event<N>;
 - event_lines() writes the lines of the events: section from the event-type condition and the query, and decides
@@ -10,7 +12,8 @@ them out. The other functions here are the only writers of the text they return:
 - event_field() writes a field of an event outside the query, $event<N>.<field>;
 - variable_name() writes the name of an outcome variable;
 - risk_score_line() writes the $risk_score line, from the fixed table RISK_SCORES;
-- field_values_line() writes an outcome line that lists the values of a field.
+- field_values_line() writes an outcome line that lists the values of a field, and field_variable_fits() says
+  whether a field's variable name would be short enough.
 
 This module imports nothing from the backend, so the pipeline modules can use it without a circular import.
 """
@@ -47,6 +50,13 @@ _VARIABLE_NAME_OTHER_CHARS = re.compile(r"[^a-z0-9_]+")
 # (https://docs.cloud.google.com/chronicle/docs/yara-l/windowing-logic).
 _SPECIAL_OUTCOME_NAMES = frozenset({"risk_score", "suppression_key", "window_start", "window_end"})
 _RISK_ENTITY_PREFIX = "risk_entity_to_score"
+# The prefix of the variable a field's outcome line assigns.
+_FIELD_PREFIX = "field_"
+
+MAX_VARIABLE_NAME_LENGTH = 64
+"""The longest outcome variable name variable_name() writes, without the "$". This is the backend's own limit: Google
+documents none, and the UDM schema nests some messages inside themselves (a process's parent_process is a process),
+so a valid field name, and the name built from it, can be any length."""
 
 MAX_OUTCOME_VARIABLES = 20
 """The most outcome variables a rule may have: "You can define up to 20 outcome variables"
@@ -172,14 +182,15 @@ def variable_name(prefix: str, text: str, taken: set[str]) -> str:
     in the rule.
 
     The name is prefix followed by text in lower case, with each run of characters other than ASCII letters, digits
-    and "_" replaced by one "_". When the name is already in taken, "_2", "_3" and so on is added until it isn't.
+    and "_" replaced by one "_". When the name is already in taken, "_2", "_3" and so on is added until it isn't. A
+    name longer than MAX_VARIABLE_NAME_LENGTH, suffix included, is rejected.
 
     The result must fully match [a-z][a-z0-9_]*, the prefix must end with "_", so the name can't be an event
     variable's name (event<N>) or a one-word keyword, and the name must not be one of the outcome names SecOps reads
     in a special way ($risk_score, $suppression_key, $window_start, $window_end, any name starting with
     risk_entity_to_score). The callers' prefixes can't produce those, and this checks it anyway.
     """
-    base = prefix + _VARIABLE_NAME_OTHER_CHARS.sub("_", text.lower())
+    base = _base_name(prefix, text)
     if not _VARIABLE_NAME.fullmatch(base):
         raise SigmaTransformationError(f"{base!r} can't be a YARA-L outcome variable name")
     if not prefix.endswith("_"):
@@ -191,8 +202,17 @@ def variable_name(prefix: str, text: str, taken: set[str]) -> str:
     while name in taken:
         number += 1
         name = f"{base}_{number}"
+    if len(name) > MAX_VARIABLE_NAME_LENGTH:
+        raise SigmaTransformationError(
+            f"The YARA-L outcome variable name {name!r} is longer than {MAX_VARIABLE_NAME_LENGTH} characters"
+        )
     taken.add(name)
     return name
+
+
+def _base_name(prefix: str, text: str) -> str:
+    """prefix followed by text in lower case, with each run of characters outside [a-z0-9_] replaced by one "_"."""
+    return prefix + _VARIABLE_NAME_OTHER_CHARS.sub("_", text.lower())
 
 
 def risk_score_line(level: SigmaLevel) -> str:
@@ -209,11 +229,18 @@ def field_values_line(n: int, field: str, taken: set[str]) -> str:
     """Write an outcome line that lists the distinct values of a field of the n-th event:
     $field_<name> = array_distinct($event<n>.<field>).
 
-    The variable is named by variable_name from the prefix "field_" and the field name, and added to taken.
+    The variable is named by variable_name from the prefix "field_" and the field name, and added to taken; a name
+    too long for it raises (see field_variable_fits).
     array_distinct is used for every field because a repeated field needs an aggregation even in a rule without a
     match: section, and the schema doesn't record which fields repeat (#75). Google's outcome page shows
     "$source_ip = array_distinct($e.principal.ip)" in such a rule, and says the list is cut to 25 random values in a
     rule (https://docs.cloud.google.com/chronicle/docs/yara-l/outcome-syntax).
     """
     value = event_field(n, field)
-    return f"${variable_name('field_', field, taken)} = array_distinct({value})"
+    return f"${variable_name(_FIELD_PREFIX, field, taken)} = array_distinct({value})"
+
+
+def field_variable_fits(field: str) -> bool:
+    """Whether the variable name field_values_line() builds for field, before any "_2" suffix, is at most
+    MAX_VARIABLE_NAME_LENGTH characters long."""
+    return len(_base_name(_FIELD_PREFIX, field)) <= MAX_VARIABLE_NAME_LENGTH

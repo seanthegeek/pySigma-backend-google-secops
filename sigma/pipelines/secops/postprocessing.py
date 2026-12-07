@@ -16,6 +16,7 @@ from sigma.pipelines.secops.yara_l_sections import (
     event_lines,
     event_variable,
     field_values_line,
+    field_variable_fits,
     is_event_type_condition,
     risk_score_line,
     sections_text,
@@ -35,6 +36,11 @@ from sigma.rule import (
 _UDM_SCHEMA: dict[str, Any] = json.loads(
     resources.files("sigma.pipelines.secops").joinpath("udm_field_schema.json").read_text(encoding="utf-8")
 )
+
+# The kinds of UDM field (field_types.py) whose values the outcome: section lists. Bool is left out: a tenant check
+# (#55) found that array_distinct of a bool field doesn't compile, and a bare assignment fails on a repeated field,
+# which the schema doesn't mark.
+_OUTCOME_FIELD_KINDS = frozenset({"string", "number", "enum"})
 
 # UDM event type names are upper-case letters, digits and underscores only.
 _EVENT_TYPE_NAME = re.compile(r"[A-Z0-9_]+")
@@ -222,14 +228,17 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
     def _outcome_lines(rule: SigmaRule, fields: Sequence[object]) -> list[str]:
         """Return the lines of the outcome: section, which may be none (#116).
 
-        - $risk_score comes first, from the rule's level (RISK_SCORES in yara_l_sections.py). A rule with no level,
-          or with a level pySigma kept as text (collect_errors=True), gets none, so SecOps's default applies; the
-          text is still written to the meta "severity" line.
+        - $risk_score comes first, from the rule's level (RISK_SCORES in yara_l_sections.py). Only a level pySigma
+          holds as one of its five SigmaLevel values gets one. A rule with no level, or with a level held as text
+          (an unknown level kept with collect_errors=True, or text such as "high" assigned to a parsed rule), gets
+          none, so SecOps's default applies; the text is still written to the meta "severity" line.
         - Then each of the rule's fields, as the pipeline's field mapping left them (with $event1. in front),
-          becomes $field_<name> = array_distinct($event1.<field>), in the rule's order. Only names of string or
-          numeric fields in the UDM schema are written: an unmapped name, a grouped name such as "ip", and an
-          enum, bool, timestamp, message or other field are left out, and stay in the meta "fields" line. A field
-          listed twice, or two Sigma fields mapped to one UDM field, give one line.
+          becomes $field_<name> = array_distinct($event1.<field>), in the rule's order. Only names of string,
+          numeric and enum fields in the UDM schema are written: an unmapped name, a grouped name such as "ip", and
+          a bool, timestamp, message or other field are left out, and stay in the meta "fields" line. A tenant check
+          (#55) compiled array_distinct on the enum field network.ip_protocol and rejected it on the bool field
+          network.is_proxy. A field whose variable name would be longer than MAX_VARIABLE_NAME_LENGTH is left out
+          too. A field listed twice, or two Sigma fields mapped to one UDM field, give one line.
         - Google allows at most 20 outcome variables (MAX_OUTCOME_VARIABLES), $risk_score included, so fields
           after that are left out too.
 
@@ -245,7 +254,9 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
                 break
             name = strip_event_variable(str(item))
             field_type = udm_field_type(name, _UDM_SCHEMA)
-            if name in seen or field_type is None or field_type.kind not in ("string", "number"):
+            if name in seen or field_type is None or field_type.kind not in _OUTCOME_FIELD_KINDS:
+                continue
+            if not field_variable_fits(name):
                 continue
             seen.add(name)
             lines.append(field_values_line(1, name, taken))

@@ -219,12 +219,17 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `rule_name`, `id`, `related`, `name`, `taxonomy`, `status`, `description`, `license`, `author`, `reference`,
     `date`, `modified`, `tags`, `severity`, `tactic`, `technique`, `fields`, `false_positives` and `scope`, each left
     out when the rule has no value, except `rule_name`, which is always written. A key never repeats.
-    `_outcome_lines` builds the `outcome:` lines (#116), written only in YARA-L: `$risk_score` when `rule.level` is a
-    `SigmaLevel` member (none for no level or a level kept as text), then
-    `$field_<name> = array_distinct($event1.<field>)` for each `rule.fields` entry, in order, whose name with
-    `$event1.` removed is a UDM field of kind string or number by `udm_field_type` (unmapped, grouped, enum, bool,
-    timestamp, message and other kinds are left out, and stay in the `meta:` `fields` line), once per UDM field, up to
-    `MAX_OUTCOME_VARIABLES` (20) lines in all. A rule with no lines gets no `outcome:` section. `fields` holds
+    `_outcome_lines` builds the `outcome:` lines (#116), written only in YARA-L: `$risk_score` only when
+    `rule.level` is a `SigmaLevel` member (none for no level or a level held as text, including a caller-assigned
+    `"high"`), then `$field_<name> = array_distinct($event1.<field>)` for each `rule.fields` entry, in order, whose
+    name with `$event1.` removed is a UDM field of kind string, number or enum by `udm_field_type`
+    (`_OUTCOME_FIELD_KINDS`) and whose variable name fits `MAX_VARIABLE_NAME_LENGTH` (64, the backend's own limit;
+    the schema is recursive, so field names have no length bound). Unmapped and grouped names, bool, timestamp,
+    message and other kinds, and names too long are left out and stay in the `meta:` `fields` line. A tenant check
+    (#55) compiled `array_distinct` on the enum field `network.ip_protocol` and rejected it on the bool field
+    `network.is_proxy`; a bare assignment of a bool compiles but would fail on a repeated field, which the schema
+    doesn't mark. One line per UDM field, up to `MAX_OUTCOME_VARIABLES` (20) lines in all. A rule with no lines gets
+    no `outcome:` section. `fields` holds
     the rule's field names after the pipeline's field mapping, each with `$event1.` in front in YARA-L; a name with
     no mapping is kept as written, with the prefix. `status` is in
     lower case, `related` is `<id> (<type>)` pairs, `taxonomy` is left out when it is `sigma` (pySigma gives a rule
@@ -239,8 +244,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     and `_attack_ids` also finds the `technique` IDs;
   - `yara_l_sections.py`: the only code that lays out the sections after `meta:` (`sections_text`: `events:`, then
     `match:` and `outcome:` when they have lines, then `condition:`, with a blank line between them, and it rejects a
-    line containing a character in `LINE_BREAK_CHARS`), and the only writer of an event variable (`event_variable`,
-    `$event<N>`), of the `events:` lines (`event_lines`), of a field outside the query (`event_field`,
+    line containing a character in `LINE_BREAK_CHARS`). In the section layout and the outcome lines it is the only
+    writer of an event variable (`event_variable`, `$event<N>`), of the `events:` lines (`event_lines`), of a field
+    outside the query (`event_field`,
     `$event<N>.<field>`), of an outcome variable name (`variable_name`), of the `$risk_score` line (`risk_score_line`,
     from the fixed table `RISK_SCORES` keyed by `SigmaLevel` members: critical 90, high 80, medium 50, low 20,
     informational 1) and of a field's outcome line (`field_values_line`). A line of `events:` is put in parentheses
@@ -248,7 +254,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     and keeps them for several; the query has none only when its exact text is recorded by the backend
     (`grouping.py`), so a query that a callback, a query template or another postprocessing step changed keeps them,
     and so does every query when the steps run without this backend. `event_lines` rejects an empty line or one with
-    a line break. It imports nothing from the backend;
+    a line break. The `$event1.` prefix inside the query isn't written here: it comes from the yara_l pipeline
+    (`PrependEventVariableTransformation`, and `PrependMetadataPostprocessingTransformation` for the event-type
+    condition), and `EVENT_VARIABLE_PREFIX` in `field_types.py` holds the same text. It imports nothing from the
+    backend;
   - `quoting.py`: `quoted_string`, which writes text between double quotes for both the backend and the YARA-L
     `meta:` block, and `LINE_BREAK_CHARS`. It imports nothing from the backend, so the pipeline modules can use it;
   - `grouping.py`: the record of query texts the backend proved have no OR outside parentheses (#102): the name of
@@ -773,10 +782,11 @@ These rules come from bugs that reviews found in this package.
     notation and rejects an IPv6 scope ID;
   - a YARA-L `outcome:` line (`sigma/pipelines/secops/yara_l_sections.py`): `risk_score_line` writes only a number
     from `RISK_SCORES`; `field_values_line` writes a field name from `rule.fields` only after `_outcome_lines`
-    (`postprocessing.py`) found it in the UDM schema as a string or numeric field, and `event_field` checks it again
-    against `_FIELD_NAME` (the backend's `FIELD_NAME_PATTERN` without the event variable); the variable name comes from
-    `variable_name`, which keeps only `[a-z0-9_]` and checks the result against `[a-z][a-z0-9_]*` and the names
-    SecOps reads in a special way. `sections_text` rejects any section line with a character in `LINE_BREAK_CHARS`.
+    (`postprocessing.py`) found it in the UDM schema as a string, numeric or enum field, and `event_field` checks it
+    again against `_FIELD_NAME` (the backend's `FIELD_NAME_PATTERN` without the event variable); the variable name
+    comes from `variable_name`, which keeps only `[a-z0-9_]` and checks the result against `[a-z][a-z0-9_]*`, the
+    64-character limit and the names SecOps reads in a special way. `sections_text` rejects any section line with a
+    character in `LINE_BREAK_CHARS`.
 
   Every pattern goes through `_regex_literal`, the only code that adds the `/` delimiters. It rejects an empty
   pattern and one starting with `*`, which would be written as the comment starts `//` and `/*`, and one ending in an
@@ -813,7 +823,7 @@ These rules come from bugs that reviews found in this package.
       it came from; the `escape_and_quote_field` override has no way to know that.
   - **Outside the query:** the names in `rule.fields` aren't checked by either of those (the pipeline checks only
     detection fields). They reach the `meta:` `fields` line through `quoted_string`, and the YARA-L `outcome:`
-    section only when the name is a string or numeric field in `udm_field_schema.json`, checked again by
+    section only when the name is a string, numeric or enum field in `udm_field_schema.json`, checked again by
     `event_field` (see "Escaping").
 - **Event types:** a rule's own top-level `event_types` value, and every event type the pipeline takes from its own
   tables, must be a name from the UDM `metadata.event_type` enum (`SetRuleEventSourceTransformation`), and

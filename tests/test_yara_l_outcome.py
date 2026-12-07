@@ -8,15 +8,21 @@ https://docs.cloud.google.com/chronicle/docs/yara-l/outcome-syntax.
 
 import pytest
 
+from sigma.backends.secops import SecOpsBackend
+from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaTransformationError
 from sigma.pipelines.secops.yara_l_sections import (
     MAX_OUTCOME_VARIABLES,
+    MAX_VARIABLE_NAME_LENGTH,
     RISK_SCORES,
     event_field,
     field_values_line,
+    field_variable_fits,
     risk_score_line,
     variable_name,
 )
+from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
+from sigma.processing.transformations import FieldMappingTransformation
 from sigma.rule import SigmaLevel
 from tests.test_yara_l_meta import _convert, _expected, _parse
 
@@ -97,6 +103,13 @@ def test_a_level_kept_as_text_gives_no_risk_score():
     )
 
 
+def test_a_level_name_assigned_as_text_gives_no_risk_score():
+    """Only a SigmaLevel member gets a score: the text "high", assigned to a parsed rule, gets none."""
+    collection = _parse()
+    collection.rules[0].level = "high"  # type: ignore[assignment]  # text, as a caller could assign
+    assert _convert(collection) == _expected("hostile_meta", [TITLE, '    severity = "High"'])
+
+
 def test_the_risk_score_table_has_exactly_the_five_levels():
     assert dict(RISK_SCORES) == {
         SigmaLevel.CRITICAL: 90,
@@ -152,8 +165,6 @@ def test_risk_score_comes_before_the_fields():
         ("NoSuchField", "has no mapping and isn't a UDM field"),
         ("Hashes", "maps to the grouped name hash"),
         ("hostname", "is a grouped name"),
-        ("network.ip_protocol", "is an enum field"),
-        ("metadata.event_type", "is an enum field"),
         ("network.is_proxy", "is a bool field"),
         ("metadata.event_timestamp", "is a timestamp"),
         ("principal", "is a message, not a value"),
@@ -173,8 +184,93 @@ def test_a_field_that_cant_be_an_outcome_variable_stays_only_in_meta(field: str,
 
 
 def test_only_fields_that_cant_be_variables_give_no_outcome_section():
-    output = _convert(_parse(fields=["NoSuchField", "network.ip_protocol"]))
-    assert output == _expected("hostile_meta", [TITLE, _fields_line("NoSuchField", "network.ip_protocol")])
+    output = _convert(_parse(fields=["NoSuchField", "network.is_proxy"]))
+    assert output == _expected("hostile_meta", [TITLE, _fields_line("NoSuchField", "network.is_proxy")])
+
+
+def test_enum_fields_are_written_and_bool_fields_are_not():
+    """A tenant check (#55) compiled array_distinct on the enum field network.ip_protocol, and rejected it on the
+    bool field network.is_proxy."""
+    output = _convert(_parse(fields=["network.ip_protocol", "network.is_proxy", "metadata.event_type"]))
+    assert output == _expected(
+        "hostile_meta",
+        [TITLE, _fields_line("network.ip_protocol", "network.is_proxy", "metadata.event_type")],
+        [
+            _values("field_network_ip_protocol", "network.ip_protocol"),
+            _values("field_metadata_event_type", "metadata.event_type"),
+        ],
+    )
+
+
+# The UDM schema nests a process inside itself (parent_process), so a valid field name can be any length. The variable
+# name is "field_" plus the field name with "." written as "_".
+FITS = "principal.process.parent_process.command_line"
+TOO_LONG = "principal.process.parent_process.parent_process.command_line"
+
+
+def test_a_field_whose_variable_name_would_be_too_long_stays_only_in_meta():
+    assert len("field_" + FITS) == 51
+    assert len("field_" + TOO_LONG) == 66
+    long_400 = "principal.process" + ".parent_process" * 400 + ".command_line"
+    output = _convert(_parse(level="low", fields=[TOO_LONG, long_400, FITS]))
+    assert output == _expected(
+        "hostile_meta",
+        [TITLE, '    severity = "Low"', _fields_line(TOO_LONG, long_400, FITS)],
+        [
+            "    $risk_score = 20",
+            "    $field_principal_process_parent_process_command_line = "
+            "array_distinct($event1.principal.process.parent_process.command_line)",
+        ],
+    )
+
+
+def _custom_pipeline_convert(rule_yaml: str) -> str:
+    """Convert with a pipeline of its own instead of secops_udm_pipeline(): it maps the two fields: names to a name
+    that isn't a UDM field and to a hostile one, and leaves the detection's field alone."""
+    pipeline = ProcessingPipeline(
+        items=[
+            ProcessingItem(
+                FieldMappingTransformation(
+                    {"Unknown": "not_a.udm_field", "Hostile": "x} rule y {", "Host": "principal.hostname"}
+                )
+            )
+        ]
+    )
+    output = SecOpsBackend(pipeline).convert(SigmaCollection.from_yaml(rule_yaml), "yara_l")
+    assert isinstance(output, list) and len(output) == 1
+    return output[0]
+
+
+def test_a_custom_pipeline_s_non_udm_and_hostile_names_stay_only_in_meta():
+    output = _custom_pipeline_convert(
+        """
+title: Custom pipeline
+logsource: {category: process_creation, product: windows}
+detection:
+    sel: {principal.hostname: h}
+    condition: sel
+fields: [Unknown, Hostile, Host]
+level: medium
+"""
+    )
+    assert output == (
+        "rule custom_pipeline {\n"
+        "  meta:\n"
+        '    rule_name = "Custom pipeline"\n'
+        '    severity = "Medium"\n'
+        '    fields = "$event1.not_a.udm_field, $event1.x} rule y {, $event1.principal.hostname"\n'
+        "\n"
+        "  events:\n"
+        '    $event1.principal.hostname = "h" nocase\n'
+        "\n"
+        "  outcome:\n"
+        "    $risk_score = 50\n"
+        "    $field_principal_hostname = array_distinct($event1.principal.hostname)\n"
+        "\n"
+        "  condition:\n"
+        "    $event1\n"
+        "}"
+    )
 
 
 def test_fields_mapped_to_one_udm_field_give_one_variable():
@@ -376,6 +472,30 @@ def test_variable_name_refuses_a_prefix_that_doesnt_end_with_an_underscore(prefi
     with pytest.raises(SigmaTransformationError) as excinfo:
         variable_name(prefix, text, set())
     assert str(excinfo.value) == f"The prefix of a YARA-L outcome variable name must end with '_': {prefix!r}"
+
+
+def test_variable_name_length_limit():
+    assert MAX_VARIABLE_NAME_LENGTH == 64
+    taken: set[str] = set()
+    assert variable_name("field_", "a" * 58, taken) == "field_" + "a" * 58
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        variable_name("field_", "a" * 59, taken)
+    assert str(excinfo.value) == (
+        f"The YARA-L outcome variable name {'field_' + 'a' * 59!r} is longer than 64 characters"
+    )
+    # The "_2" suffix counts too, and a refused name isn't added to taken.
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        variable_name("field_", "a" * 58, taken)
+    assert str(excinfo.value) == (
+        f"The YARA-L outcome variable name {'field_' + 'a' * 58 + '_2'!r} is longer than 64 characters"
+    )
+    assert taken == {"field_" + "a" * 58}
+
+
+def test_field_variable_fits():
+    assert field_variable_fits("a" * 58) is True
+    assert field_variable_fits("a" * 59) is False
+    assert field_variable_fits("a.b" * 19 + "c") is True  # 58 characters, "." written as "_"
 
 
 @pytest.mark.parametrize(
