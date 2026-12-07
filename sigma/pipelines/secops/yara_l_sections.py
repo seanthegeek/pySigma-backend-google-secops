@@ -197,16 +197,22 @@ def variable_name(prefix: str, text: str, taken: set[str]) -> str:
         raise SigmaTransformationError(f"The prefix of a YARA-L outcome variable name must end with '_': {prefix!r}")
     if base in _SPECIAL_OUTCOME_NAMES or base.startswith(_RISK_ENTITY_PREFIX):
         raise SigmaTransformationError(f"{base!r} is a name YARA-L reads in a special way, not an outcome variable")
-    name = base
-    number = 1
-    while name in taken:
-        number += 1
-        name = f"{base}_{number}"
+    name = _unique_name(base, taken)
     if len(name) > MAX_VARIABLE_NAME_LENGTH:
         raise SigmaTransformationError(
             f"The YARA-L outcome variable name {name!r} is longer than {MAX_VARIABLE_NAME_LENGTH} characters"
         )
     taken.add(name)
+    return name
+
+
+def _unique_name(base: str, taken: set[str]) -> str:
+    """base, or base with "_2", "_3" and so on added, whichever comes first that isn't in taken."""
+    name = base
+    number = 1
+    while name in taken:
+        number += 1
+        name = f"{base}_{number}"
     return name
 
 
@@ -230,7 +236,7 @@ def field_values_line(n: int, field: str, taken: set[str]) -> str:
     $field_<name> = array_distinct($event<n>.<field>).
 
     The variable is named by variable_name from the prefix "field_" and the field name, and added to taken; a name
-    too long for it raises (see field_variable_fits).
+    too long for it raises, so callers check field_variable_fits first.
     array_distinct is used for every field because a repeated field needs an aggregation even in a rule without a
     match: section, and the schema doesn't record which fields repeat (#75). Google's outcome page shows
     "$source_ip = array_distinct($e.principal.ip)" in such a rule, and says the list is cut to 25 random values in a
@@ -240,7 +246,7 @@ def field_values_line(n: int, field: str, taken: set[str]) -> str:
     return f"${variable_name(_FIELD_PREFIX, field, taken)} = array_distinct({value})"
 
 
-def field_variable_fits(field: str) -> bool:
-    """Whether the variable name field_values_line() builds for field, before any "_2" suffix, is at most
-    MAX_VARIABLE_NAME_LENGTH characters long."""
-    return len(_base_name(_FIELD_PREFIX, field)) <= MAX_VARIABLE_NAME_LENGTH
+def field_variable_fits(field: str, taken: set[str]) -> bool:
+    """Whether the variable name field_values_line() would build for field, given the names already in taken and so
+    including any "_2" suffix it would need, is at most MAX_VARIABLE_NAME_LENGTH characters long."""
+    return len(_unique_name(_base_name(_FIELD_PREFIX, field), taken)) <= MAX_VARIABLE_NAME_LENGTH

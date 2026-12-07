@@ -6,11 +6,16 @@ from the code, so the tests don't share a mistake with it. The outcome page thes
 https://docs.cloud.google.com/chronicle/docs/yara-l/outcome-syntax.
 """
 
+import copy
+from typing import Any
+
 import pytest
 
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaTransformationError
+from sigma.pipelines.secops import postprocessing
+from sigma.pipelines.secops.field_types import udm_field_type
 from sigma.pipelines.secops.yara_l_sections import (
     MAX_OUTCOME_VARIABLES,
     MAX_VARIABLE_NAME_LENGTH,
@@ -222,6 +227,66 @@ def test_a_field_whose_variable_name_would_be_too_long_stays_only_in_meta():
             "array_distinct($event1.principal.process.parent_process.command_line)",
         ],
     )
+
+
+def test_a_field_whose_suffixed_name_would_be_too_long_stays_only_in_meta(monkeypatch: pytest.MonkeyPatch):
+    """Two fields whose names differ only in "." against "_" give the same 64-character variable name, so the second
+    would need "_2" and 66 characters. It is left out, not an error. No two fields in the bundled schema give the same
+    name (test_no_two_writable_schema_fields_share_a_variable_name), so the schema is patched to have two."""
+    a, b = "a" * 24, "b" * 24
+    schema = copy.deepcopy(postprocessing._UDM_SCHEMA)
+    schema["TopLevelFields"]["metadata"][a] = {b: "string"}
+    schema["TopLevelFields"]["metadata"][f"{a}_{b}"] = "string"
+    monkeypatch.setattr(postprocessing, "_UDM_SCHEMA", schema)
+    dotted, joined = f"metadata.{a}.{b}", f"metadata.{a}_{b}"
+    assert len(f"field_metadata_{a}_{b}") == 64
+    output = _convert(_parse(fields=[dotted, joined]))
+    assert output == _expected(
+        "hostile_meta",
+        [TITLE, _fields_line(dotted, joined)],
+        [_values(f"field_metadata_{a}_{b}", dotted)],
+    )
+
+
+def _writable_schema_fields() -> list[str]:
+    """Every field of the bundled schema whose kind outcome: writes and whose variable name fits, found by walking
+    the schema. A message field's children have longer names, so the walk stops at a name that doesn't fit; that
+    bounds the walk through the schema's self-nesting messages and makes it complete."""
+    schema = postprocessing._UDM_SCHEMA
+    found: list[str] = []
+
+    def walk(prefix: str, level: dict[str, Any]) -> None:
+        for part, part_type in level.items():
+            name = f"{prefix}.{part}"
+            if not field_variable_fits(name, set()):
+                continue
+            field_type = udm_field_type(name, schema)
+            assert field_type is not None, name
+            if field_type.kind in postprocessing._OUTCOME_FIELD_KINDS:
+                found.append(name)
+            elif field_type.kind == "message":
+                children = (
+                    part_type if isinstance(part_type, dict) else schema["Subtypes"].get(part_type.removeprefix("@"))
+                )
+                if isinstance(children, dict):
+                    walk(name, children)
+
+    for top in sorted(set(schema["Nouns"]) | set(schema["TopLevelFields"]) - {"noun"}):
+        walk(top, schema["TopLevelFields"]["noun"] if top in schema["Nouns"] else schema["TopLevelFields"][top])
+    return found
+
+
+def test_no_two_writable_schema_fields_share_a_variable_name():
+    """docs/usage.md says no two fields that can be written give the same name in the bundled schema, so no "_2"
+    suffix is ever needed for it."""
+    fields = _writable_schema_fields()
+    assert len(fields) > 10_000  # the walk reached the nested fields, not just the top levels
+    assert "principal.process.parent_process.command_line" in fields
+    assert "network.ip_protocol" in fields
+    names: dict[str, list[str]] = {}
+    for field in fields:
+        names.setdefault(variable_name("field_", field, set()), []).append(field)
+    assert {name: found for name, found in names.items() if len(found) > 1} == {}
 
 
 def _custom_pipeline_convert(rule_yaml: str) -> str:
@@ -493,9 +558,15 @@ def test_variable_name_length_limit():
 
 
 def test_field_variable_fits():
-    assert field_variable_fits("a" * 58) is True
-    assert field_variable_fits("a" * 59) is False
-    assert field_variable_fits("a.b" * 19 + "c") is True  # 58 characters, "." written as "_"
+    assert field_variable_fits("a" * 58, set()) is True
+    assert field_variable_fits("a" * 59, set()) is False
+    assert field_variable_fits("a.b" * 19 + "c", set()) is True  # 58 characters, "." written as "_"
+
+
+def test_field_variable_fits_counts_the_suffix_the_name_would_need():
+    assert field_variable_fits("a" * 56, {"field_" + "a" * 56}) is True  # field_aaa..._2 is 64 characters
+    assert field_variable_fits("a" * 57, {"field_" + "a" * 57}) is False  # field_aaa..._2 would be 65
+    assert field_variable_fits("a" * 57, {"field_" + "a" * 58}) is True  # a different name is taken
 
 
 @pytest.mark.parametrize(

@@ -222,10 +222,13 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `_outcome_lines` builds the `outcome:` lines (#116), written only in YARA-L: `$risk_score` only when
     `rule.level` is a `SigmaLevel` member (none for no level or a level held as text, including a caller-assigned
     `"high"`), then `$field_<name> = array_distinct($event1.<field>)` for each `rule.fields` entry, in order, whose
-    name with `$event1.` removed is a UDM field of kind string, number or enum by `udm_field_type`
-    (`_OUTCOME_FIELD_KINDS`) and whose variable name fits `MAX_VARIABLE_NAME_LENGTH` (64, the backend's own limit;
-    the schema is recursive, so field names have no length bound). Unmapped and grouped names, bool, timestamp,
-    message and other kinds, and names too long are left out and stay in the `meta:` `fields` line. A tenant check
+    name with `$event1.` removed has a kind in `_OUTCOME_FIELD_KINDS` by `udm_field_type` (outcome field kinds:
+    written for string, number and enum fields; left out for bool, message, grouped, other and unmapped fields) and
+    whose variable name, with any `_2` suffix, fits `MAX_VARIABLE_NAME_LENGTH` (64, the backend's own limit; the
+    schema is recursive, so field names have no length bound, checked by `field_variable_fits`). Left-out fields stay
+    in the `meta:` `fields` line. `tests/test_outcome_field_kinds.py` checks every description of these kinds,
+    listed there, against `_OUTCOME_FIELD_KINDS` and `FieldKind`; a new description must use the same sentence and be
+    added to that list. A tenant check
     (#55) compiled `array_distinct` on the enum field `network.ip_protocol` and rejected it on the bool field
     `network.is_proxy`; a bare assignment of a bool compiles but would fail on a repeated field, which the schema
     doesn't mark. One line per UDM field, up to `MAX_OUTCOME_VARIABLES` (20) lines in all. A rule with no lines gets
@@ -782,7 +785,8 @@ These rules come from bugs that reviews found in this package.
     notation and rejects an IPv6 scope ID;
   - a YARA-L `outcome:` line (`sigma/pipelines/secops/yara_l_sections.py`): `risk_score_line` writes only a number
     from `RISK_SCORES`; `field_values_line` writes a field name from `rule.fields` only after `_outcome_lines`
-    (`postprocessing.py`) found it in the UDM schema as a string, numeric or enum field, and `event_field` checks it
+    (`postprocessing.py`) found it in the UDM schema (outcome field kinds: written for string, number and enum
+    fields; left out for bool, message, grouped, other and unmapped fields), and `event_field` checks it
     again against `_FIELD_NAME` (the backend's `FIELD_NAME_PATTERN` without the event variable); the variable name
     comes from `variable_name`, which keeps only `[a-z0-9_]` and checks the result against `[a-z][a-z0-9_]*`, the
     64-character limit and the names SecOps reads in a special way. `sections_text` rejects any section line with a
@@ -823,7 +827,8 @@ These rules come from bugs that reviews found in this package.
       it came from; the `escape_and_quote_field` override has no way to know that.
   - **Outside the query:** the names in `rule.fields` aren't checked by either of those (the pipeline checks only
     detection fields). They reach the `meta:` `fields` line through `quoted_string`, and the YARA-L `outcome:`
-    section only when the name is a string, numeric or enum field in `udm_field_schema.json`, checked again by
+    section only for a field in `udm_field_schema.json` (outcome field kinds: written for string, number and enum
+    fields; left out for bool, message, grouped, other and unmapped fields), checked again by
     `event_field` (see "Escaping").
 - **Event types:** a rule's own top-level `event_types` value, and every event type the pipeline takes from its own
   tables, must be a name from the UDM `metadata.event_type` enum (`SetRuleEventSourceTransformation`), and

@@ -158,8 +158,9 @@ describes the section. Its lines are:
    values needs it, and the schema doesn't record which fields do. Google's page says the list is cut to 25 values
    chosen at random in a rule.
 
-The fields written are those whose UDM type is text, a number or an enumerated type (such as
-`network.ip_protocol`). A test on a SecOps tenant
+Outcome field kinds: written for string, number and enum fields; left out for bool, message, grouped, other and
+unmapped fields. A string field holds text and an enum field one name from a fixed list (such as
+`network.ip_protocol`); the left-out kinds are explained in the list below. A test on a SecOps tenant
 ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)) found that
 `array_distinct($event1.network.ip_protocol)`, an enumerated field, compiles, and that
 `array_distinct($event1.network.is_proxy)`, a true/false field, doesn't. A true/false field could be assigned without
@@ -168,13 +169,15 @@ so true/false fields are left out.
 
 Some fields are left out of `outcome:` and appear only in the `meta:` `fields` line:
 
-- a field name that isn't a UDM field after mapping, such as a Sigma field with no mapping for the rule's log source;
+- an unmapped field: a name that isn't a UDM field after mapping, such as a Sigma field with no mapping for the
+  rule's log source;
 - a grouped name such as `hostname`, `ip` or `hash` (`Hashes` maps to `hash`);
-- a field whose UDM type isn't text, a number or an enumerated type: a true/false field such as `network.is_proxy`,
-  a timestamp, or a field that holds other fields;
-- a field whose variable name would be longer than 64 characters. This is the backend's own limit; Google documents
-  none. The UDM schema nests some fields inside themselves (a process's `parent_process` is a process), so a valid
-  field name can be any length.
+- a bool field, which holds true or false, such as `network.is_proxy`;
+- a message field, which holds other fields, such as `principal.process`;
+- a field of any other type, such as a timestamp;
+- a field whose variable name would be longer than 64 characters, with any `_2` suffix it would need. This is the
+  backend's own limit, since Google documents none: the UDM schema nests some fields inside themselves (a process's
+  `parent_process` is a process), so a valid field name can be any length;
 - a second field name that maps to a UDM field already written (`Image` and `CurrentDirectory` both map to
   `target.process.file.full_path` in a `process_creation` rule);
 - every field after the 20th outcome variable, counting `$risk_score`, because Google's page says "You can define

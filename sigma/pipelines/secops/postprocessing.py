@@ -37,9 +37,11 @@ _UDM_SCHEMA: dict[str, Any] = json.loads(
     resources.files("sigma.pipelines.secops").joinpath("udm_field_schema.json").read_text(encoding="utf-8")
 )
 
-# The kinds of UDM field (field_types.py) whose values the outcome: section lists. Bool is left out: a tenant check
-# (#55) found that array_distinct of a bool field doesn't compile, and a bare assignment fails on a repeated field,
-# which the schema doesn't mark.
+# The kinds of UDM field (field_types.py) whose values the outcome: section lists. Outcome field kinds:
+# written for string, number and enum fields; left out for bool, message, grouped, other and unmapped fields. Bool is
+# left out because a tenant check (#55) found that array_distinct of a bool field doesn't compile, and a bare
+# assignment fails on a repeated field, which the schema doesn't mark. tests/test_outcome_field_kinds.py checks every
+# description of these kinds against this set.
 _OUTCOME_FIELD_KINDS = frozenset({"string", "number", "enum"})
 
 # UDM event type names are upper-case letters, digits and underscores only.
@@ -145,7 +147,8 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
     Apart from the query, which the backend has already written, text from the rule reaches the
     output in three places only: the rule name, built by _rule_name, the meta values, each
     written by _meta_line, and the field names in outcome:, each written by event_field
-    (yara_l_sections.py) only when it names a string or numeric field of the UDM schema.
+    (yara_l_sections.py) only for a field of the UDM schema. Outcome field kinds: written for
+    string, number and enum fields; left out for bool, message, grouped, other and unmapped fields.
     _meta_line writes only text, so each key's value is checked and turned into text first, and a
     value of a type its key can't write raises SigmaTransformationError naming the field. For a
     text, date, id, status or level key the type is checked before whether the value is empty,
@@ -233,12 +236,14 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
           (an unknown level kept with collect_errors=True, or text such as "high" assigned to a parsed rule), gets
           none, so SecOps's default applies; the text is still written to the meta "severity" line.
         - Then each of the rule's fields, as the pipeline's field mapping left them (with $event1. in front),
-          becomes $field_<name> = array_distinct($event1.<field>), in the rule's order. Only names of string,
-          numeric and enum fields in the UDM schema are written: an unmapped name, a grouped name such as "ip", and
-          a bool, timestamp, message or other field are left out, and stay in the meta "fields" line. A tenant check
-          (#55) compiled array_distinct on the enum field network.ip_protocol and rejected it on the bool field
-          network.is_proxy. A field whose variable name would be longer than MAX_VARIABLE_NAME_LENGTH is left out
-          too. A field listed twice, or two Sigma fields mapped to one UDM field, give one line.
+          becomes $field_<name> = array_distinct($event1.<field>), in the rule's order. Outcome field kinds:
+          written for string, number and enum fields; left out for bool, message, grouped, other and unmapped
+          fields ("other" includes timestamps; "grouped" is a name such as "ip"; "unmapped" is a name the schema
+          doesn't have). Left-out fields stay in the meta "fields" line. A tenant check (#55) compiled
+          array_distinct on the enum field network.ip_protocol and rejected it on the bool field network.is_proxy.
+          A field whose variable name, with any "_2" suffix it would need, would be longer than
+          MAX_VARIABLE_NAME_LENGTH is left out too. A field listed twice, or two Sigma fields mapped to one UDM
+          field, give one line.
         - Google allows at most 20 outcome variables (MAX_OUTCOME_VARIABLES), $risk_score included, so fields
           after that are left out too.
 
@@ -256,7 +261,7 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
             field_type = udm_field_type(name, _UDM_SCHEMA)
             if name in seen or field_type is None or field_type.kind not in _OUTCOME_FIELD_KINDS:
                 continue
-            if not field_variable_fits(name):
+            if not field_variable_fits(name, taken):
                 continue
             seen.add(name)
             lines.append(field_values_line(1, name, taken))
