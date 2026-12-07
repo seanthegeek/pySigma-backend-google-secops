@@ -262,7 +262,11 @@ def _bare_rule(name: str, title: str) -> str:
 
 
 def test_yara_l_rule_runs_from_rule_to_its_closing_brace():
-    """#19: nothing comes before `rule` or after the closing `}`, not even a newline: sigma-cli adds its own."""
+    """#19: nothing comes before `rule` or after the closing `}`, not even a newline.
+
+    sigma-cli 4.1.0 adds the final newline when it prints or writes one file (-o), and puts a blank line between
+    rules; its --output-dir files end at the `}`, as they do for every backend.
+    """
     result = _convert_yara_l(_BARE_RULE_YAML.format(title="Bare Rule"))
     assert result == _bare_rule("bare_rule", "Bare Rule")
     assert result.startswith("rule ")

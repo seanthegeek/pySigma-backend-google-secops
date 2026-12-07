@@ -83,7 +83,8 @@ rule mimikatz_commandline {
 ## YARA-L rule layout
 
 Each rule starts at `rule` and ends at its closing `}`: the text has no blank line before it, no newline after it
-and no trailing spaces.
+and no trailing spaces. When sigma-cli prints the rules or writes them to one file (`-o`), it puts a blank line
+between rules and a newline after the last one; a file it writes with `--output-dir` ends at the last `}`.
 
 The `meta:` block has one line per key, and a key never repeats. A key is left out when the rule has no value for
 it, except `rule_name`, which is always written. The keys come in this order:
