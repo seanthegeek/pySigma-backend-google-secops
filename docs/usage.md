@@ -228,13 +228,16 @@ The backend provides the following processing pipeline in `sigma.pipelines.secop
 
 This pipeline performs the following transformations:
 
-1. Determines the event types and field mappings from the rule's log source, and for some Windows logs its EventIDs (see [Event types](event-types.md))
-2. Maps Sigma field names to their UDM equivalents, and treats `grouped.<name>` as the grouped field `<name>` (see
+1. Removes the empty text parts that an earlier pipeline step left in string values, so a value converts as it
+   does without them. The same step also runs at the start of each output format's pipeline, after all other steps
+2. Determines the event types and field mappings from the rule's log source, and for some Windows logs its EventIDs
+   (see [Event types](event-types.md))
+3. Maps Sigma field names to their UDM equivalents, and treats `grouped.<name>` as the grouped field `<name>` (see
    [Grouped fields](grouped-fields.md))
-3. Validates mapped fields against the UDM schema
-4. Applies necessary transformations for UDM compatibility, such as removing the algorithm prefix from hash values
+4. Validates mapped fields against the UDM schema
+5. Applies necessary transformations for UDM compatibility, such as removing the algorithm prefix from hash values
    (see [Field values](field-values.md#hashes))
-5. Prepends `metadata.event_type = <event_type> AND` to the query if `prepend_metadata` is `True` and an event type
+6. Prepends `metadata.event_type = <event_type> AND` to the query if `prepend_metadata` is `True` and an event type
    applies (several event types are joined with `OR` in parentheses, and the query keeps its parentheses unless the
    backend has checked that it has no `OR` outside parentheses; a query expression, or any text the backend didn't
    write itself, keeps them)

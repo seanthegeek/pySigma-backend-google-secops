@@ -1,3 +1,4 @@
+import copy
 import dataclasses
 import re
 from collections.abc import Iterable
@@ -17,7 +18,15 @@ from sigma.processing.transformations.base import (
     ValueTransformation,
 )
 from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaRule
-from sigma.types import Placeholder, SigmaNumber, SigmaRegularExpression, SigmaString, SigmaType, SpecialChars
+from sigma.types import (
+    Placeholder,
+    SigmaExpansion,
+    SigmaNumber,
+    SigmaRegularExpression,
+    SigmaString,
+    SigmaType,
+    SpecialChars,
+)
 
 from .errors import InvalidUDMFieldError
 from .event_types import EventSource, field_groups_for_event_types, resolve_event_source
@@ -155,6 +164,54 @@ def _stripped_hash_value(value: SigmaString, source: SigmaRuleLocation | None, i
     stripped._merge_strs()
     stripped.original = stripped.to_plain()
     return with_hash_algorithm(stripped, algorithm) if algorithm is not None else stripped
+
+
+def _without_empty_text(value: SigmaType) -> SigmaType:
+    """The value without its empty text parts, or the same object when it has none (also inside an expansion).
+
+    pySigma's SigmaString.map_str_parts keeps a text part whose new text is "", so a pipeline step that removes "Q"
+    from 'Q*abc' leaves the parts "", * and abc. The copy keeps the value's type (|cased) and the plain attribute that
+    records a hash algorithm (hashes.py); neighboring text is merged.
+    """
+    if isinstance(value, SigmaString):
+        if not any(part == "" for part in value.s if isinstance(part, str)):
+            return value
+        cleaned = copy.copy(value)
+        cleaned.s = [part for part in value.s if not (isinstance(part, str) and part == "")]
+        return cleaned._merge_strs()
+    if isinstance(value, SigmaExpansion):
+        values = [_without_empty_text(inner) for inner in value.values]
+        if all(new is old for new, old in zip(values, value.values, strict=True)):
+            return value
+        expansion = copy.copy(value)
+        expansion.values = values
+        return expansion
+    return value
+
+
+@dataclass
+class DropEmptyTextTransformation(DetectionItemTransformation):
+    """Removes the empty text parts that an earlier pipeline step left in string values (#164, #165).
+
+    The backend and this package's steps read a string value's parts and expect no empty text part: a value with
+    only empty parts must count as the empty string, and a leading "*" must be the first part. The pipeline puts this
+    step first in secops_udm_pipeline() (before this package's steps read values) and first in each output format
+    pipeline (after every step an operator put before or after secops_udm), so a value with an empty part converts
+    as the same value without it. A value without an empty part stays the same object; values that aren't strings
+    are left alone.
+    """
+
+    def apply_detection_item(self, detection_item: SigmaDetectionItem) -> SigmaDetection | None:
+        values = [_without_empty_text(value) for value in detection_item.value]
+        if all(new is old for new, old in zip(values, detection_item.value, strict=True)):
+            return None
+        detection_item.value = values
+        # Kept in step with value, which to_plain() reads; an item an earlier step marked as not convertible
+        # (original_value None) stays that way.
+        if detection_item.original_value is not None:
+            detection_item.original_value = values.copy()
+        self.processing_item_applied(detection_item)
+        return None
 
 
 @dataclass

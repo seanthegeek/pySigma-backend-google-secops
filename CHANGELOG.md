@@ -103,6 +103,12 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Fixed
 
+- A string value that an earlier pipeline step left with an empty text part (a step that removes `Q` turns `'Q'` into
+  one empty part and `'Q*MD5=<hex>'` into an empty part, `*` and `MD5=<hex>`) converts as the same value without it:
+  it is the empty string on enum, numeric, bool, integrity level and grouped fields, and the hash algorithm prefix is
+  removed ([#164](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/164),
+  [#165](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/165)). This holds whether the step
+  comes before or after `secops_udm`.
 - A string value with a lone surrogate (half of a UTF-16 pair, such as the YAML escape `"\uD800"`) that would be
   written into a query raises `SigmaFeatureNotSupportedByBackendError` naming the value and the code point, because no
   UTF-8 query can contain it ([#90](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/90)). So does

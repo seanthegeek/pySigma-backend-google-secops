@@ -12,7 +12,6 @@ The tests compare whole outputs in both formats, positive and negated, and check
 """
 
 import itertools
-from dataclasses import dataclass
 
 import pytest
 
@@ -20,9 +19,9 @@ from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
-from sigma.processing.transformations.base import StringValueTransformation
 from sigma.rule import SigmaRule
 from sigma.types import SigmaString
+from tests.pipeline_helpers import RemoveText
 from tests.query_oracle import Event, compile_query, disagreements
 
 IMG = "target.process.file.full_path"  # Image in process_creation
@@ -210,17 +209,8 @@ def test_a_list_matches_the_events_its_values_match_one_by_one(shape: str, negat
         assert {single(event) for event in EVENTS} == ({True} if value == "*" else {True, False})
 
 
-@dataclass
-class _RemovePre(StringValueTransformation):
-    """Removes the text "pre" from each text part, as an operator's pipeline might. pySigma keeps a part that becomes
-    empty, so "pre*" has the parts "" and "*" afterwards, which mean "*"."""
-
-    def apply_string_value(self, field, val):
-        return val.map_str_parts(lambda text: text.replace("pre", ""))
-
-
 def _convert_after_removing_pre(values: list, condition: str, output_format: str = "default") -> str:
-    pipeline = secops_udm_pipeline() + ProcessingPipeline([ProcessingItem(_RemovePre())])
+    pipeline = secops_udm_pipeline() + ProcessingPipeline([ProcessingItem(RemoveText())])
     [query] = SecOpsBackend(pipeline).convert(_collection({"sel": {"Image": values}}, condition), output_format)
     return query
 

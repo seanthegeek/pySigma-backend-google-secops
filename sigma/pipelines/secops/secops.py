@@ -18,6 +18,7 @@ from .transformations import (
     ConvertEnumValueTransformation,
     ConvertIntegrityLevelTransformation,
     ConvertSysmonRegistryEventTypeTransformation,
+    DropEmptyTextTransformation,
     EnsureValidUDMFieldsTransformation,
     EventTypeFieldMappingTransformation,
     GroupedAliasFieldNameTransformation,
@@ -34,6 +35,13 @@ udm_schema = json.loads(
 
 # PROCESSING ITEM FACTORY FUNCTIONS
 # These factories create fresh instances for each pipeline instantiation.
+
+
+def _drop_empty_text_proc_item() -> ProcessingItem:
+    return ProcessingItem(
+        identifier="secops_drop_empty_text",
+        transformation=DropEmptyTextTransformation(),
+    )
 
 
 def _set_prepend_metadata_proc_item(prepend_metadata: bool = True) -> ProcessingItem:
@@ -128,6 +136,7 @@ def secops_udm_pipeline(prepend_metadata: bool = True) -> ProcessingPipeline:
         name="Google SecOps UDM Pipeline",
         priority=20,
         items=[
+            _drop_empty_text_proc_item(),
             _set_prepend_metadata_proc_item(prepend_metadata),
             _set_event_source_proc_item(),
             _convert_sysmon_registry_event_type_proc_item(),

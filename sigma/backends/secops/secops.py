@@ -40,10 +40,11 @@ from sigma.pipelines.secops.grouping import clear_recorded_queries, record_query
 from sigma.pipelines.secops.hashes import hash_algorithm
 from sigma.pipelines.secops.postprocessing import YaraLPostprocessingTransformation
 from sigma.pipelines.secops.quoting import _check_value_text, quoted_string
+from sigma.pipelines.secops.transformations import DropEmptyTextTransformation
 from sigma.pipelines.secops.yara_l import yara_l_pipeline
 from sigma.pipelines.secops.yara_l_sections import MAX_RULE_CHARACTERS
 from sigma.policy.regex_engine import RE2RegexEngine
-from sigma.processing.pipeline import ProcessingPipeline
+from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.rule import SigmaRule
 from sigma.types import (
     CompareOperators,
@@ -453,7 +454,9 @@ class SecOpsBackend(TextQueryBackend):
     )
 
     output_format_processing_pipeline: ClassVar[dict[str, ProcessingPipeline]] = {
-        "default": ProcessingPipeline(),
+        "default": ProcessingPipeline(
+            [ProcessingItem(DropEmptyTextTransformation(), identifier="default_drop_empty_text")]
+        ),
         "yara_l": yara_l_pipeline(),
     }
 
