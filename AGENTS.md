@@ -89,13 +89,19 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     top level, which tells the caller where to add parentheses, and `bare_or`, whether the text has an OR outside
     parentheses or the backend can't tell. `bare_or` is false for a single comparison or function call, for a
     condition that writes its own parentheses (an `_AnyOf`, an `_AllOf`, a negated `|cidr` call, an OR below the
-    top of the tree), for a negated `_AnyOf`, for a value list and a negated one, and for an AND of parts that are
-    each false; it is true for an OR without parentheses of more than one part, and for plain text from pySigma's
-    writers (a query expression). `convert_condition` and the public `convert_condition_or`,
-    `convert_condition_and`, `convert_condition_not` and `convert_condition_field_eq_val` return the text it gives.
+    top of the tree), for a negated `_AnyOf`, for a value list and a negated one, and for every AND; it is true for
+    an OR without parentheses of more than one part, or of one part that has a bare OR, and for plain text from
+    pySigma's writers (a query expression).
+    `convert_condition` and the public `convert_condition_or`, `convert_condition_and`, `convert_condition_not` and
+    `convert_condition_field_eq_val` return the text it gives.
     A positive expansion (`|windash`, `|base64offset`) is built in `_field_written` as an OR of its values with no
-    parent, so, as in pySigma, it has no parentheses of its own (#16), and an AND that contains it has an OR outside
-    parentheses although its top is an AND.
+    parent, so, as in pySigma, it has no parentheses of its own.
+  - Parentheses in an AND (#16): `_and_written` and `_joined("AND", ...)` put the arguments of an AND in parentheses
+    through `_grouped_in`, which adds them to a part that has a bare OR (a positive expansion with more than one
+    value, or a query expression) or whose top operator is OR. `_and_written` sends it only a `not` argument and a
+    part with a bare OR, because an OR argument of the condition has already written its own parentheses and would
+    get a second pair. The other ANDs the backend writes are inside the text of one field condition or value list,
+    and join parts that have no OR outside parentheses.
   - Parentheses around the query (#102): the `convert_condition` override keeps the `_Written` of each of the
     rule's conditions on its `ConversionState` (a plain attribute), and the `finish_query` override records the
     finished text on the rule, through `grouping.py`, when `bare_or` is false and pySigma's `finish_query` left the
@@ -443,9 +449,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   (`tests/query_oracle.py`). Known limits:
   - A negated value list on a string field is one `!=` regular expression per value, with the `|cased` list bug
     ([#29](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/29)); on an enum, numeric or bool
-    field each value goes to that field's writer. A positive expansion is still
-    written as an OR without parentheses
-    ([#16](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/16)).
+    field each value goes to that field's writer.
   - On a field that can hold several values, Google's YARA-L
     [repeated fields](https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields) page says an expression
     is true when any element satisfies it, so in a YARA-L rule `!=` may match an event where only some elements

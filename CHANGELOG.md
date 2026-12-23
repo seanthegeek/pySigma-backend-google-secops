@@ -103,6 +103,12 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Fixed
 
+- A `|windash` or `|base64offset` value combined with another condition by `and` keeps its meaning
+  ([#16](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/16)). Such a value stands for an `OR` of
+  its variants, which 1.0.0 wrote without parentheses inside the `AND`, so `image AND -c OR /c` also matched every
+  event with `/c`, whatever its image. It is now written `image AND (-c OR /c)`. A query expression, the text a
+  processing pipeline supplies for a `|expand` placeholder, is put in parentheses inside an `AND` for the same reason:
+  the backend can't tell whether it has an `OR`.
 - A string value that an earlier pipeline step left with an empty text part (a step that removes `Q` turns `'Q'` into
   one empty part and `'Q*MD5=<hex>'` into an empty part, `*` and `MD5=<hex>`) converts as the same value without it:
   it is the empty string on enum, numeric, bool, integrity level and grouped fields, and the hash algorithm prefix is
@@ -381,21 +387,16 @@ by AttackIQ as `pysigma-backend-secops`.
   [#102](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/102)):
   - the event-type line has none for a single event type, and keeps them for several, which are joined with `OR`;
   - the query line has none only when the backend wrote it from the rule's condition and knows its text has no `OR`
-    outside parentheses. It keeps them when the text has one (including an `AND` that contains a `|windash` or
-    `|base64offset` expansion, which is written as an `OR` without parentheses of its own, #16), when the backend
-    can't tell (a query expression), and when a conversion callback, a query template or another postprocessing
-    step changed the text.
+    outside parentheses. It keeps them when the text has one (such as an `OR` of two selections, or a `|windash` or
+    `|base64offset` value on its own), when the backend can't tell (a query expression that isn't part of an `and`),
+    and when a conversion callback, a query template or another postprocessing step changed the text.
 
   For example, the rule `a or b` gives `$event1.metadata.event_type = "PROCESS_LAUNCH"` followed by
   `($event1.target.process.file.full_path = "x.exe" nocase OR $event1.target.process.command_line = "y" nocase)`,
   and `a and b` gives both lines without parentheses. The default format's prefix follows the same rule: 1.0.0 wrote
   `(metadata.event_type = "PROCESS_LAUNCH") AND (target.process.command_line = /mimikatz\.exe/ nocase)`, and the
   output is now `metadata.event_type = "PROCESS_LAUNCH" AND target.process.command_line = /mimikatz\.exe/ nocase`,
-  with parentheses around several event types and around a query that could have an `OR` outside them. Of the
-  1,888 rules converted from SigmaHQ's rules, the YARA-L event-type line has no parentheses in 1,794, keeps them in
-  the 33 with several event types, and is absent in 61; the query line has none in 1,689 and keeps them in 199. The
-  default format's prefix has no parentheses in 1,824 of the 1,827 rules that have one; the other 3 have several
-  event types and a query that keeps its parentheses, so they match 1.0.0's layout.
+  with parentheses around several event types and around a query that could have an `OR` outside them.
   Whether SecOps accepts the new `meta:` keys, and whether an unparenthesised query line under an unparenthesised
   event-type line compiles and gives the same results, aren't confirmed on a tenant yet (#55).
 - YARA-L output used the section keyword `conditions:`; YARA-L 2.0 uses `condition:` (AttackIQ#5, by
