@@ -397,11 +397,11 @@ by AttackIQ as `pysigma-backend-secops`.
   `(metadata.event_type = "PROCESS_LAUNCH") AND (target.process.command_line = /mimikatz\.exe/ nocase)`, and the
   output is now `metadata.event_type = "PROCESS_LAUNCH" AND target.process.command_line = /mimikatz\.exe/ nocase`,
   with parentheses around several event types and around a query that could have an `OR` outside them. Of the
-  1,789 rules converted from SigmaHQ's `rules/` directory (commit `baeb0f23e`), the YARA-L event-type line has no
-  parentheses in 1,693, keeps them in the 34 with several event types, and is absent in 62; the query line has none in
-  1,596 and keeps them in 193. The default format's prefix drops at least one pair of 1.0.0's parentheses in 1,721 of
-  the 1,727 rules that have one; the other 6 have several event types and a query that keeps its parentheses, so they
-  match 1.0.0's layout.
+  1,888 rules converted from SigmaHQ's `rules/` directory (commit `9688134`), the YARA-L event-type line has no
+  parentheses in 1,794, keeps them in the 33 with several event types, and is absent in 61; the query line has none in
+  1,688 and keeps them in 200. The default format's prefix drops at least one pair of 1.0.0's parentheses in 1,823 of
+  the 1,827 rules that have one; the other 4 have several event types and a query in parentheses, so they match 1.0.0's
+  layout.
   Whether SecOps accepts the new `meta:` keys, and whether an unparenthesised query line under an unparenthesised
   event-type line compiles and gives the same results, aren't confirmed on a tenant yet (#55).
 - YARA-L output used the section keyword `conditions:`; YARA-L 2.0 uses `condition:` (AttackIQ#5, by

@@ -16,10 +16,11 @@ import pytest
 
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
-from sigma.exceptions import SigmaError
+from sigma.exceptions import SigmaTypeError
 from sigma.pipelines.secops import secops_udm_pipeline
+from sigma.processing.conditions import IncludeFieldCondition
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
-from sigma.processing.transformations import QueryExpressionPlaceholderTransformation
+from sigma.processing.transformations import DropDetectionItemTransformation, QueryExpressionPlaceholderTransformation
 from sigma.rule import SigmaRule
 from tests.query_oracle import Event, compile_query, disagreements
 
@@ -27,6 +28,7 @@ FORMATS = pytest.mark.parametrize("output_format", ["default", "yara_l"])
 
 CMD = "target.process.command_line"  # CommandLine in process_creation
 IMG = "target.process.file.full_path"  # Image
+PARENT = "principal.process.file.full_path"  # ParentImage
 EVENT_TYPE = 'metadata.event_type = "PROCESS_LAUNCH"'
 DASHES = ["-", r"\/", "–", "—", "―"]  # as written inside a /regular expression/
 
@@ -37,6 +39,7 @@ DETECTION = """
     b: {CommandLine|base64offset|contains: 'abc-x'}
     i: {Image|endswith: '\\cmd.exe'}
     o: {Image|endswith: '\\sh.exe'}
+    d: {ParentImage: gone.exe}
     q: {Image|expand: '%admins%'}"""
 
 
@@ -133,8 +136,8 @@ EVENTS: list[Event] = [
 ]
 
 
-@pytest.mark.parametrize(("condition", "line"), CASES)
-def test_the_query_matches_the_events_the_rule_matches(condition: str, line: str):
+@pytest.mark.parametrize("condition", [pytest.param(case.values[0], id=case.id) for case in CASES])
+def test_the_query_matches_the_events_the_rule_matches(condition: str):
     collection = _rule(condition)
     [query] = SecOpsBackend(secops_udm_pipeline()).convert(collection)
     rule = collection.rules[0]
@@ -169,6 +172,47 @@ def test_a_query_expression_is_grouped_in_an_and(condition: str, line: str, outp
     )
     backend = SecOpsBackend(expression + secops_udm_pipeline())
     assert backend.convert(_rule(condition), output_format) == [_expected(line, output_format)]
+
+
+# Section d is removed by the pipeline, which leaves an AND or OR with one part fewer (DropDetectionItemTransformation).
+DROP_PARENT = ProcessingPipeline(
+    [ProcessingItem(DropDetectionItemTransformation(), field_name_conditions=[IncludeFieldCondition([PARENT])])]
+)
+EXPRESSION = f"{IMG} = %admins OR {IMG} = 1"
+
+
+@FORMATS
+@pytest.mark.parametrize(
+    ("condition", "line"),
+    [
+        # not (d and not w) is (not d) or w; with d removed, the OR has one part, whose OR still needs parentheses.
+        pytest.param("not (d and not w)", f"({W})", id="one-part OR of an expansion"),
+        pytest.param("not (d and not q)", f"({EXPRESSION})", id="one-part OR of a query expression"),
+        # A removed part in front of a kept one.
+        pytest.param("d and i", CMD_EXE, id="removed part first"),
+        pytest.param("d and w and i", f"({W}) AND {CMD_EXE}", id="removed part first, expansion after it"),
+    ],
+)
+def test_a_removed_part_of_a_condition(condition: str, line: str, output_format: str):
+    expression = ProcessingPipeline(
+        [ProcessingItem(QueryExpressionPlaceholderTransformation(expression="{field} = %{id} OR {field} = 1"))]
+    )
+    backend = SecOpsBackend(expression + secops_udm_pipeline() + DROP_PARENT)
+    assert backend.convert(_rule(condition), output_format) == [_expected(line, output_format)]
+
+
+# The rule in #16: both items in one map.
+@FORMATS
+def test_the_rule_from_issue_16(output_format: str):
+    rule = (
+        "title: t\nstatus: test\nlogsource: {category: process_creation, product: windows}\n"
+        "detection:\n    sel:\n        Image|endswith: '\\x.exe'\n        CommandLine|windash|contains: ' -c '\n"
+        "    condition: sel\n"
+    )
+    line = rf"{IMG} = /\\x\.exe$/ nocase AND ({W})"
+    assert SecOpsBackend(secops_udm_pipeline()).convert(SigmaCollection.from_yaml(rule), output_format) == [
+        _expected(line, output_format)
+    ]
 
 
 @pytest.mark.parametrize(
@@ -218,10 +262,11 @@ def test_base64offset_and_windash_together(condition: str, query: str):
 
 
 # #135: a number as a regular expression raised AttributeError. pySigma 2.4.1 and newer reject it with its own error.
-def test_a_number_as_a_regular_expression_is_a_sigma_error():
+def test_a_number_as_a_regular_expression_is_a_sigma_type_error():
     rule = (
         "title: t\nstatus: test\nlogsource: {product: windows, service: security}\n"
         "detection:\n    sel: {EventID|re: 4.}\n    condition: sel\n"
     )
-    with pytest.raises(SigmaError):
-        SecOpsBackend(secops_udm_pipeline()).convert(SigmaCollection.from_yaml(rule))
+    backend = SecOpsBackend(secops_udm_pipeline())
+    with pytest.raises(SigmaTypeError, match="Regular expression modifier requires a string value"):
+        backend.convert(SigmaCollection.from_yaml(rule))
