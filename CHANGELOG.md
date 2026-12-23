@@ -107,8 +107,13 @@ by AttackIQ as `pysigma-backend-secops`.
   one empty part and `'Q*MD5=<hex>'` into an empty part, `*` and `MD5=<hex>`) converts as the same value without it:
   it is the empty string on enum, numeric, bool, integrity level and grouped fields, and the hash algorithm prefix is
   removed ([#164](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/164),
-  [#165](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/165)). This holds whether the step
-  comes before or after `secops_udm`.
+  [#165](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/165)). The step that leaves the empty part
+  can come before or after `secops_udm`, except for the values `secops_udm` converts itself, such as integrity levels
+  and hash algorithm prefixes: for those it must come before `secops_udm`.
+- Threads that each create their own `SecOpsBackend` and pass it their own pipeline can convert rules at the same
+  time, in both output formats. Each backend object has its own output format pipelines. In 1.0.0 all backends shared
+  them, and a `yara_l` conversion could fail with `Pipeline for processing item was already set.` or a `KeyError`
+  when another thread was converting.
 - A string value with a lone surrogate (half of a UTF-16 pair, such as the YAML escape `"\uD800"`) that would be
   written into a query raises `SigmaFeatureNotSupportedByBackendError` naming the value and the code point, because no
   UTF-8 query can contain it ([#90](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/90)). So does

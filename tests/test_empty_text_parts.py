@@ -3,7 +3,8 @@
 pySigma's SigmaString.map_str_parts keeps a text part whose new text is "", so a pipeline step that removes "Q" turns
 'Q' into the parts [""] and 'Q*MD5=<hex>' into "", *, "MD5=<hex>". DropEmptyTextTransformation removes those parts at
 the start of secops_udm_pipeline() and at the start of each output format's pipeline, so a step an operator puts
-before secops_udm and one they put after it are both covered. The tests compare whole outputs.
+before secops_udm is covered, and so is one they put after it, except for the values secops_udm converts itself
+(integrity levels, hash prefixes). The tests compare whole outputs.
 """
 
 from dataclasses import dataclass
@@ -12,6 +13,7 @@ import pytest
 
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
+from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaPlaceholderError
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.pipelines.secops.hashes import hash_algorithm, with_hash_algorithm
 from sigma.pipelines.secops.transformations import DropEmptyTextTransformation
@@ -39,11 +41,9 @@ YARA_L_HEAD = (
 YARA_L_TAIL = "\n\n  condition:\n    $event1\n}"
 
 
-def _convert(
-    field: str, value: str, condition: str, output_format: str, step: str, removed: str | None = "Q", flat: bool = True
-) -> str:
-    """Converts the rule with an operator step removing `removed` before secops_udm, after it or not at all."""
-    operator = ProcessingPipeline([ProcessingItem(RemoveText(removed or ""))])
+def _convert(field: str, value: str, condition: str, output_format: str, step: str) -> str:
+    """Converts the rule with an operator step that removes "Q" before secops_udm, after it or not at all."""
+    operator = ProcessingPipeline([ProcessingItem(RemoveText("Q"))])
     pipeline = {
         "before": operator + secops_udm_pipeline(),
         "after": secops_udm_pipeline() + operator,
@@ -89,7 +89,7 @@ def test_a_value_the_step_empties_converts_as_the_empty_value(case: str, step: s
 
 # The whole text each empty value gives, so a pair of outputs that are wrong in the same way can't pass.
 EMPTY_VALUE_TEXT = {
-    # field, "sel" text, "not sel" text, in YARA-L when different
+    # field: the text for "sel", the text for "not sel" (YARA-L puts $event1. in front of each)
     "network.ip_protocol": (
         'network.ip_protocol = "UNKNOWN_IP_PROTOCOL"',
         'network.ip_protocol != "UNKNOWN_IP_PROTOCOL"',
@@ -167,29 +167,28 @@ def test_an_md5_value_after_an_empty_part_is_the_same_text_as_without_the_part()
 def test_a_hash_value_with_nothing_left_after_its_prefix_is_still_an_error(output_format: str):
     # The same error as 'MD5=' alone: the empty part isn't something to search for.
     for value in ("'Q*MD5='", "'MD5=Q'"):
-        with pytest.raises(Exception, match="has nothing after its algorithm prefix") as raised:
+        with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="has nothing after its algorithm prefix"):
             _convert("Hashes", value, "sel", output_format, "before")
-        assert type(raised.value).__name__ == "SigmaFeatureNotSupportedByBackendError"
 
 
 @pytest.mark.parametrize("output_format", FORMATS)
 def test_a_cased_value_keeps_its_modifier(output_format: str):
-    # CommandLine|cased: 'Q' leaves one empty part: the value is the empty string, and the modifier stays case-sensitive.
-    cased = _convert("CommandLine|cased", "'Q*abc'", "sel", output_format, "before")
-    assert cased == _convert("CommandLine|cased", "'*abc'", "sel", output_format, "none")
-    assert "nocase" not in cased
+    # 'Q*abc' leaves an empty part before the "*". The copy without it is still a |cased value: no nocase is written.
+    prefix = "" if output_format == "default" else "$event1."
+    assert _convert("CommandLine|cased", "'Q*abc'", "sel", output_format, "before") == _expected(
+        f"{prefix}target.process.command_line = /abc$/", output_format
+    )
 
 
 @pytest.mark.parametrize("output_format", FORMATS)
 def test_a_placeholder_is_kept(output_format: str):
     # The placeholder stays, so pySigma's own error for an unreplaced placeholder is still the result.
-    with pytest.raises(Exception, match="placeholder") as raised:
+    with pytest.raises(SigmaPlaceholderError, match="placeholder"):
         _convert("CommandLine|expand", "'Q%name%'", "sel", output_format, "before")
-    assert type(raised.value).__name__ == "SigmaPlaceholderError"
 
 
-# A reduced version of the matrix used to choose where the step goes: each conversion with an operator step that
-# leaves empty parts is compared with the same conversion of a value that never had them.
+# Values that have empty parts once "Q" is removed, on string fields and a grouped alias. Each conversion is compared
+# with the conversion of the same value written without "Q", which never had an empty part.
 MATRIX_VALUES = (
     "'Q'",
     "'Q*'",
@@ -292,6 +291,47 @@ def test_values_inside_an_expansion_are_cleaned_and_other_types_are_left_alone()
     assert cleaned.values[1] is plain
     assert cleaned.values[-1] is number
     assert _string(expansion.values[0]).s == ["", "a ", "", "-b"]  # the original expansion is not changed
+
+
+def _empty_every_value_in_place(item: SigmaDetectionItem) -> None:
+    """Puts an empty part in front of each string value in place, as an operator's own step might."""
+    for value in item.value:
+        for inner in value.values if isinstance(value, SigmaExpansion) else [value]:
+            _string(inner).s = ["", *_string(inner).s]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("CommandLine|windash", "a -b"), ("CommandLine|base64offset|contains", "abc"), ("CommandLine|base64", "abc")],
+)
+def test_to_dict_gives_the_value_as_the_rule_wrote_it(field: str, value: str):
+    # to_dict() writes the modifiers next to the values from before they were applied, not the expanded or encoded ones.
+    rule, item = _item(RULE.format(field=field, value=f"'{value}'", condition="sel"))
+    _empty_every_value_in_place(item)
+    _apply(rule)
+    assert rule.to_dict()["detection"] == {"sel": {field: value}, "condition": "sel"}
+
+
+def test_an_empty_part_in_the_original_value_is_removed_too():
+    rule, item = _item(RULE.format(field="CommandLine|base64", value="'abc'", condition="sel"))
+    _empty_every_value_in_place(item)
+    assert item.original_value is not None
+    original = _string(item.original_value[0])
+    original.s = ["", "ab", "", "c"]
+    _apply(rule)
+    assert [_string(value).s for value in item.original_value] == [["abc"]]
+    assert original.s == ["", "ab", "", "c"]  # the earlier original value is not changed
+
+
+def test_only_an_item_with_an_empty_part_is_marked_as_processed():
+    rule = SigmaRule.from_yaml(RULE.format(field="CommandLine", value="'a'\n        Image: 'b'", condition="sel"))
+    cleaned, untouched = rule.detection.detections["sel"].detection_items
+    assert isinstance(cleaned, SigmaDetectionItem)
+    assert isinstance(untouched, SigmaDetectionItem)
+    _string(cleaned.value[0]).s = ["", "a"]
+    secops_udm_pipeline().items[0].apply(rule)
+    assert cleaned.was_processed_by("secops_drop_empty_text")
+    assert not untouched.was_processed_by("secops_drop_empty_text")
 
 
 def test_original_value_is_kept_in_step_and_to_plain_still_works():

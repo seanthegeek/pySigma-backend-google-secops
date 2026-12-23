@@ -205,6 +205,13 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - `output_format_processing_pipeline` has a pipeline for each format. Each starts with `DropEmptyTextTransformation`,
     after every step an operator added; `yara_l` adds the YARA-L pipeline's own steps after it. A value built in Python
     and given to a writer method without a pipeline isn't covered.
+    Each backend object has its own output format pipelines, so backends in different threads share no pipeline step:
+    pySigma attaches a step to one conversion's pipeline at a time (`ProcessingPipeline.__add__` detaches and attaches
+    it again) and raises "Pipeline for processing item was already set." when another thread attached it in between.
+    `_output_format_pipelines()` builds the pipelines, and `SecOpsBackend.__init__` copies the class's table and
+    replaces each entry that is still one of `SecOpsBackend`'s own (compared by identity) with a new pipeline. A
+    pipeline a subclass put in its table is kept, so that subclass's backends share it. The pipeline a caller passes in
+    isn't copied either: each thread needs its own backend and its own `secops_udm_pipeline()`.
   - It does not add the SecOps pipeline by itself (`requires_pipeline = True`). Callers pass
     `secops_udm_pipeline()`, or `-p secops_udm` in sigma-cli.
 - **Design rule for pipelines (the maintainer's decision):** `secops_udm` stays generic. It maps each Sigma field to
@@ -225,8 +232,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
 - `sigma/pipelines/secops/secops.py`: `secops_udm_pipeline(prepend_metadata=True)`. In order, it:
   1. removes the empty text parts earlier steps left in string values (`DropEmptyTextTransformation`, #164, #165):
      pySigma's `map_str_parts` keeps a part whose new text is `""`, and this package reads a value's parts expecting
-     none. The same step is also the first step of both output format pipelines, so it covers steps an operator
-     puts after `secops_udm`;
+     none. The same step is also the first step of both output format pipelines, so the backend reads no empty part
+     that a step after `secops_udm` left. That is too late for the values `secops_udm` converts itself, such as
+     integrity levels and hash prefixes: a step that empties part of one must come before `secops_udm`;
   2. records the `prepend_metadata` option;
   3. sets the event types, from the log source and, for `product: windows` with `service: sysmon` or one of the
      channels in `CHANNEL_PROVIDERS` (Security, System, Application, PowerShell and four others), the event IDs the

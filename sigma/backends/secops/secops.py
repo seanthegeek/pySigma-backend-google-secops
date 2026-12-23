@@ -1,3 +1,4 @@
+import copy
 import json
 import re
 from collections.abc import Callable
@@ -390,6 +391,21 @@ class _Written:
     bare_or: bool
 
 
+def _output_format_pipelines() -> dict[str, ProcessingPipeline]:
+    """New pipelines for the backend's output formats, sharing no object with those of an earlier call."""
+    return {
+        "default": ProcessingPipeline(
+            [ProcessingItem(DropEmptyTextTransformation(), identifier="default_drop_empty_text")]
+        ),
+        "yara_l": yara_l_pipeline(),
+    }
+
+
+# The pipelines in SecOpsBackend's class attribute. SecOpsBackend.__init__ recognizes them by identity and gives each
+# backend object new ones in their place.
+_CLASS_OUTPUT_FORMAT_PIPELINES = _output_format_pipelines()
+
+
 class SecOpsBackend(TextQueryBackend):
     """Google SecOps UDM backend.
 
@@ -453,12 +469,8 @@ class SecOpsBackend(TextQueryBackend):
         resources.files("sigma.pipelines.secops").joinpath("udm_field_schema.json").read_text(encoding="utf-8")
     )
 
-    output_format_processing_pipeline: ClassVar[dict[str, ProcessingPipeline]] = {
-        "default": ProcessingPipeline(
-            [ProcessingItem(DropEmptyTextTransformation(), identifier="default_drop_empty_text")]
-        ),
-        "yara_l": yara_l_pipeline(),
-    }
+    # A subclass may replace this table or build on it. Each backend object gets its own copy (see __init__).
+    output_format_processing_pipeline: ClassVar[dict[str, ProcessingPipeline]] = dict(_CLASS_OUTPUT_FORMAT_PIPELINES)
 
     requires_pipeline: bool = True
 
@@ -503,7 +515,22 @@ class SecOpsBackend(TextQueryBackend):
     cidr_expression: ClassVar[str] = 'net.ip_in_range_cidr({field}, "{value}")'
 
     def __init__(self, processing_pipeline=None, **kwargs):
+        """Create a backend with its own output format pipelines.
+
+        pySigma attaches each step of an output format pipeline to the conversion that uses it, and raises an error
+        when another conversion attached the same step in between. Backends in different threads therefore can't share
+        those steps. Each entry of the class's table that is still one of SecOpsBackend's own pipelines is replaced
+        with a new one; a pipeline a subclass supplied is kept as it is, so that subclass's backends share it.
+        """
         super().__init__(processing_pipeline, **kwargs)
+        new = _output_format_pipelines()
+        replacements = {id(shared): new[name] for name, shared in _CLASS_OUTPUT_FORMAT_PIPELINES.items()}
+        # copy.copy keeps the table's type, so a subclass's defaultdict still makes a pipeline for an unlisted format.
+        pipelines = copy.copy(self.output_format_processing_pipeline)
+        for name, pipeline in pipelines.items():
+            pipelines[name] = replacements.get(id(pipeline), pipeline)
+        # pySigma declares the table a ClassVar, but init_processing_pipeline reads it through self.
+        self.output_format_processing_pipeline = pipelines  # pyright: ignore[reportAttributeAccessIssue]  # a ClassVar
 
     # Since pySigma 2.4.1, SigmaFeatureNotSupportedByBackendError is also a NotImplementedError, and pySigma raises
     # it itself, locating and collecting it (sigma/conversion/base.py, the `except SigmaError` handlers in

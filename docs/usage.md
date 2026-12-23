@@ -229,7 +229,9 @@ The backend provides the following processing pipeline in `sigma.pipelines.secop
 This pipeline performs the following transformations:
 
 1. Removes the empty text parts that an earlier pipeline step left in string values, so a value converts as it
-   does without them. The same step also runs at the start of each output format's pipeline, after all other steps
+   does without them. The same step also runs at the start of each output format's pipeline, after every step of the
+   pipelines before it. A step of your own that removes text from a value this pipeline converts, such as an integrity
+   level or a hash with an algorithm prefix, must come before this pipeline
 2. Determines the event types and field mappings from the rule's log source, and for some Windows logs its EventIDs
    (see [Event types](event-types.md))
 3. Maps Sigma field names to their UDM equivalents, and treats `grouped.<name>` as the grouped field `<name>` (see
