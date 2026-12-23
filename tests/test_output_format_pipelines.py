@@ -10,6 +10,7 @@ exactly the points where the first one's steps are detached, in one thread, so t
 from collections import defaultdict
 from collections.abc import Callable
 from types import MappingProxyType
+from typing import cast
 
 import pytest
 
@@ -98,7 +99,7 @@ class WithDefaultDict(SecOpsBackend):
 
 class WithMappingProxy(SecOpsBackend):
     # pySigma's annotation says dict, but it only ever looks a format up.
-    output_format_processing_pipeline = MappingProxyType(CLASS_TABLE)  # pyright: ignore[reportAssignmentType]  # only read
+    output_format_processing_pipeline = cast(dict[str, ProcessingPipeline], MappingProxyType(CLASS_TABLE))
 
 
 # In the "default" and "yara_l" pipelines of these classes, every step is this package's own.
