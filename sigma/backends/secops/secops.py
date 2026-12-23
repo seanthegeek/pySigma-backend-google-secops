@@ -381,9 +381,9 @@ class _Written:
     bare_or is true when the text has an OR outside parentheses, or when the backend can't tell (plain text from
     pySigma's writers, such as a query expression). It is false only where the writer knows the text's structure: a
     single comparison or function call, a condition that writes its own parentheses, a value list, a negated
-    condition (whose AND has no OR beside it), and joins of those. The YARA-L events: section and the default
-    format's event-type prefix leave out the parentheses around a query only when bare_or is false (#102, see
-    SecOpsBackend.finish_query).
+    condition (whose AND has no OR beside it), and any AND, which puts a part that has a bare OR in parentheses (#16,
+    see SecOpsBackend._grouped_in). The YARA-L events: section and the default format's event-type prefix leave out
+    the parentheses around a query only when bare_or is false (#102, see SecOpsBackend.finish_query).
     """
 
     text: str
@@ -734,8 +734,8 @@ class SecOpsBackend(TextQueryBackend):
 
         An expansion (|windash, |base64offset) stands for an OR of its values. Positive, it is written as that OR,
         built here as a ConditionOR with no parent, so that, as with pySigma 2.2.0's
-        convert_condition_field_eq_expansion, it has no parentheses of its own (#16). Negated, it is an AND of its
-        negated values.
+        convert_condition_field_eq_expansion, it has no parentheses of its own; an AND that contains it adds them
+        (#16, see _grouped_in). Negated, it is an AND of its negated values.
         """
         source = getattr(cond, "source", None)
         if isinstance(cond.value, SigmaExpansion):
@@ -1672,27 +1672,23 @@ class SecOpsBackend(TextQueryBackend):
     def _and_written(self, cond: ConditionAND, state: ConversionState) -> _Written | None:
         """Write an AND condition.
 
-        A NOT argument is written through _negation_of, and put in parentheses only when its text is an OR.
-        No other argument is put in parentheses here: with this backend's precedence tuple, compare_precedence
-        is true for every argument of an AND except a NOT, and an OR argument adds its own parentheses
-        (see _or_written), except one built for an expansion (#16). The text has an OR outside parentheses when
-        any part's text does. A part that a pipeline removed is left out, and an AND with no parts left is
-        None, as in pySigma 2.2.0's version.
+        A NOT argument is written through _negation_of and goes to _grouped_in. Any other argument goes there only
+        when its text has a bare OR: the OR built for a positive expansion (#16), or text the backend can't read,
+        such as a query expression. An OR argument of the condition has already written its own parentheses (see
+        _or_written), and _grouped_in, which looks at the operator at its top, would add a second pair. So the text
+        never has an OR outside parentheses. A part that a pipeline removed is left out, and an AND with no parts
+        left is None, as in pySigma 2.2.0's version.
         """
-        parts: list[tuple[str, bool]] = []
+        parts: list[str] = []
         for arg in cond.args:
-            if isinstance(arg, ConditionNOT):
-                written = self._negation_of(arg.args[0], state)
-                if written is not None:
-                    parts.append(self._grouped_in("AND", written))
-            else:
-                written = self._written(arg, state)
-                if written is not None:
-                    parts.append((written.text, written.bare_or))
+            negated = isinstance(arg, ConditionNOT)
+            written = self._negation_of(arg.args[0], state) if negated else self._written(arg, state)
+            if written is None:
+                continue
+            parts.append(self._grouped_in("AND", written)[0] if negated or written.bare_or else written.text)
         if not parts:
             return None
-        converted = (self.token_separator + self.and_token + self.token_separator).join(text for text, _ in parts)
-        return _Written(converted, "AND", any(bare_or for _, bare_or in parts))
+        return _Written((self.token_separator + self.and_token + self.token_separator).join(parts), "AND", False)
 
     def _negation_of(
         self,
@@ -1776,11 +1772,11 @@ class SecOpsBackend(TextQueryBackend):
     def _grouped_in(self, operator: Literal["AND", "OR"], part: _Written) -> tuple[str, bool]:
         """The text of part, in parentheses where it is one argument of an AND or OR (operator), and its bare_or.
 
-        In an AND, a part whose text is an OR needs them. In an OR, an AND or a negated condition gets them,
-        as _or_written does for an AND or NOT argument; they aren't needed there, but keep the output
-        in the same style. Text in parentheses has no OR outside them.
+        In an AND, a part gets them when its text is an OR or has a bare OR (#16). In an OR, an AND or a negated
+        condition gets them, as _or_written does for an AND or NOT argument; they aren't needed there, but keep the
+        output in the same style. Text in parentheses has no OR outside them.
         """
-        needs_group = part.top == "OR" if operator == "AND" else part.top in ("AND", "NOT")
+        needs_group = part.top == "OR" or part.bare_or if operator == "AND" else part.top in ("AND", "NOT")
         if needs_group:
             return self.group_expression.format(expr=part.text), False
         return part.text, part.bare_or
@@ -1788,14 +1784,15 @@ class SecOpsBackend(TextQueryBackend):
     def _joined(self, operator: Literal["AND", "OR"], parts: list[_Written | None]) -> _Written | None:
         """Join parts with an AND or OR (operator), adding parentheses where _grouped_in needs them.
 
-        The text has an OR outside parentheses when it is an OR of more than one part, or when any part's text
-        has one. Parts that a pipeline removed (None) are left out; with none left, the result is None.
+        An AND's text never has an OR outside parentheses (see _grouped_in). An OR's does when it has more than one
+        part, or when its part's text does. Parts that a pipeline removed (None) are left out; with none left, the
+        result is None.
         """
         grouped = [self._grouped_in(operator, part) for part in parts if part is not None]
         if not grouped:
             return None
         joiner = self.token_separator + (self.and_token if operator == "AND" else self.or_token) + self.token_separator
-        bare_or = (operator == "OR" and len(grouped) > 1) or any(part_bare_or for _, part_bare_or in grouped)
+        bare_or = operator == "OR" and (len(grouped) > 1 or grouped[0][1])
         return _Written(joiner.join(text for text, _ in grouped), operator, bare_or)
 
     def _convert_field_eq_str(self, cond: ConditionFieldEqualsValueExpression, case_sensitive: bool) -> _Comparison:

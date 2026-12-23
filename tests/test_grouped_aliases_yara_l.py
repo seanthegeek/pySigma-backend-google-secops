@@ -122,17 +122,16 @@ def test_each_shape_alone(shape: str):
     assert _yara_l(sel, "not sel") == _rule_text(query_line(negated))
 
 
-def _in_and(text: str, shape: str) -> str:
-    # In an AND, a text with an OR outside parentheses gets them, except a positive expansion, which is written as an
-    # OR without parentheses of its own wherever it is (#16, a known limit).
-    return f"({text})" if has_or_outside_parentheses(text) and shape != "windash" else text
+def _in_and(text: str) -> str:
+    # In an AND, a text with an OR outside parentheses gets them; a positive expansion is one (#16).
+    return f"({text})" if has_or_outside_parentheses(text) else text
 
 
 @pytest.mark.parametrize("shape", SHAPES)
 def test_each_shape_in_and_and_or(shape: str):
     sel, positive, negated = SHAPES[shape]
-    assert _yara_l(sel, "sel and other") == _rule_text(query_line(f"{_in_and(positive, shape)} AND {OTHER}"))
-    assert _yara_l(sel, "not sel and other") == _rule_text(query_line(f"{_in_and(negated, '')} AND {OTHER}"))
+    assert _yara_l(sel, "sel and other") == _rule_text(query_line(f"{_in_and(positive)} AND {OTHER}"))
+    assert _yara_l(sel, "not sel and other") == _rule_text(query_line(f"{_in_and(negated)} AND {OTHER}"))
     # In an OR, an AND gets parentheses, and so does every negated condition, even one that has its own.
     positive_in_or = f"({positive})" if shape == "all" else positive
     assert _yara_l(sel, "sel or other") == _rule_text(f"({positive_in_or} OR {OTHER})")

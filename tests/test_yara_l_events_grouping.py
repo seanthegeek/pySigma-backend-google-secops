@@ -114,11 +114,10 @@ CASES: list[Any] = [
     # De Morgan's laws: not (a and b) is an OR, and not (a or b) an AND.
     pytest.param("not (a and b)", '((IMG != "x.exe" nocase) OR (USER != "bob" nocase))', id="De Morgan to OR"),
     pytest.param("not (a or b)", 'IMG != "x.exe" nocase AND USER != "bob" nocase', id="De Morgan to AND"),
-    # A positive expansion is an OR without parentheses of its own (#16), at the top of the query and inside an AND.
-    # The second case has an AND at the top of the condition, so a decision taken from the type of the condition's
-    # top would leave out parentheses the text needs.
+    # A positive expansion is an OR. At the top of the query it has no parentheses of its own, so the line gets them.
+    # Inside an AND it is put in parentheses (#16), and then the line has no OR outside them.
     pytest.param("w", f"({WINDASH})", id="windash"),
-    pytest.param("a and w", f"({A} AND {WINDASH})", id="a and windash"),
+    pytest.param("a and w", f"{A} AND ({WINDASH})", id="a and windash"),
     # The OR is under a NOT, so it writes its own parentheses, and the text has no OR outside them.
     pytest.param("not (not (a or b))", f"({A_OR_B})", id="double negation of an OR"),
     # Each value of a list is its own anchored, escaped alternative (#18, #28).
