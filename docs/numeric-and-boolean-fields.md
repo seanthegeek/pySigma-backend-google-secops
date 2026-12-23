@@ -106,15 +106,15 @@ members, so the quoted number is compared with each member (see [Grouped fields]
 - A comparison (`|lt`, `|lte`, `|gt`, `|gte`) on a string field is an error
   (`SigmaFeatureNotSupportedByBackendError`), because it would compare text, not size.
 - **Quote version-like values.** pySigma reads an unquoted `10.0` as the whole number 10, so `EventID: 10.0` is
-  written `"10"`. Write `'10.0'` to keep the text. A single number that Python writes in exponent form (`0.0000001`,
-  which pySigma holds as `1e-07`), and a single whole number above 2^53 that pySigma reads as an inexact
-  floating-point number (`9007199254740993`), are errors that tell you to quote the value.
+  written `"10"`. Write `'10.0'` to keep the text. A number that Python writes in exponent form (`0.0000001`,
+  which pySigma holds as `1e-07`), and a whole number above 2^53 that pySigma reads as an inexact
+  floating-point number (`9007199254740993`), are errors that tell you to quote the value. In a list of values the
+  error is the same, whatever the other values are
+  ([#162](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/162)).
 - A list of numbers on a string field is written as one regular expression in which each number is anchored at both
   ends (`/^4624$|^4625$/ nocase`), so it matches `4624` and `4625` but not `14624`
   ([#28](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/28),
-  [#18](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/18)). The checks on a single number
-  don't apply in a list: `EventID: [9007199254740993, 1]` is written `/^9007199254740992\.0$|^1$/ nocase`, so quote
-  the values.
+  [#18](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/18)).
 
 **Timestamp modifiers** (`|minute`, `|hour`, `|day`, `|week`, `|month` and `|year`) raise
 `SigmaFeatureNotSupportedByBackendError` in both output formats

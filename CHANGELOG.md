@@ -116,7 +116,9 @@ by AttackIQ as `pysigma-backend-secops`.
   [#165](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/165)). The step that leaves the empty part
   can be in the backend's or your own pipeline, before or after `secops_udm`, except for the values `secops_udm`
   converts itself, such as integrity levels and hash algorithm prefixes: for those it must come before `secops_udm`. A
-  step added to an output format pipeline after that pipeline's first step isn't covered.
+  step added to an output format pipeline after that pipeline's first step isn't covered. If you put a pipeline of your
+  own in place of one of the backend's output format pipelines, an empty part left after `secops_udm` is covered only if
+  your pipeline includes the step that removes them (`DropEmptyTextTransformation`).
 - Threads that each create their own `SecOpsBackend` and pass it their own `secops_udm_pipeline()` can convert rules
   at the same time, in both output formats: each conversion uses its own copies of the output format steps this
   package supplies. In 1.0.0 all backends shared those steps, and a `yara_l` conversion could fail with
@@ -136,12 +138,17 @@ by AttackIQ as `pysigma-backend-secops`.
   `/\\a\.exe$|\\b\.exe$/ nocase`, which doesn't match `C:\a.exe.bak`; `Image: ['a.exe', 'b.exe']` is
   `/^a\.exe$|^b\.exe$/ nocase`, in which `.` is only a dot; and `EventID: [4624, 4625]` is `/^4624$|^4625$/ nocase`,
   which doesn't match `14624`. An empty string in a list is `^$` and a value of only `*` wildcards is `^`. A negated
-  list is one `!=` per value, each written the same way. Three cases differ from the value alone: a `|cased` list is
-  written with `nocase` ([#29](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/29)); in the
-  `default` format an empty value in a list on a grouped field is `^$` on the alias, not the "every member empty"
-  comparison `''` is alone ([#161](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/161)); and a
-  number that is rejected alone, such as `0.0000001`, is written unchecked in a list
-  ([#162](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/162)).
+  list is one `!=` per value, each written the same way.
+- A list of `|cased` values is case-sensitive
+  ([#29](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/29)). 1.0.0 wrote it with `nocase`:
+  `CommandLine|cased: ['Abc', 'Def']` gave `/Abc|Def/ nocase`, and is now `/^Abc$|^Def$/`, or one `!=` per value without
+  `nocase` when negated. When an `OR` joins `|cased` and other values of the same field, each value is a condition of
+  its own and keeps its own case rule: `CommandLine|cased: Abc` or `CommandLine: Def` is
+  `target.process.command_line = "Abc" OR target.process.command_line = "Def" nocase`.
+- An empty value in a list on a grouped field means that no member is set, as it does alone, in both formats
+  ([#161](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/161)). 1.0.0 wrote
+  `hostname: ['', 'b']` as `hostname = /|b/ nocase`, which matches any host name. It is now
+  `(hostname = "" nocase OR hostname = "b" nocase)`, and in YARA-L the same conditions on the member fields.
 - Timestamp modifiers (`|minute`, `|hour`, `|day`, `|week`, `|month` and `|year`) raise
   `SigmaFeatureNotSupportedByBackendError` in UDM search and YARA-L, also in lists, under `not` and in comparisons
   such as `|hour|gt` ([#64](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/64)). 1.0.0 dropped
@@ -156,9 +163,10 @@ by AttackIQ as `pysigma-backend-secops`.
   ([#145](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/145)). A condition matches when any
   member matches, joined with OR; a negated one is an AND of the negated member conditions; `null`, `''` and
   `|exists: false` need every member empty, as UDM search treats the alias. A value list is written once per member.
-  On those members, a list with an empty value or with a placeholder no pipeline replaced (which gets pySigma's
-  placeholder error either way) is written value by value; any other list stays one list per member, each value
-  anchored and escaped as it is alone (#18, #28). The `default` format keeps the alias, which UDM search accepts. See
+  A list with an empty value (#161), one that mixes `|cased` and other values (#29) and one with a placeholder no
+  pipeline replaced, which is rejected (#163), are written value by value; any other list stays one list per member,
+  each value anchored and escaped as it is alone (#18, #28). The `default` format keeps the alias, which UDM search
+  accepts. See
   [Grouped fields](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/grouped-fields.md).
 - `grouped.<alias>` (for example `grouped.hash` in a rule's detection or `fields`) is read as the grouped field
   `<alias>` in both formats, because SecOps accepts `grouped.hash` but finds no events with it
@@ -326,14 +334,16 @@ by AttackIQ as `pysigma-backend-secops`.
   ([#84](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/84)). 1.0.0 wrote the bare number, such
   as `metadata.product_event_type = 4663`, which compares text with a number. So `EventID: 4663` and
   `EventID: '4663'` both give `metadata.product_event_type = "4663" nocase`, and `ProcessId: 4` gives
-  `process_id = "4" nocase`. A comparison (`|lt`, `|lte`, `|gt`, `|gte`) on a string field, a single number that
+  `process_id = "4" nocase`. A comparison (`|lt`, `|lte`, `|gt`, `|gte`) on a string field, a number that
   Python writes in exponent form (`0.0000001`, which pySigma reads as `1e-07`), and a whole number above 2^53 that
   pySigma reads as an inexact float (`9007199254740993`, read as `9007199254740992.0`) raise
   `SigmaFeatureNotSupportedByBackendError`: quote the value for the last two. Some spellings are changed before the
   backend sees them, so quote them too: pySigma reads `10.0` as 10, and the YAML loader reads `0443` as 291, `0x10`
   as 16 and `1_000` as 1000. A list of numbers on a string field is a regular expression in which each number is
-  anchored, `/^4624$|^4625$/ nocase` (#28, #18), and its numbers aren't checked: `EventID: [9007199254740993, 1]`
-  gives `/^9007199254740992\.0$|^1$/ nocase`.
+  anchored, `/^4624$|^4625$/ nocase` (#28, #18). A number that is rejected alone is rejected in a list too, with the
+  same error in both formats, whatever the other values are
+  ([#162](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/162)); 1.0.0 wrote
+  `EventID: [9007199254740993, 1]` as `/9007199254740992.0|1/ nocase`.
   On SigmaHQ's `rules/` directory at commit 9688134, the text changes in 67 rules:
   66 test `EventID` (one of them also tests `ProcessId`) and one tests a registry value's data.
 - Conditions on boolean fields, the fields whose type in the UDM schema is `bool`, such as `network.is_proxy`, are

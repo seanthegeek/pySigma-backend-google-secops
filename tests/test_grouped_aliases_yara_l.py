@@ -322,7 +322,7 @@ def test_a_list_with_an_empty_value_is_written_value_by_value(sel: str, parts: l
 )
 def test_a_list_with_an_only_wildcard_value_stays_one_list_per_member(sel: str, patterns: list[str]):
     # A value made only of '*' is "^" in the list: it matches every value, which is what the value alone does.
-    # Only the empty string and a value with an unreplaced placeholder are written by themselves on an alias.
+    # It isn't the empty string, which keeps a list on an alias off the list writers.
     assert _yara_l(sel) == _rule_text(_any("{m} = /" + "|".join(patterns) + "/ nocase"))
     assert _yara_l(sel, "not sel") == _rule_text(_negated_lists(patterns))
 
@@ -399,13 +399,13 @@ def test_an_empty_text_part_beside_a_wildcard_is_not_text():
     # The empty part is no text, so the value is only a wildcard ("^") and stays in the list, as '*' does.
     value = SigmaString("")
     value.s = ["", SpecialChars.WILDCARD_MULTI]
-    assert SecOpsBackend._alias_list_value_written_alone(value) is False
+    assert SecOpsBackend._is_empty_string(value) is False
     backend = SecOpsBackend(secops_udm_pipeline())
     state = ConversionState()
     assert backend.convert_value_for_in_expression(value, state) == "^"
     # Real text next to the wildcard stays in the list too.
     value.s = ["a", SpecialChars.WILDCARD_MULTI]
-    assert SecOpsBackend._alias_list_value_written_alone(value) is False
+    assert SecOpsBackend._is_empty_string(value) is False
     assert backend.convert_value_for_in_expression(value, state) == "^a"
     # An empty part after the wildcard is no text either.
     value.s = ["a", SpecialChars.WILDCARD_MULTI, ""]
@@ -413,7 +413,10 @@ def test_an_empty_text_part_beside_a_wildcard_is_not_text():
     # The empty string itself is the pattern "^$", which matches only an empty value.
     assert backend.convert_value_for_in_expression(SigmaString(""), state) == "^$"
     # The empty string has no wildcard beside it, so it is written by itself.
-    assert SecOpsBackend._alias_list_value_written_alone(SigmaString("")) is True
+    assert SecOpsBackend._is_empty_string(SigmaString("")) is True
+    # So is a value whose only part is an empty one, as a step added after the backend's own can leave it.
+    value.s = [""]
+    assert SecOpsBackend._is_empty_string(value) is True
 
 
 def test_a_pipeline_that_empties_a_text_part_beside_a_wildcard_leaves_a_wildcard_in_the_list():

@@ -5,9 +5,9 @@ SecOps has no number to compare a string field with, so EventID: 4663 on metadat
 "4663", written exactly like EventID: '4663'. This holds for a field the schema types as a string and for a grouped
 field whose members are all strings (process_id). A comparison (|lt, |lte, |gt, |gte) has no meaning on text and is
 rejected, and so are a float that Python writes in exponent form and a whole number above 2**53 that pySigma read as
-an inexact float, whose digits aren't what the author wrote. A list of
-numbers is a regular expression with each number anchored, so it matches only those numbers (#28, #18); null, exists,
-strings, wildcards, |re and |cidr keep their writers.
+an inexact float, whose digits aren't what the author wrote, alone or in a list (#162). A list of numbers is a regular
+expression with each number anchored, so it matches only those numbers (#28, #18); null, exists, strings, wildcards,
+|re and |cidr keep their writers.
 Fields the schema doesn't have, and fields of other types (#94), keep the writers they had.
 
 Every expected query below is compared whole, in both output formats and under four conditions.
@@ -130,14 +130,6 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
             f"({EVENT_TYPE} != /^4624$/ nocase AND {EVENT_TYPE} != /^4625$/ nocase)",
         ),
     ),
-    # The checks on a single number don't reach a list: pySigma's inexact float keeps its wrong digits there.
-    "number list above 2**53": (
-        "EventID: [9007199254740993, 1]",
-        (
-            f"{EVENT_TYPE} = /^9007199254740992\\.0$|^1$/ nocase",
-            f"({EVENT_TYPE} != /^9007199254740992\\.0$/ nocase AND {EVENT_TYPE} != /^1$/ nocase)",
-        ),
-    ),
     # Everything that isn't a number is written as before.
     "null": ("EventID: null", (f'{EVENT_TYPE} = ""', f'{EVENT_TYPE} != ""')),
     "exists true": ("EventID|exists: true", (f'{EVENT_TYPE} != ""', f'{EVENT_TYPE} = ""')),
@@ -229,6 +221,9 @@ REJECTED: dict[str, tuple[str, str]] = {
         "ProcessId: 9007199254740993",
         _inexact("9007199254740992.0", PROCESS_ID),
     ),
+    # The same checks in a list (#162; tests/test_value_list_values.py has more).
+    "whole number above 2**53 in a list": ("EventID: [9007199254740993, 1]", _inexact("9007199254740992.0")),
+    "small float in a list": ("EventID: [1, 0.0000001]", _exponent("1e-07")),
     "large number": ("EventID: 123456789012345678901234567890", _inexact("1.2345678901234568e+29")),
 }
 
