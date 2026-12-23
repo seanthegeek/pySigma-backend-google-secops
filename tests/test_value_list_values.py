@@ -4,7 +4,8 @@
   written value by value, because one regular expression is case-sensitive or not as a whole (#29).
 - On a grouped alias the empty string means that no member is set, which "^$" doesn't say, so a list that holds it is
   written value by value in both output formats (#161).
-- A number that is rejected alone on a string field is rejected in a list with the same error (#162).
+- A number that is rejected alone on a string field is rejected in a list of strings and numbers with the same error
+  (#162).
 - In YARA-L, a list on an alias with a placeholder no pipeline replaced is written value by value, which decides the
   error a rule with two bad values gets (#163).
 
@@ -393,13 +394,38 @@ def test_a_number_rejected_alone_is_rejected_in_a_list_with_the_same_error(
         assert _error(detection, condition, output_format) == message(field), name
 
 
-def test_the_error_for_a_number_in_a_list_has_the_numbers_own_location():
+def test_the_error_for_a_number_has_the_numbers_own_location():
     # pySigma fills in the rule's file for an error without a location, so the condition is built by hand here.
     good, bad = (ConditionFieldEqualsValueExpression(FIELD, SigmaNumber(number)) for number in (1, 0.0000001))
     good.source, bad.source = SigmaRuleLocation(Path("good.yml")), SigmaRuleLocation(Path("bad.yml"))
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
         SecOpsBackend().convert_condition(ConditionOR([good, bad]), ConversionState())
     assert error.value.source == SigmaRuleLocation(Path("bad.yml"))
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
+        SecOpsBackend().convert_condition(bad, ConversionState())
+    assert error.value.source == SigmaRuleLocation(Path("bad.yml"))
+
+
+def test_a_list_with_a_value_that_isnt_a_string_or_a_number_is_written_value_by_value():
+    detection = {"sel": {"hostname": ["a", "b", None]}}
+    assert _convert(detection, "sel", "default") == (
+        '(hostname = "a" nocase OR hostname = "b" nocase OR hostname = "")'
+    )
+    # The numbers of such a list are checked when they are written, so an earlier value's error comes first.
+    line_break = (
+        "Value 'a\\nb' contains the line break character U+000A, which the SecOps backend can't write into a query"
+    )
+    assert _error({"sel": {"hostname": [None, "a\nb", 0.0000001]}}, "sel", "default") == line_break
+    assert _error({"sel": {"hostname": [None, 0.0000001, "a\nb"]}}, "sel", "default") == _exponent("hostname")
+
+
+def test_an_alias_keeps_the_event_variable_it_has():
+    # Without a pipeline a rule can name its own event variable, and each member gets that one, not $event1.
+    [query] = SecOpsBackend().convert(_collection({"sel": {f"$e2.{ALIAS}": ["a", "b"]}}, "sel"))
+    assert query == (
+        "($e2.principal.namespace = /^a$|^b$/ nocase OR $e2.src.namespace = /^a$|^b$/ nocase "
+        "OR $e2.target.namespace = /^a$|^b$/ nocase)"
+    )
 
 
 @FORMATS

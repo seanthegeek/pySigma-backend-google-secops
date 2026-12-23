@@ -165,14 +165,21 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `SigmaNumber` or `SigmaCompareExpression` on a field whose `value_kind` is `"string"` to
     `_number_on_string_field`, which writes the digits as a quoted string with `nocase`, like the same digits quoted in
     the rule, and rejects a comparison. The digits come from `_string_field_number_text`, which rejects a float Python
-    writes in exponent form or one pySigma read inexactly from a whole number above 2^53. The numbers of a value list on
-    such a field get the same check, with the same error in both formats, from
-    `decide_convert_condition_as_in_expression`, before any of the list is written (#162). `_number_on_string_field` is
-    a branch, not a `_TYPED_WRITERS` entry, because a `"string"` entry would also take string lists off the list
-    writers (#28, #18).
+    writes in exponent form or one pySigma read inexactly from a whole number above 2^53. In an OR of strings and
+    numbers on such a field, each number gets the same check, with the same error in both formats, from
+    `decide_convert_condition_as_in_expression`, before any of the list is written (#162). In any other list (an `|all`
+    list, or one with another type of value), a number is checked when it is written, so an earlier value that can't be
+    written gives its own error first. `_number_on_string_field` is a branch, not a `_TYPED_WRITERS` entry, because a
+    `"string"` entry would also take string lists off the list writers (#28, #18).
   - Value lists: `decide_convert_condition_as_in_expression` is the one place that decides whether an OR of one field's
-    values is written as one list (by `_list_written`) or value by value (each value through `_field_written`). It
-    writes the whole list value by value when:
+    values is written as one list (by `_list_written`) or value by value (each value through `_field_written`). The
+    values of one expansion aren't sent there: `_field_written` always writes them one by one. This is the complete list
+    of the cases in which it has a whole list written value by value:
+    - pySigma's own method, which it asks first, says no (its text is the same in 2.4.1 and 2.5.0). With this backend's
+      settings that is an AND, such as `|all` gives (`convert_and_as_in` is false); parts that aren't all conditions on
+      one and the same field; or a value that isn't a string or a number, such as `null`, a `|re` pattern, a `|cidr`
+      value, `|exists`, an expansion or a query expression. Strings with wildcards are allowed
+      (`in_expressions_allow_wildcards`);
     - a value is a timestamp part, which is then rejected;
     - some values are `|cased` and some aren't, a number counting as not cased (#29). One regular expression has one
       case rule, so each value keeps its own by itself. Inline `(?i:...)` groups aren't used, because no tenant check
@@ -185,7 +192,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       with such a placeholder is rejected either way; writing it value by value only decides which error it gets when a
       value before the placeholder can't be written either, such as one with a line break (#163).
 
-    Every other list is one list, with `nocase` unless its values are all `|cased` (#29): the two list writers use the
+    Otherwise it is one list, with `nocase` unless its values are all `|cased` (#29): the two list writers use the
     `case_sensitive_` templates for a `|cased` value.
   - The enum, numeric and bool kinds are dispatched through `_TYPED_WRITERS` (field kind to writer). It is read by
     the only two gates to a value writer: the top of `_field_condition` and
@@ -459,8 +466,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   `NOT` wherever it can (see the class docstring). `tests/test_negation.py` pins the output for each value shape
   under each kind of negated condition, and checks each query against the rule on sample events
   (`tests/query_oracle.py`). Known limits:
-  - A negated value list on a string field is one `!=` regular expression per value; a list written value by value
-    (see "Value lists" under Architecture) is an AND of its negated values.
+  - A negated value list on a string field is one `!=` regular expression per value; an OR of values written value
+    by value (see "Value lists" under Architecture) is an AND of its negated values.
   - On a field that can hold several values, Google's YARA-L
     [repeated fields](https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields) page says an expression
     is true when any element satisfies it, so in a YARA-L rule `!=` may match an event where only some elements
@@ -480,8 +487,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   14624, and an endswith list keeps its `$`
   ([#28](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/28),
   [#18](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/18)). An empty string is `^$` and a value
-  of only `*` is `^`. A list of `|cased` values has no `nocase`, and a list that mixes `|cased` and other values, or
-  has an empty string on a grouped alias, is written value by value
+  of only `*` is `^`. A list of `|cased` values has no `nocase`. Some lists are written value by value instead, such as
+  one that mixes `|cased` and other values, or one with an empty string on a grouped alias
   ([#29](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/29),
   [#161](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/161); see "Value lists" under
   Architecture). `tests/test_value_lists.py` checks each list shape against the OR of its values on sample
@@ -918,9 +925,9 @@ These rules come from bugs that reviews found in this package.
     number's text through `_string_literal`; `_string_field_number_text` rejects a float in exponent form and an inexact
     whole number, alone and in a value list;
   - a number on any other field with no typed writer (a timestamp, bytes and so on, #94, or a field the schema
-    doesn't have): `str()` of the number; a number in a value list on such a field or a string field: `str()` of
-    the number, escaped and anchored as regex text. A list on an enum, numeric or bool field goes value by value to
-    that field's typed writer;
+    doesn't have): `str()` of the number; a number in a value list written as one regular expression, on such a
+    field or a string field: `str()` of the number, escaped and anchored as regex text. A list on an enum, numeric or
+    bool field goes value by value to that field's typed writer;
   - a `|cidr` value: `SecOpsBackend.convert_condition_field_eq_val_cidr`, which writes the network in Python's
     notation and rejects an IPv6 scope ID;
   - a condition on a grouped alias in YARA-L: `SecOpsBackend._member_condition` and `_list_written`, which write the

@@ -162,11 +162,10 @@ by AttackIQ as `pysigma-backend-secops`.
   `user`) is written as its member fields, because a rule has no field for the alias: `$event1.hash` doesn't compile
   ([#145](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/145)). A condition matches when any
   member matches, joined with OR; a negated one is an AND of the negated member conditions; `null`, `''` and
-  `|exists: false` need every member empty, as UDM search treats the alias. A value list is written once per member.
-  A list with an empty value (#161), one that mixes `|cased` and other values (#29) and one with a placeholder no
-  pipeline replaced, which is rejected (#163), are written value by value; any other list stays one list per member,
-  each value anchored and escaped as it is alone (#18, #28). The `default` format keeps the alias, which UDM search
-  accepts. See
+  `|exists: false` need every member empty, as UDM search treats the alias. A value list written as one
+  regular expression is written once per member, each value anchored and escaped as it is alone (#18, #28). Some lists,
+  such as one with an empty value (#161) or one that mixes `|cased` and other values (#29), are written value by value
+  instead. The `default` format keeps the alias, which UDM search accepts. See
   [Grouped fields](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/grouped-fields.md).
 - `grouped.<alias>` (for example `grouped.hash` in a rule's detection or `fields`) is read as the grouped field
   `<alias>` in both formats, because SecOps accepts `grouped.hash` but finds no events with it
@@ -340,8 +339,8 @@ by AttackIQ as `pysigma-backend-secops`.
   `SigmaFeatureNotSupportedByBackendError`: quote the value for the last two. Some spellings are changed before the
   backend sees them, so quote them too: pySigma reads `10.0` as 10, and the YAML loader reads `0443` as 291, `0x10`
   as 16 and `1_000` as 1000. A list of numbers on a string field is a regular expression in which each number is
-  anchored, `/^4624$|^4625$/ nocase` (#28, #18). A number that is rejected alone is rejected in a list too, with the
-  same error in both formats, whatever the other values are
+  anchored, `/^4624$|^4625$/ nocase` (#28, #18). A list with a number that is rejected alone is rejected too, with
+  the same error in both formats unless another value in it can't be written either
   ([#162](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/162)); 1.0.0 wrote
   `EventID: [9007199254740993, 1]` as `/9007199254740992.0|1/ nocase`.
   On SigmaHQ's `rules/` directory at commit 9688134, the text changes in 67 rules:

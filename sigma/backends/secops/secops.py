@@ -99,10 +99,11 @@ FIELD_NAME_PATTERN = re.compile(r"(?:\$[A-Za-z_][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-
 # - a single number on any other field with no typed writer (a timestamp, bytes and so on, #94, or a field the
 #   schema doesn't have), including the number of a comparison: str() of the number, in
 #   SecOpsBackend._field_condition;
-# - a number in a value list on a field with no typed writer (or one the schema doesn't have), string fields
-#   included: str() of the number, escaped and anchored as regex text, in convert_value_for_in_expression. On a
-#   string field it first passes the checks a single number gets (SecOpsBackend._string_field_number_text). A list
-#   on an enum, numeric or bool field never gets there: each value goes to that field's typed writer;
+# - a number in a value list written as one regular expression, on a field with no typed writer (or one the schema
+#   doesn't have), string fields included: str() of the number, escaped and anchored as regex text, in
+#   convert_value_for_in_expression. On a string field it first passes the checks a single number gets
+#   (SecOpsBackend._string_field_number_text). A list on an enum, numeric or bool field never gets there: each value
+#   goes to that field's typed writer;
 # - a |cidr value: SecOpsBackend.convert_condition_field_eq_val_cidr, which writes the network
 #   in Python's notation and rejects an IPv6 scope ID.
 # For a single field condition (not a value list), _field_condition puts the written value into a
@@ -481,8 +482,8 @@ class SecOpsBackend(TextQueryBackend):
       condition on a bool field with the opposite literal (= true and = false), a comparison that also needs
       field != 0 (an _AllOf) by De Morgan's law as the opposite comparisons joined with OR, a negated |cidr value
       as (NOT net.ip_in_range_cidr(...)), and a negated value list on a string field as one != regex per value,
-      joined with AND (a list written value by value, as on an enum, numeric or bool field, is an AND of its negated
-      values instead). A condition with no opposite form can't be written.
+      joined with AND (an OR of values written value by value, as on an enum, numeric or bool field, is an AND of
+      its negated values instead). A condition with no opposite form can't be written.
     - A rule the backend can't express (a keyword, a field reference, a negated condition with no opposite form, a
       correlation rule, and so on) raises SigmaFeatureNotSupportedByBackendError, which the backend collects when
       collect_errors is on, so sigma-cli's -s option skips the rule. pySigma raises and collects that error for
@@ -940,7 +941,8 @@ class SecOpsBackend(TextQueryBackend):
         opposite operator.
 
         The number's text comes from _string_field_number_text, which rejects a number whose digits aren't the
-        rule's. decide_convert_condition_as_in_expression makes the same check on each number of a value list (#162).
+        rule's. decide_convert_condition_as_in_expression makes the same check on each number of an OR of strings and
+        numbers (#162).
         """
         value = cond.value
         source = getattr(cond, "source", None)
@@ -1000,8 +1002,12 @@ class SecOpsBackend(TextQueryBackend):
     ) -> bool:
         """Decide whether to write an OR or AND of one field's values as one value list.
 
-        pySigma 2.2.0's version makes the decision for this backend's settings. On top of that, the OR or AND is
-        written as its separate conditions, each through _field_written, in these cases:
+        pySigma's version (the same in 2.4.1 and 2.5.0) is asked first. With this backend's settings it allows one list
+        only for an OR, never an AND such as |all gives (convert_and_as_in is false), whose parts are all conditions on
+        one and the same field with a string or a number as the value. Wildcards are allowed
+        (in_expressions_allow_wildcards). So a list with null, a |re pattern, a |cidr value, an expansion or any other
+        type of value is written as its separate conditions, each through _field_written. On top of that, the same
+        happens in these cases:
 
         - a value is a timestamp part, which _field_condition rejects;
         - some values are |cased and some aren't (a number counts as not cased), as when one condition ORs a |cased
@@ -1015,21 +1021,24 @@ class SecOpsBackend(TextQueryBackend):
           set (#55, M2), which "^$" in a regular expression doesn't say, so it is written as it is alone (#161);
         - on a grouped alias in YARA-L (_member_fields), which _list_written writes member by member: a member has a
           kind in _TYPED_WRITERS, for the same reason as above, or a value has a placeholder no pipeline replaced.
-          Such a rule is rejected either way. Written value by value, it gets the error of the first value that can't
-          be written, which can be one before the placeholder (a line break, for example); written as one list, it
-          would get the placeholder's error first (#163).
+          A rule with such a placeholder is rejected either way. Written value by value, it gets the error of the
+          first value that can't be written, which can be one before the placeholder (a line break, for example);
+          written as one list, it would get the placeholder's error first (#163).
 
-        In every case the whole list is written value by value, not only the value that caused it. Every other list
-        stays one list (one per member on an alias in YARA-L), which keeps a rule with a long list of hashes short,
-        against the length SecOps accepts (MAX_RULE_CHARACTERS). A value made only of "*", such as '*' and
-        |contains: '', stays in an alias's list as "^", which matches the same events as the value by itself, because
-        OR distributes over the members.
+        In every case the whole list is written value by value, not only the value that caused it. Otherwise it is one
+        list (one per member on an alias in YARA-L), which keeps a rule with a long list of hashes short, against the
+        length SecOps accepts (MAX_RULE_CHARACTERS). A value made only of "*", such as '*' and |contains: '', stays in
+        an alias's list as "^", which matches the same events as the value by itself, because OR distributes over the
+        members.
 
-        On a string field, or a grouped alias whose members are all strings, each number of the list gets the checks a
-        single number gets (_string_field_number_text), before any of the list is written, whichever way that will be
-        (#162). So a number that is rejected alone raises the same error in a list. This is done here because every
-        list passes through here once: this method is the only way to the list writers, which this backend's _written
-        and _negation_of call only when it returns True.
+        On a string field, or a grouped alias whose members are all strings, each number of a list that pySigma's
+        version allows gets the checks a single number gets (_string_field_number_text), before any of the list is
+        written, whichever way that will be (#162). So in an OR of strings and numbers, a number that is rejected
+        alone raises the same error. In any other list (an |all list, or one with another type of value), a number is
+        checked when it is written, so an earlier value that can't be written raises its own error first.
+
+        This method is the only way to the list writers: this backend's _written and _negation_of call them only when
+        it returns True.
         """
         if not super().decide_convert_condition_as_in_expression(cond, state):
             return False

@@ -63,8 +63,10 @@ it:
   only of `*` (`'*'`, `'**'` or `|contains: ''`) is `^` in the list, which matches every value, the same events as that
   value alone. A list whose values are all `|cased` has no `nocase`
   ([#29](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/29)).
-- These lists are written value by value instead, so each value gets its own condition, written as it would be alone (an
-  exact match for a string without wildcards):
+- Some lists are written value by value instead, so each value gets its own condition, written as it would be alone (an
+  exact match for a string without wildcards). Among them are:
+  - a list with a value that isn't a string or a number, such as `null`, in both formats and on any field.
+    `hostname: ['a', null]` is `(hostname = "a" nocase OR hostname = "")` in the default format;
   - a list with an empty value (`''`), in both formats. On a grouped field it means that no member is set, which `^$` in
     a regular expression doesn't say. `hostname: ['', 'b.c']` is `(hostname = "" nocase OR hostname = "b.c" nocase)` in
     the default format, and the same conditions written for each member in YARA-L
@@ -76,12 +78,12 @@ it:
   - in YARA-L, a list with a placeholder no pipeline replaced. The rule is rejected in both formats. Only when another
     value in the list can't be written either, such as one with a line break, can the two formats report different
     errors.
-
-  Every other list stays one regular expression, or one per member in YARA-L, which keeps the rule short.
 - `|all` is an `AND` of the values, each an `OR` of the members.
-- A value the backend rejects on the grouped field is rejected in both formats, with the same error. The error for
-  a comparison such as `|gt` names the grouped field; the errors for a field reference and a boolean, which come from
-  pySigma, name no field.
+- A value the backend rejects on the grouped field is rejected in both formats. For a single value the error is the
+  same. For a list it can differ. For example, the error for a line break can quote the list's regular expression, and
+  on `hash` the one YARA-L writes for a member leaves out the values that go only to other members. A placeholder can
+  make a difference too, as described above. The error for a comparison such as `|gt` names the grouped field; the
+  errors for a field reference and a boolean, which come from pySigma, name no field.
 - In a rule, `!=` on a member that can hold several values may match an event where only some of its values differ
   ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)).
 - A grouped field gets no line in `outcome:`; it stays in the `meta:` `fields` line (see [Usage](usage.md)).
