@@ -110,10 +110,12 @@ by AttackIQ as `pysigma-backend-secops`.
   [#165](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/165)). The step that leaves the empty part
   can come before or after `secops_udm`, except for the values `secops_udm` converts itself, such as integrity levels
   and hash algorithm prefixes: for those it must come before `secops_udm`.
-- Threads that each create their own `SecOpsBackend` and pass it their own pipeline can convert rules at the same
-  time, in both output formats. Each backend object has its own output format pipelines. In 1.0.0 all backends shared
-  them, and a `yara_l` conversion could fail with `Pipeline for processing item was already set.` or a `KeyError`
-  when another thread was converting.
+- Threads that each create their own `SecOpsBackend` and pass it their own `secops_udm_pipeline()` can convert rules
+  at the same time, in both output formats: each conversion uses its own copies of the output format steps this
+  package supplies. In 1.0.0 all backends shared those steps, and a `yara_l` conversion could fail with
+  `Pipeline for processing item was already set.` or a `KeyError` when another thread was converting. A step you add
+  to `SecOpsBackend.output_format_processing_pipeline`, or that a subclass supplies there, is shared by all the
+  backends that use it.
 - A string value with a lone surrogate (half of a UTF-16 pair, such as the YAML escape `"\uD800"`) that would be
   written into a query raises `SigmaFeatureNotSupportedByBackendError` naming the value and the code point, because no
   UTF-8 query can contain it ([#90](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/90)). So does

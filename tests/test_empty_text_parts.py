@@ -18,7 +18,7 @@ from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.pipelines.secops.hashes import hash_algorithm, with_hash_algorithm
 from sigma.pipelines.secops.transformations import DropEmptyTextTransformation
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
-from sigma.processing.transformations.base import StringValueTransformation
+from sigma.processing.transformations.base import DetectionItemTransformation, StringValueTransformation
 from sigma.rule import SigmaDetectionItem, SigmaRule
 from sigma.types import Placeholder, SigmaExpansion, SigmaNumber, SigmaString, SpecialChars
 from tests.pipeline_helpers import RemoveText
@@ -134,6 +134,51 @@ def test_an_empty_integrity_level_converts_as_the_empty_value(condition: str, ou
     )
 
 
+# Lists whose emptied value isn't the first: the field, the list, and the text for "sel" and for "not sel". {p} is
+# $event1. in YARA-L and nothing in the default format.
+LATER_VALUE_TEXT = {
+    "enum": (
+        "network.ip_protocol",
+        "[TCP, 'Q']",
+        '{p}network.ip_protocol = "TCP" OR {p}network.ip_protocol = "UNKNOWN_IP_PROTOCOL"',
+        '{p}network.ip_protocol != "TCP" AND {p}network.ip_protocol != "UNKNOWN_IP_PROTOCOL"',
+    ),
+    "numeric": (
+        "target.port",
+        "[80, 'Q']",
+        "{p}target.port = 80 OR {p}target.port = 0",
+        "{p}target.port != 80 AND {p}target.port != 0",
+    ),
+    "bool": (
+        "network.is_proxy",
+        "[true, 'Q']",
+        "{p}network.is_proxy = true OR {p}network.is_proxy = false",
+        "{p}network.is_proxy = false AND {p}network.is_proxy = true",
+    ),
+    "integrity level": (
+        "IntegrityLevel",
+        "[System, 'Q']",
+        "{p}target.process.integrity_level_rid = 16384 OR {p}target.process.integrity_level_rid = 0",
+        "{p}target.process.integrity_level_rid != 16384 AND {p}target.process.integrity_level_rid != 0",
+    ),
+}
+# secops_udm converts an integrity level itself, so only a step before it can matter.
+LATER_VALUE_CASES = [
+    (case, step) for case in LATER_VALUE_TEXT for step in STEPS if (case, step) != ("integrity level", "after")
+]
+
+
+@pytest.mark.parametrize("output_format", FORMATS)
+@pytest.mark.parametrize("condition", CONDITIONS)
+@pytest.mark.parametrize(("case", "step"), LATER_VALUE_CASES)
+def test_an_emptied_value_after_another_value_of_a_list(case: str, step: str, condition: str, output_format: str):
+    field, value, positive, negated = LATER_VALUE_TEXT[case]
+    text = (positive if condition == "sel" else negated).format(p="" if output_format == "default" else "$event1.")
+    if condition == "sel":
+        text = f"({text})"  # an OR next to the event type
+    assert _convert(field, value, condition, output_format, step) == _expected(text, output_format)
+
+
 HASH_CASES = {
     "md5 after a removed prefix text": (f"'Q*MD5={MD5}'", f"'*MD5={MD5}'"),
     "imphash": (f"'IMPHASH=Q*{MD5}'", f"'IMPHASH=*{MD5}'"),
@@ -161,6 +206,48 @@ def test_an_md5_value_after_an_empty_part_is_the_same_text_as_without_the_part()
     assert _convert("Hashes", f"'IMPHASH=Q*{MD5}'", "sel", "default", "before") == _expected(
         f"target.process.file.file_metadata.pe.import_hash = /{MD5}$/ nocase", "default"
     )
+
+
+def test_an_md5_value_with_an_empty_part_after_another_value_of_a_list():
+    value = f"['Q*abc', 'Q*MD5={MD5}']"
+    assert _convert("Hashes", value, "sel", "default", "before") == _expected(f"hash = /abc$|{MD5}$/ nocase", "default")
+    # In YARA-L the value recorded as MD5 goes only to the md5 members, and "*abc" goes to every member.
+    members = SecOpsBackend.udm_schema["GroupedFields"]["hash"]
+    patterns = {member: f"/abc$|{MD5}$/" if member.endswith(".md5") else "/abc$/" for member in members}
+    text = " OR ".join(f"$event1.{member} = {pattern} nocase" for member, pattern in patterns.items())
+    assert _convert("Hashes", value, "sel", "yara_l", "before") == _expected(f"({text})", "yara_l")
+
+
+class _EmptyTheSlashForm(DetectionItemTransformation):
+    """Empties the text "/a" inside an expansion, which pySigma's own string steps leave alone."""
+
+    def apply_detection_item(self, detection_item: SigmaDetectionItem) -> None:
+        for expansion in detection_item.value:
+            assert isinstance(expansion, SigmaExpansion)
+            for value in expansion.values:
+                _string(value).s = ["" if part == "/a" else part for part in _string(value).s]
+
+
+@pytest.mark.parametrize("step", STEPS)
+def test_an_emptied_value_after_another_value_of_an_expansion(step: str):
+    # |windash gives '-a' five forms: with "-", "/", an en dash, an em dash and a horizontal bar. The step empties the
+    # second. An empty value of a grouped alias means that no member is set, so it is joined with AND.
+    operator = ProcessingPipeline([ProcessingItem(_EmptyTheSlashForm())])
+    pipeline = operator + secops_udm_pipeline() if step == "before" else secops_udm_pipeline() + operator
+    rule = RULE.format(field="hostname|windash", value="'-a'", condition="sel")
+    [query] = SecOpsBackend(pipeline).convert(SigmaCollection.from_yaml(rule), "yara_l")
+    members = SecOpsBackend.udm_schema["GroupedFields"]["hostname"]
+    forms = [
+        "(" + joined_with.join(f'$event1.{member} = "{text}" nocase' for member in members) + ")"
+        for text, joined_with in (
+            ("-a", " OR "),
+            ("", " AND "),
+            ("\N{EN DASH}a", " OR "),
+            ("\N{EM DASH}a", " OR "),
+            ("\N{HORIZONTAL BAR}a", " OR "),
+        )
+    ]
+    assert query == _expected("(" + " OR ".join(forms) + ")", "yara_l")
 
 
 @pytest.mark.parametrize("output_format", FORMATS)

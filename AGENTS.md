@@ -205,13 +205,18 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - `output_format_processing_pipeline` has a pipeline for each format. Each starts with `DropEmptyTextTransformation`,
     after every step an operator added; `yara_l` adds the YARA-L pipeline's own steps after it. A value built in Python
     and given to a writer method without a pipeline isn't covered.
-    Each backend object has its own output format pipelines, so backends in different threads share no pipeline step:
-    pySigma attaches a step to one conversion's pipeline at a time (`ProcessingPipeline.__add__` detaches and attaches
-    it again) and raises "Pipeline for processing item was already set." when another thread attached it in between.
-    `_output_format_pipelines()` builds the pipelines, and `SecOpsBackend.__init__` copies the class's table and
-    replaces each entry that is still one of `SecOpsBackend`'s own (compared by identity) with a new pipeline. A
-    pipeline a subclass put in its table is kept, so that subclass's backends share it. The pipeline a caller passes in
-    isn't copied either: each thread needs its own backend and its own `secops_udm_pipeline()`.
+    The class attribute is a plain table, read at each conversion, so a step appended to one of its pipelines, a
+    pipeline assigned into it or a replaced table applies to every backend object that uses the table, whenever the
+    object was created.
+    Backends in different threads can't share a step: pySigma's `ProcessingPipeline.__add__`, which combines the
+    pipelines for each conversion, detaches each step and attaches it to the combined pipeline, and raises "Pipeline
+    for processing item was already set." when another thread attached it in between. So the `init_processing_pipeline`
+    override, which otherwise repeats pySigma's method, gives each conversion copies of this package's own steps
+    (`_OWN_STEPS`, recognized by identity), wherever they are in the three pipelines it combines
+    (`_own_steps_copied`). `tests/test_output_format_pipelines.py` compares the combined pipeline with the one
+    pySigma's method makes. A step that a caller or subclass supplies isn't copied, and neither is a condition someone
+    adds to one of this package's steps: everything that uses it shares it. The steps of `secops_udm_pipeline()`
+    aren't copied either, so each thread needs its own backend and its own `secops_udm_pipeline()`.
   - It does not add the SecOps pipeline by itself (`requires_pipeline = True`). Callers pass
     `secops_udm_pipeline()`, or `-p secops_udm` in sigma-cli.
 - **Design rule for pipelines (the maintainer's decision):** `secops_udm` stays generic. It maps each Sigma field to
