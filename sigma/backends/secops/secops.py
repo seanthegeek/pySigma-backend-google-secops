@@ -1,3 +1,4 @@
+import copy
 import json
 import re
 from collections.abc import Callable
@@ -5,7 +6,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from importlib import resources
 from ipaddress import IPv6Network
-from typing import Any, ClassVar, Literal, cast
+from typing import Any, ClassVar, Literal, TypeVar, cast
 
 from sigma.conditions import (
     ConditionAND,
@@ -40,10 +41,11 @@ from sigma.pipelines.secops.grouping import clear_recorded_queries, record_query
 from sigma.pipelines.secops.hashes import hash_algorithm
 from sigma.pipelines.secops.postprocessing import YaraLPostprocessingTransformation
 from sigma.pipelines.secops.quoting import _check_value_text, quoted_string
+from sigma.pipelines.secops.transformations import DropEmptyTextTransformation
 from sigma.pipelines.secops.yara_l import yara_l_pipeline
 from sigma.pipelines.secops.yara_l_sections import MAX_RULE_CHARACTERS
 from sigma.policy.regex_engine import RE2RegexEngine
-from sigma.processing.pipeline import ProcessingPipeline
+from sigma.processing.pipeline import ProcessingItem, ProcessingItemBase, ProcessingPipeline
 from sigma.rule import SigmaRule
 from sigma.types import (
     CompareOperators,
@@ -389,6 +391,59 @@ class _Written:
     bare_or: bool
 
 
+_Step = TypeVar("_Step", bound=ProcessingItemBase)
+_Pipeline = TypeVar("_Pipeline", bound=ProcessingPipeline | None)
+
+# The value of SecOpsBackend.output_format_processing_pipeline. Everything that uses the class shares these pipelines.
+_OUTPUT_FORMAT_PIPELINES = {
+    "default": ProcessingPipeline(
+        [ProcessingItem(DropEmptyTextTransformation(), identifier="default_drop_empty_text")]
+    ),
+    "yara_l": yara_l_pipeline(),
+}
+
+# This package's own steps in those pipelines, recognized by identity. A step someone adds to one of the pipelines
+# later isn't in this tuple.
+_OWN_STEPS: tuple[ProcessingItemBase, ...] = tuple(
+    step for pipeline in _OUTPUT_FORMAT_PIPELINES.values() for step in (*pipeline.items, *pipeline.postprocessing_items)
+)
+
+
+def _is_own_step(step: ProcessingItemBase) -> bool:
+    return any(step is own for own in _OWN_STEPS)
+
+
+def _own_step_copied(step: _Step) -> _Step:
+    """A copy of step, with a copy of its transformation, if it is one of _OWN_STEPS; otherwise step itself.
+
+    The copy keeps what someone changed on the step in place, such as a rule condition added to it. The conditions
+    themselves aren't copied.
+    """
+    if not _is_own_step(step):
+        return step
+    new = copy.copy(step)
+    new.transformation = copy.copy(step.transformation)
+    new.transformation.set_processing_item(new)
+    return new
+
+
+def _own_steps_copied(pipeline: _Pipeline) -> _Pipeline:
+    """pipeline with each of _OWN_STEPS in it replaced by a copy, or pipeline itself if it holds none of them.
+
+    The result has the same steps in the same order and the same other attributes (vars, finalizers, policy and so
+    on). It is meant only as an operand of +, which attaches the steps to the pipeline it makes. Anything that isn't a
+    pipeline (None, for one) is returned as it is, for + to handle.
+    """
+    if not isinstance(pipeline, ProcessingPipeline):
+        return pipeline
+    if not any(_is_own_step(step) for step in (*pipeline.items, *pipeline.postprocessing_items)):
+        return pipeline
+    new = copy.copy(pipeline)
+    new.items = [_own_step_copied(step) for step in pipeline.items]
+    new.postprocessing_items = [_own_step_copied(step) for step in pipeline.postprocessing_items]
+    return new
+
+
 class SecOpsBackend(TextQueryBackend):
     """Google SecOps UDM backend.
 
@@ -452,10 +507,8 @@ class SecOpsBackend(TextQueryBackend):
         resources.files("sigma.pipelines.secops").joinpath("udm_field_schema.json").read_text(encoding="utf-8")
     )
 
-    output_format_processing_pipeline: ClassVar[dict[str, ProcessingPipeline]] = {
-        "default": ProcessingPipeline(),
-        "yara_l": yara_l_pipeline(),
-    }
+    # Read at each conversion, so a change to this table or to a pipeline in it also applies to existing backends.
+    output_format_processing_pipeline: ClassVar[dict[str, ProcessingPipeline]] = _OUTPUT_FORMAT_PIPELINES
 
     requires_pipeline: bool = True
 
@@ -501,6 +554,28 @@ class SecOpsBackend(TextQueryBackend):
 
     def __init__(self, processing_pipeline=None, **kwargs):
         super().__init__(processing_pipeline, **kwargs)
+
+    def init_processing_pipeline(self, output_format: str | None = None) -> None:
+        """Combine the backend's, the caller's and the output format's pipeline into the one this conversion uses.
+
+        This repeats pySigma's method (Backend.init_processing_pipeline in sigma/conversion/base.py, the same in
+        2.4.1 and 2.5.0), except that each conversion gets its own copies of this package's output format steps.
+        pySigma's + detaches the steps of both pipelines and attaches them to the new one, and raises an error when
+        another thread's conversion attached a step in between, so backends in different threads can't share a step.
+        A step a subclass or a caller supplied isn't copied, so everything that uses it shares it.
+
+        A subclass that overrides this method must call super() (this method), or its backends share this package's
+        steps and conversions in different threads can fail.
+        """
+        output_format = output_format or self.default_format
+        self.last_processing_pipeline = (
+            _own_steps_copied(self.backend_processing_pipeline)
+            + _own_steps_copied(self.processing_pipeline)
+            + _own_steps_copied(self.output_format_processing_pipeline[output_format])
+        )
+        self.last_processing_pipeline.vars.update({f"backend_{key}": v for key, v in self.backend_options.items()})
+        self.last_processing_pipeline.vars["backend"] = self.name
+        self.last_processing_pipeline.vars["output_format"] = output_format
 
     # Since pySigma 2.4.1, SigmaFeatureNotSupportedByBackendError is also a NotImplementedError, and pySigma raises
     # it itself, locating and collecting it (sigma/conversion/base.py, the `except SigmaError` handlers in

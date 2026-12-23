@@ -202,7 +202,25 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     value lists (Google's reference list syntax page documents `in %data_table_name.column_name`, and
     `in regex %table.column` for regular expressions); the backend doesn't write such a lookup (#155). The default
     format has no check.
-  - `output_format_processing_pipeline` adds the YARA-L pipeline when the `yara_l` format is requested.
+  - `output_format_processing_pipeline` has a pipeline for each format. Each starts with `DropEmptyTextTransformation`,
+    so in these pipelines that step runs after every step of the backend's and the caller's pipelines; `yara_l` adds the
+    YARA-L pipeline's own steps after it. An empty part left by a step added after it in an output format pipeline isn't
+    covered, a pipeline put in the table in place of one of these has the drop step only if it includes it, and a value
+    built in Python and given to a writer method without a pipeline isn't covered either.
+    The class attribute is a plain table, read at each conversion, so a step appended to one of its pipelines, a
+    pipeline assigned into it or a replaced table applies to every backend object that uses the table, whenever the
+    object was created.
+    Backends in different threads can't share a step: pySigma's `ProcessingPipeline.__add__`, which combines the
+    pipelines for each conversion, detaches each step and attaches it to the combined pipeline, and raises "Pipeline
+    for processing item was already set." when another thread attached it in between. So the `init_processing_pipeline`
+    override, which otherwise repeats pySigma's method, gives each conversion copies of this package's own steps
+    (`_OWN_STEPS`, recognized by identity), wherever they are in the three pipelines it combines
+    (`_own_steps_copied`). `tests/test_output_format_pipelines.py` compares the combined pipeline with the one
+    pySigma's method makes. A step that a caller or subclass supplies isn't copied, and neither is a condition someone
+    adds to one of this package's steps: everything that uses it shares it. The steps of `secops_udm_pipeline()`
+    aren't copied either, so each thread needs its own backend and its own `secops_udm_pipeline()`. A subclass that
+    overrides `init_processing_pipeline` must call `super()` (`SecOpsBackend`'s method), or its backends share this
+    package's steps and conversions in different threads can fail.
   - It does not add the SecOps pipeline by itself (`requires_pipeline = True`). Callers pass
     `secops_udm_pipeline()`, or `-p secops_udm` in sigma-cli.
 - **Design rule for pipelines (the maintainer's decision):** `secops_udm` stays generic. It maps each Sigma field to
@@ -221,32 +239,38 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   for it (#145). This is how the backend writes an alias, not a mapping choice, and the default format keeps the
   alias.
 - `sigma/pipelines/secops/secops.py`: `secops_udm_pipeline(prepend_metadata=True)`. In order, it:
-  1. records the `prepend_metadata` option;
-  2. sets the event types, from the log source and, for `product: windows` with `service: sysmon` or one of the
+  1. removes the empty text parts earlier steps left in string values (`DropEmptyTextTransformation`, #164, #165):
+     pySigma's `map_str_parts` keeps a part whose new text is `""`, and this package reads a value's parts expecting
+     none. The same step is also the first step of both output format pipelines, so the backend reads no empty part
+     that a step of the backend's or the caller's pipelines left after `secops_udm` (one left by a step added after it
+     in an output format pipeline isn't covered). That is too late for the values `secops_udm` converts itself, such as
+     integrity levels and hash prefixes: a step that empties part of one must come before `secops_udm`;
+  2. records the `prepend_metadata` option;
+  3. sets the event types, from the log source and, for `product: windows` with `service: sysmon` or one of the
      channels in `CHANNEL_PROVIDERS` (Security, System, Application, PowerShell and four others), the event IDs the
      rule's condition requires (looked up under the provider the rule pins in `Provider_Name`, or else the channel's
      default; System and Application have none), and separately the field-mapping groups, chosen as in 1.0.0
      (`SetRuleEventSourceTransformation`, using `resolve_event_types` and `resolve_field_groups` in
      `event_types.py`);
-  3. for a rule with the `registry` field group, replaces the values of Sysmon's `EventType` field (`SetValue`,
+  4. for a rule with the `registry` field group, replaces the values of Sysmon's `EventType` field (`SetValue`,
      `CreateKey` and so on) with UDM event types, because the registry field mappings map `EventType` to
      `metadata.event_type` (`ConvertSysmonRegistryEventTypeTransformation`, using `sysmon_registry_event_types` in
      `mappings.py`). Any other value is an error. A negated `EventType` is an error too, because several Sysmon
      words give one UDM type, so excluding one would exclude the others;
-  4. maps Sigma field names to UDM fields;
-  5. renames `grouped.<alias>` to `<alias>` for the eight aliases in both `TopLevelFields["grouped"]` and
+  5. maps Sigma field names to UDM fields;
+  6. renames `grouped.<alias>` to `<alias>` for the eight aliases in both `TopLevelFields["grouped"]` and
      `GroupedFields` (`GroupedAliasFieldNameTransformation`, #148): on a tenant `grouped.hash` is accepted but finds
      no events (#55, U5, G8, G9). It covers detection fields, field references and `rule.fields`.
      `grouped.namespace` is left as it is and the next step rejects it;
-  6. checks field names against the UDM schema;
-  7. on a field whose name ends in `integrity_level_rid` (`IntegrityLevel`, or the UDM field written directly), turns
+  7. checks field names against the UDM schema;
+  8. on a field whose name ends in `integrity_level_rid` (`IntegrityLevel`, or the UDM field written directly), turns
      the six integrity level names and seven `S-1-16-` SIDs into the number UDM stores, ignoring case
      (`ConvertIntegrityLevelTransformation`, using `integrity_level_rids` in `mappings.py`), and writes names, SIDs,
      numbers and strings of plain digits that stand for the same number once (an exact whole number only; a float
      is never merged). `''`, `null`, `|exists` and comparisons go on to the numeric writer and are never merged; any
      other string is an error;
-  8. converts enum values;
-  9. in string values of the field `hash` (mapped from `Hashes`, `md5`, `sha1`, `sha256` and `sha512`, or written
+  9. converts enum values;
+  10. in string values of the field `hash` (mapped from `Hashes`, `md5`, `sha1`, `sha256` and `sha512`, or written
      as `hash` or `grouped.hash`), removes the algorithm prefix (`RemoveHashAlgoFromValueTransformation`,
      #110), working on the value's parts so wildcards, `|cased` and escapes are kept (#15): `ALGO|value` keeps the
      part after the last `|`, and `MD5=`, `SHA1=`, `SHA256=` and `IMPHASH=` (any case, after any leading `*`) are
@@ -258,7 +282,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      `|exists`) are left alone (#87, #95). An IMPHASH value goes to `IMPORT_HASH_FIELD`
      (`target.process.file.file_metadata.pe.import_hash`, from Google's WINDOWS_SYSMON parser page; #55 M6): an item
      of only import hashes is renamed, and a mixed one is split in two, joined with OR (AND for `|all`, swapped for
-     `|neq`). This step decides where an `IMPHASH=` value goes, in both formats; the field mappings (step 4) send
+     `|neq`). This step decides where an `IMPHASH=` value goes, in both formats; the field mappings (step 5) send
      the Sigma fields `imphash` and `Imphash` to the same field. The step also runs on `IMPORT_HASH_FIELD` itself,
      where it removes an `IMPHASH=` or `IMPHASH|` prefix, rejects a prefix naming MD5, SHA1 or SHA256 (and any
      unknown `ALGO=`), and never moves or splits the item.
@@ -271,7 +295,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
 - `sigma/pipelines/secops/yara_l.py`: the YARA-L output pipeline. It prefixes fields with `$event1.`, and
   `YaraLPostprocessingTransformation` wraps the query in the rule template.
 - `sigma/pipelines/secops/`:
-  - `transformations.py`: the pipeline's transformations;
+  - `transformations.py`: the pipeline's transformations, among them `DropEmptyTextTransformation`, which removes
+    empty text parts from string values (also inside `|windash` and `|base64offset` expansions) and keeps the value's
+    type and recorded hash algorithm;
   - `postprocessing.py`: the `metadata.event_type` prefix and the YARA-L rule: the rule name built by `_rule_name`,
     the `meta:` block, each line written by `_meta_line`, and the sections after it, laid out by `yara_l_sections.py`.
     `_grouped_predicates` splits the event-type condition from the query, rejecting a third part or a first part that

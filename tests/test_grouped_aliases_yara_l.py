@@ -11,7 +11,6 @@ The expected text is built from those rules (the helpers below), not copied from
 
 import copy
 import itertools
-from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -23,9 +22,9 @@ from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaPlaceh
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import QueryExpressionPlaceholderTransformation
-from sigma.processing.transformations.base import StringValueTransformation
 from sigma.rule import SigmaRule
 from sigma.types import SigmaString, SpecialChars
+from tests.pipeline_helpers import RemoveText
 from tests.query_oracle import Event, compile_query, disagreements, has_or_outside_parentheses, query_line
 
 RULE = """
@@ -43,15 +42,6 @@ detection:
 # The members of namespace in the bundled schema, in its order, with the event variable.
 MEMBERS = ("$event1.principal.namespace", "$event1.src.namespace", "$event1.target.namespace")
 OTHER = '$event1.principal.hostname = "h" nocase'
-
-
-@dataclass
-class _RemovePre(StringValueTransformation):
-    """Removes the text "pre" from each text part, as an operator's pipeline might (pySigma keeps a part that becomes
-    empty)."""
-
-    def apply_string_value(self, field, val):
-        return val.map_str_parts(lambda text: text.replace("pre", ""))
 
 
 def _rule_text(events_line: str) -> str:
@@ -429,7 +419,7 @@ def test_an_empty_text_part_beside_a_wildcard_is_not_text():
 
 def test_a_pipeline_that_empties_a_text_part_beside_a_wildcard_leaves_a_wildcard_in_the_list():
     # "pre*" with "pre" removed has the parts "" and "*", which mean "*": "^" on each member, not "^$" (an empty value).
-    pipeline = secops_udm_pipeline() + ProcessingPipeline([ProcessingItem(_RemovePre())])
+    pipeline = secops_udm_pipeline() + ProcessingPipeline([ProcessingItem(RemoveText())])
     for sel, positive, negated in (
         ("namespace: ['pre*', abc]", _any("{m} = /^|^abc$/ nocase"), _each("{m} != /^/ nocase")),
         ("namespace: 'pre*'", _any("{m} = /^/ nocase"), _each("{m} != /^/ nocase")),
