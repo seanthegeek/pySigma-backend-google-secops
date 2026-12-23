@@ -1,4 +1,4 @@
-"""Regression tests for value escaping and rejected values: #17, #24, #25, #27, #35, #36 and #38.
+"""Regression tests for value escaping and rejected values: #17, #24, #25, #27, #35, #36, #38 and #90.
 
 The tests compare whole outputs or whole error messages, in both output formats, and a
 property test checks that hostile values add no query structure.
@@ -792,3 +792,65 @@ def test_cidr_error_names_the_rule_file(tmp_path, output_format):
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         SecOpsBackend(secops_udm_pipeline()).convert(SigmaCollection.load_ruleset([str(rule_file)]), output_format)
     assert str(excinfo.value) == CIDR_SCOPE_ID_ERROR.format(value="fe80::%x/64") + f" in {rule_file}"
+
+
+@FORMATS
+@pytest.mark.parametrize("modifier", ["", "|contains", "|cased|contains"])
+@pytest.mark.parametrize("surrogate", ["\ud800", "\udfff"])
+def test_lone_surrogate_in_value_is_rejected(modifier, surrogate, output_format):
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
+        _convert({"sel": {"Image" + modifier: surrogate}}, "sel", output_format)
+    assert str(excinfo.value) == (
+        f"Value {surrogate!r} contains a lone surrogate U+{ord(surrogate):04X}, which can't be encoded as UTF-8"
+    )
+
+
+@FORMATS
+@pytest.mark.parametrize(
+    "values, condition, written, code_point",
+    [
+        # A positive list is one regular expression, so the error names the joined pattern.
+        pytest.param(["a", "\ud800"], "sel", "a|\ud800", "D800", id="list"),
+        # Each value of a negated list is its own regular expression, so the error names that value.
+        pytest.param(["a", "\ud800"], "not sel", "\ud800", "D800", id="negated-list"),
+        # The two halves of an emoji's UTF-16 pair are two surrogates in Python text, not the emoji.
+        pytest.param(["\ud83d\ude00"], "sel", "\ud83d\ude00", "D83D", id="surrogate-pair"),
+    ],
+)
+def test_surrogates_in_lists_and_pairs_are_rejected(values, condition, written, code_point, output_format):
+    """#90: the check covers value lists, positive and negated, and a pair of surrogates."""
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
+        _convert({"sel": {"CommandLine|contains": values}}, condition, output_format)
+    assert str(excinfo.value) == (
+        f"Value {written!r} contains a lone surrogate U+{code_point}, which can't be encoded as UTF-8"
+    )
+
+
+@FORMATS
+def test_a_character_outside_the_basic_plane_is_written(output_format):
+    """An emoji is one character in Python, not two surrogates, so the #90 check leaves it alone."""
+    assert _convert({"sel": {"CommandLine": "\U0001f600"}}, "sel", output_format) == [
+        _expected(output_format, 'target.process.command_line = "\U0001f600" nocase')
+    ]
+
+
+@FORMATS
+def test_a_surrogate_escape_in_yaml_is_rejected(output_format):
+    """#90's reproduction: SigmaCollection.from_yaml reads the escape as a lone surrogate."""
+    rule = (
+        "title: Test\nlogsource: {category: process_creation, product: windows}\n"
+        'detection:\n  sel:\n    CommandLine: "\\uD800"\n  condition: sel\n'
+    )
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
+        SecOpsBackend(secops_udm_pipeline()).convert(SigmaCollection.from_yaml(rule), output_format)
+    assert str(excinfo.value) == ("Value '\\ud800' contains a lone surrogate U+D800, which can't be encoded as UTF-8")
+
+
+@FORMATS
+def test_cidr_with_a_surrogate_in_the_scope_id_is_rejected(output_format):
+    """#90: a scope ID is the only part of a CIDR value that can hold one, and the check runs on the rule's text."""
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
+        _convert_network({"sel": {"DestinationIp|cidr": "fe80::%\ud800/64"}}, "sel", output_format)
+    assert str(excinfo.value) == (
+        "Value 'fe80::%\\ud800/64' contains a lone surrogate U+D800, which can't be encoded as UTF-8"
+    )

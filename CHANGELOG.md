@@ -103,6 +103,10 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Fixed
 
+- A string value with a lone surrogate (half of a UTF-16 pair, such as the YAML escape `"\uD800"`) that would be
+  written into a query raises `SigmaFeatureNotSupportedByBackendError` naming the value and the code point, because no
+  UTF-8 query can contain it ([#90](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/90)). So does
+  one in a value list or in the text of a YARA-L rule's `meta:` section.
 - Each value of a list of values on a string field is anchored and escaped as it is alone
   ([#18](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/18),
   [#28](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/28)). SecOps has no `IN` operator, so

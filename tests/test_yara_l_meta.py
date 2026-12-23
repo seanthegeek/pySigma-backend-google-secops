@@ -399,6 +399,26 @@ def test_line_break_set_after_parsing_is_rejected(attribute, key, stored, shown,
 
 
 @pytest.mark.parametrize(
+    ("fields", "key", "value"),
+    [
+        pytest.param({"title": "a\ud800b"}, "rule_name", "a\ud800b", id="title"),
+        pytest.param({"description": "a\ud800b"}, "description", "a\ud800b", id="description"),
+        pytest.param({"references": ["a", "\ud800"]}, "reference", "a, \ud800", id="references"),
+    ],
+)
+def test_lone_surrogate_in_meta_text_is_rejected(fields, key, value, tmp_path):
+    """#90: a lone surrogate can't be encoded as UTF-8. The message names the meta key."""
+    source = SigmaRuleLocation(tmp_path / "rule.yml")
+    collection = SigmaCollection.from_dicts([_rule_dict(**fields)], source=source)
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
+        _convert(collection)
+    assert excinfo.value.args == (
+        f"Meta value for {key!r} {value!r} contains a lone surrogate U+D800, which can't be encoded as UTF-8",
+    )
+    assert excinfo.value.source == source
+
+
+@pytest.mark.parametrize(
     ("fields", "message"),
     [
         pytest.param({"references": 5}, "Rule field 'references' must be a list, not int", id="references-number"),

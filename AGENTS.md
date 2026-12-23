@@ -896,9 +896,12 @@ These rules come from bugs that reviews found in this package.
   `LINE_BREAK_CHARS` (in `quoting.py`): every character Python's `str.splitlines()` treats as a line boundary
   (U+000A to U+000D, U+001C to U+001E, U+0085, U+2028 and U+2029). `_regex_literal` checks for a line break
   before the trailing backslash, so a pattern with both reports the line break. Google doesn't document which
-  characters SecOps treats as the end of a line. Keywords (values without a field) are rejected (the backend raises
-  `NotImplementedError`, which `convert()` reports as a `SigmaFeatureNotSupportedByBackendError`), whatever their
-  value type, except a query expression (see "Handling rule input safely").
+  characters SecOps treats as the end of a line. The same check (`_check_value_text` in `quoting.py`) rejects a lone
+  surrogate (U+D800 to U+DFFF), which can't be encoded as UTF-8
+  ([#90](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/90)).
+  Keywords (values without a field) are rejected (the backend raises `NotImplementedError`, which `convert()` reports
+  as a `SigmaFeatureNotSupportedByBackendError`), whatever their value type, except a query expression (see "Handling
+  rule input safely").
   Google doesn't document how to write `/` inside a regex; the backend writes `\/`, which a test on a SecOps tenant
   confirmed is read as a plain `/` ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)).
 - **Field names:** the backend writes field names into the query without quoting or escaping, because Google's
@@ -934,8 +937,9 @@ These rules come from bugs that reviews found in this package.
 - **YARA-L rule names and `meta:` values** (`YaraLPostprocessingTransformation` in `postprocessing.py`):
   - `_meta_line` is the only code that writes a `meta:` value. It writes only a `str` (a value of any other type
     raises `SigmaTransformationError` naming the key, because `str()` of it would write a Python representation),
-    through `quoted_string`, so `\` and `"` are escaped and a line break raises `SigmaFeatureNotSupportedByBackendError`
-    naming the meta key. List fields (references, tags, fields, false positives, scope) are joined with `", "` first.
+    through `quoted_string`, so `\` and `"` are escaped and a line break or a lone surrogate raises
+    `SigmaFeatureNotSupportedByBackendError` naming the meta key. List fields (references, tags, fields, false
+    positives, scope) are joined with `", "` first.
     `None` counts as empty and leaves the line out; any other value that isn't a list or tuple (a set included, since
     its order depends on string hashing) raises `SigmaTransformationError`, and so does a `fields` or `scope` item
     that isn't a `str`. pySigma's field mapping rebuilds `rule.fields` by iterating it before any postprocessing step

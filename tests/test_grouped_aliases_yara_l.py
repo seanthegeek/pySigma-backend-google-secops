@@ -375,9 +375,9 @@ def test_a_list_value_with_a_regex_character_stays_in_the_list_escaped(character
 
 def test_list_values_that_match_only_their_own_text_stay_one_list():
     # Every regular expression character and "/" is escaped in the list's pattern, and each value is anchored at both
-    # ends; a number, a hex digest and a lone surrogate have no regular expression character. Each matches only its
-    # own text, so the list stays one list.
-    sel = "namespace: ['a\\*b', 'c\\?d', 'e\\f', 'g/h', 'i\"j', 5, d41d8cd98f00b204e9800998ecf8427e, \"\\ud800\", abc]"
+    # ends; a number and a hex digest have no regular expression character. Each matches only its own text, so the
+    # list stays one list.
+    sel = "namespace: ['a\\*b', 'c\\?d', 'e\\f', 'g/h', 'i\"j', 5, d41d8cd98f00b204e9800998ecf8427e, abc]"
     parts = [
         "^a\\*b$",
         "^c\\?d$",
@@ -386,7 +386,6 @@ def test_list_values_that_match_only_their_own_text_stay_one_list():
         '^i"j$',
         "^5$",
         "^d41d8cd98f00b204e9800998ecf8427e$",
-        "^\ud800$",
         "^abc$",
     ]
     assert _yara_l(sel) == _rule_text(_any("{m} = /" + "|".join(parts) + "/ nocase"))

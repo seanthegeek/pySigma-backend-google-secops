@@ -343,9 +343,9 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         Google's meta section documentation says each line defines a key-value pair
         (https://docs.cloud.google.com/chronicle/docs/yara-l/meta-syntax), so the value is
         written as one double-quoted string, escaped by quoted_string, which also rejects line
-        breaks. Only text is accepted: str() of another type would write a Python representation,
-        so the caller turns each value into text after checking its type, and anything else raises
-        SigmaTransformationError. The keys are fixed names chosen by this class.
+        breaks and lone surrogates. Only text is accepted: str() of another type would write a
+        Python representation, so the caller turns each value into text after checking its type, and
+        anything else raises SigmaTransformationError. The keys are fixed names chosen by this class.
         """
         if not isinstance(value, str):
             raise SigmaTransformationError(

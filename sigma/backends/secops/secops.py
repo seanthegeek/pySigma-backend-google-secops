@@ -39,7 +39,7 @@ from sigma.pipelines.secops.field_types import (
 from sigma.pipelines.secops.grouping import clear_recorded_queries, record_query_without_bare_or
 from sigma.pipelines.secops.hashes import hash_algorithm
 from sigma.pipelines.secops.postprocessing import YaraLPostprocessingTransformation
-from sigma.pipelines.secops.quoting import _check_no_line_break, quoted_string
+from sigma.pipelines.secops.quoting import _check_value_text, quoted_string
 from sigma.pipelines.secops.yara_l import yara_l_pipeline
 from sigma.pipelines.secops.yara_l_sections import MAX_RULE_CHARACTERS
 from sigma.policy.regex_engine import RE2RegexEngine
@@ -109,8 +109,8 @@ FIELD_NAME_PATTERN = re.compile(r"(?:\$[A-Za-z_][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-
 # condition on a grouped alias is an _AnyMember of those, one per member field from the schema, whose text() adds
 # only AND, OR and parentheses (#145).
 # Every pattern reaches the query through _regex_literal, the only code that adds the /
-# delimiters, and quoted strings and patterns are checked for line breaks (LINE_BREAK_CHARS in
-# quoting.py).
+# delimiters, and quoted strings and patterns are checked for line breaks and lone surrogates
+# (_check_value_text in quoting.py).
 #
 # What Google documents, for both UDM search and YARA-L 2.0:
 # - Quoted strings escape a backslash and a double quote with a backslash
@@ -214,7 +214,7 @@ def _regex_literal(pattern: str, source: SigmaRuleLocation | None = None) -> str
     An empty pattern would be written as "//" and a pattern starting with "*" as "/*", which
     both start a comment in UDM search and YARA-L, so both are rejected. A pattern whose last
     run of backslashes has an odd length is rejected too, because its last backslash would
-    escape the closing "/".
+    escape the closing "/". _check_value_text rejects a line break and a lone surrogate.
 
     This is defence in depth: this function is the only one that writes the delimiters, so it
     doesn't rely on its callers for the closing delimiter. The escaping in the helpers above and
@@ -233,7 +233,7 @@ def _regex_literal(pattern: str, source: SigmaRuleLocation | None = None) -> str
             f"Regular expression {pattern!r} can't be written in a SecOps query, because /* starts a comment",
             source=source,
         )
-    _check_no_line_break(pattern, source)
+    _check_value_text(pattern, source)
     if (len(pattern) - len(pattern.rstrip("\\"))) % 2 == 1:
         raise SigmaFeatureNotSupportedByBackendError(
             f"Regular expression {pattern!r} can't end in an unpaired backslash, because it would escape the closing /",
@@ -1755,8 +1755,8 @@ class SecOpsBackend(TextQueryBackend):
         """
         cidr = cast(SigmaCIDRExpression, cond.value)
         source = getattr(cond, "source", None)
-        # The rule's text, which can carry a line break only inside a scope ID.
-        _check_no_line_break(cidr.cidr, source)
+        # The rule's text, which can carry a line break or a lone surrogate only inside a scope ID.
+        _check_value_text(cidr.cidr, source)
         if isinstance(cidr.network, IPv6Network) and cidr.network.network_address.scope_id is not None:
             raise SigmaFeatureNotSupportedByBackendError(
                 f"CIDR value {cidr.cidr!r} has an IPv6 scope ID (the part after '%'), which the SecOps backend can't "
