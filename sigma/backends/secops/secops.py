@@ -1020,10 +1020,7 @@ class SecOpsBackend(TextQueryBackend):
         - on a grouped alias, in both formats, a value is the empty string. On an alias it means that no member is
           set (#55, M2), which "^$" in a regular expression doesn't say, so it is written as it is alone (#161);
         - on a grouped alias in YARA-L (_member_fields), which _list_written writes member by member: a member has a
-          kind in _TYPED_WRITERS, for the same reason as above, or a value has a placeholder no pipeline replaced.
-          A rule with such a placeholder is rejected either way. Written value by value, it gets the error of the
-          first value that can't be written, which can be one before the placeholder (a line break, for example);
-          written as one list, it would get the placeholder's error first (#163).
+          kind in _TYPED_WRITERS, for the same reason as above.
 
         In every case the whole list is written value by value, not only the value that caused it. Otherwise it is one
         list (one per member on an alias in YARA-L), which keeps a rule with a long list of hashes short, against the
@@ -1060,10 +1057,7 @@ class SecOpsBackend(TextQueryBackend):
         if self._grouped_alias(field) is not None and any(self._is_empty_string(arg.value) for arg in args):
             return False
         members = self._member_fields(field)
-        if members is not None and (
-            any(self._typed_field_type(member) is not None for member in members)
-            or any(isinstance(arg.value, SigmaString) and arg.value.contains_placeholder() for arg in args)
-        ):
+        if members is not None and any(self._typed_field_type(member) is not None for member in members):
             return False
         return self._typed_field_type(field) is None
 

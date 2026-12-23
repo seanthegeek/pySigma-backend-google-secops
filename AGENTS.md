@@ -188,9 +188,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     - the field is a grouped alias (`_grouped_alias`, from the schema's `GroupedFields`), in either format, and a value
       is the empty string, which on an alias means no member is set (M2), not that one member is empty (#161). On any
       other field the empty string stays in the list as `^$`;
-    - in YARA-L, on an alias, a member has a typed writer, or a value has a placeholder no pipeline replaced. A rule
-      with such a placeholder is rejected either way; writing it value by value only decides which error it gets when a
-      value before the placeholder can't be written either, such as one with a line break (#163).
+    - in YARA-L, on an alias, a member has a typed writer.
 
     Otherwise it is one list, with `nocase` unless its values are all `|cased` (#29): the two list writers use the
     `case_sensitive_` templates for a `|cased` value.

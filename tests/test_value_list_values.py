@@ -1,4 +1,4 @@
-"""Each value of a value list keeps the meaning and the checks it has alone (#29, #161, #162, #163).
+"""Each value of a value list keeps the meaning and the checks it has alone (#29, #161, #162).
 
 - A list whose values are all |cased is written without nocase, and a list that mixes |cased and other values is
   written value by value, because one regular expression is case-sensitive or not as a whole (#29).
@@ -6,8 +6,6 @@
   written value by value in both output formats (#161).
 - A number that is rejected alone on a string field is rejected in a list of strings and numbers with the same error
   (#162).
-- In YARA-L, a list on an alias with a placeholder no pipeline replaced is written value by value, which decides the
-  error a rule with two bad values gets (#163).
 
 The expected text is built from those rules by the helpers below, not copied from the backend's output. Outputs are
 compared whole, in both formats, and the queries are checked against the rule's meaning on sample events
@@ -457,17 +455,4 @@ def test_an_unreplaced_placeholder_in_a_list_gets_pysigmas_error(
 ):
     with pytest.raises(SigmaPlaceholderError) as error:
         _convert({"sel": {f"{field}|expand": values}}, condition, output_format)
-    assert str(error.value) == PLACEHOLDER_ERROR
-
-
-def test_a_placeholder_after_a_value_that_cant_be_written_on_an_alias():
-    # The one effect of writing a list with a placeholder value by value in YARA-L (#163): the rule is rejected either
-    # way, but there the error is the first value's. A list written as one regular expression turns every value into a
-    # pattern before it checks the text for a line break, so it meets the placeholder first.
-    detection = {"sel": {f"{ALIAS}|expand": ["a\nb", "%foo%"]}}
-    assert _error(detection, "sel", "yara_l") == (
-        "Value 'a\\nb' contains the line break character U+000A, which the SecOps backend can't write into a query"
-    )
-    with pytest.raises(SigmaPlaceholderError) as error:
-        _convert(detection, "sel", "default")
     assert str(error.value) == PLACEHOLDER_ERROR

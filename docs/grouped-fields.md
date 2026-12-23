@@ -74,16 +74,13 @@ it:
   - a list that mixes `|cased` and other values, in both formats and on any string field, because one regular expression
     either ignores case or doesn't (#29);
   - in YARA-L, a list on a grouped field with a member that holds numbers, an enum or true/false, which can't take a
-    regular expression. No grouped field in the bundled schema has one;
-  - in YARA-L, a list with a placeholder no pipeline replaced. The rule is rejected in both formats. Only when another
-    value in the list can't be written either, such as one with a line break, can the two formats report different
-    errors.
+    regular expression. No grouped field in the bundled schema has one.
 - `|all` is an `AND` of the values, each an `OR` of the members.
 - A value the backend rejects on the grouped field is rejected in both formats. For a single value the error is the
   same. For a list it can differ. For example, the error for a line break can quote the list's regular expression, and
-  on `hash` the one YARA-L writes for a member leaves out the values that go only to other members. A placeholder can
-  make a difference too, as described above. The error for a comparison such as `|gt` names the grouped field; the
-  errors for a field reference and a boolean, which come from pySigma, name no field.
+  on `hash` the one YARA-L writes for a member leaves out the values that go only to other members. The error for a
+  comparison such as `|gt` names the grouped field; the errors for a field reference and a boolean, which come from
+  pySigma, name no field.
 - In a rule, `!=` on a member that can hold several values may match an event where only some of its values differ
   ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)).
 - A grouped field gets no line in `outcome:`; it stays in the `meta:` `fields` line (see [Usage](usage.md)).

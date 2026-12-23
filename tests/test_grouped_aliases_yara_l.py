@@ -23,7 +23,7 @@ from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import QueryExpressionPlaceholderTransformation
 from sigma.rule import SigmaRule
-from sigma.types import SigmaString, SpecialChars
+from sigma.types import Placeholder, SigmaString, SpecialChars
 from tests.pipeline_helpers import RemoveText
 from tests.query_oracle import Event, compile_query, disagreements, has_or_outside_parentheses, query_line
 
@@ -382,7 +382,7 @@ def test_list_values_that_match_only_their_own_text_stay_one_list():
 
 
 def test_a_list_value_with_an_unreplaced_placeholder_gets_pysigmas_error():
-    # The value is written by itself, where its writer raises the error pySigma's own writers raise.
+    # The same error pySigma's own writers raise.
     with pytest.raises(SigmaPlaceholderError) as error:
         _yara_l("namespace|expand: ['%foo%', abc]")
     assert str(error.value) == "Attempt to convert unhandled placeholder 'foo' into query."
@@ -417,6 +417,9 @@ def test_an_empty_text_part_beside_a_wildcard_is_not_text():
     # So is a value whose only part is an empty one, as a step added after the backend's own can leave it.
     value.s = [""]
     assert SecOpsBackend._is_empty_string(value) is True
+    # A placeholder no pipeline replaced isn't the empty string.
+    value.s = [Placeholder("foo")]
+    assert SecOpsBackend._is_empty_string(value) is False
 
 
 def test_a_pipeline_that_empties_a_text_part_beside_a_wildcard_leaves_a_wildcard_in_the_list():
