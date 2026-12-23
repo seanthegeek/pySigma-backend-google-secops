@@ -203,8 +203,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `in regex %table.column` for regular expressions); the backend doesn't write such a lookup (#155). The default
     format has no check.
   - `output_format_processing_pipeline` has a pipeline for each format. Each starts with `DropEmptyTextTransformation`,
-    after every step an operator added; `yara_l` adds the YARA-L pipeline's own steps after it. A value built in Python
-    and given to a writer method without a pipeline isn't covered.
+    so in these pipelines that step runs after every step of the backend's and the caller's pipelines; `yara_l` adds the
+    YARA-L pipeline's own steps after it. An empty part left by a step added after it in an output format pipeline isn't
+    covered, a pipeline put in the table in place of one of these has the drop step only if it includes it, and a value
+    built in Python and given to a writer method without a pipeline isn't covered either.
     The class attribute is a plain table, read at each conversion, so a step appended to one of its pipelines, a
     pipeline assigned into it or a replaced table applies to every backend object that uses the table, whenever the
     object was created.
@@ -216,7 +218,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     (`_own_steps_copied`). `tests/test_output_format_pipelines.py` compares the combined pipeline with the one
     pySigma's method makes. A step that a caller or subclass supplies isn't copied, and neither is a condition someone
     adds to one of this package's steps: everything that uses it shares it. The steps of `secops_udm_pipeline()`
-    aren't copied either, so each thread needs its own backend and its own `secops_udm_pipeline()`.
+    aren't copied either, so each thread needs its own backend and its own `secops_udm_pipeline()`. A subclass that
+    overrides `init_processing_pipeline` must call `super()` (`SecOpsBackend`'s method), or its backends share this
+    package's steps and conversions in different threads can fail.
   - It does not add the SecOps pipeline by itself (`requires_pipeline = True`). Callers pass
     `secops_udm_pipeline()`, or `-p secops_udm` in sigma-cli.
 - **Design rule for pipelines (the maintainer's decision):** `secops_udm` stays generic. It maps each Sigma field to
@@ -238,7 +242,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   1. removes the empty text parts earlier steps left in string values (`DropEmptyTextTransformation`, #164, #165):
      pySigma's `map_str_parts` keeps a part whose new text is `""`, and this package reads a value's parts expecting
      none. The same step is also the first step of both output format pipelines, so the backend reads no empty part
-     that a step after `secops_udm` left. That is too late for the values `secops_udm` converts itself, such as
+     that a step of the backend's or the caller's pipelines left after `secops_udm` (one left by a step added after it
+     in an output format pipeline isn't covered). That is too late for the values `secops_udm` converts itself, such as
      integrity levels and hash prefixes: a step that empties part of one must come before `secops_udm`;
   2. records the `prepend_metadata` option;
   3. sets the event types, from the log source and, for `product: windows` with `service: sysmon` or one of the

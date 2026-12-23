@@ -18,6 +18,7 @@ from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
 from sigma.conversion.base import Backend
 from sigma.pipelines.secops import secops_udm_pipeline
+from sigma.pipelines.secops.transformations import DropEmptyTextTransformation
 from sigma.pipelines.secops.yara_l import yara_l_pipeline
 from sigma.policy import SigmaPolicy
 from sigma.processing.conditions import LogsourceCondition
@@ -129,6 +130,47 @@ def test_convert_rule_called_directly(backend_class: type[SecOpsBackend], output
     for title in ("first", "second"):
         rule = SigmaRule.from_yaml(RULE.format(title=title, value="abc"))
         assert backend.convert_rule(rule, output_format) == _expected(title, "abc", output_format)
+
+
+NO_PIPELINE_OUTPUT = {
+    "default": 'CommandLine = "abc" nocase',
+    "yara_l": (
+        'rule sigma_abc {\n  meta:\n    rule_name = "abc"\n\n  events:\n'
+        '    $event1.CommandLine = "abc" nocase\n\n  condition:\n    $event1\n}'
+    ),
+}
+
+
+@pytest.mark.parametrize("output_format", FORMATS)
+def test_a_backend_without_a_callers_pipeline(output_format: str):
+    assert SecOpsBackend().convert(_rules("abc", "abc"), output_format) == [NO_PIPELINE_OUTPUT[output_format]]
+
+
+@pytest.mark.parametrize("output_format", [None, *FORMATS])
+def test_a_subclass_with_another_default_format(output_format: str | None):
+    class YaraLByDefault(SecOpsBackend):
+        default_format = "yara_l"
+
+    backend = YaraLByDefault(secops_udm_pipeline())
+    expected = _expected("abc", "abc", output_format or "yara_l")
+    assert backend.convert(_rules("abc", "abc"), output_format) == expected
+
+
+@pytest.mark.parametrize("output_format", FORMATS)
+def test_a_callers_step_equal_to_one_of_this_packages_steps_is_not_copied(output_format: str):
+    # The caller keeps only the first step of a yara_l_pipeline() of their own.
+    callers = yara_l_pipeline()
+    callers.items, callers.postprocessing_items = callers.items[:1], []
+    [step] = callers.items
+    transformation = step.transformation
+    own = CLASS_TABLE["yara_l"].items[0]
+    assert isinstance(transformation, DropEmptyTextTransformation)
+    assert step == own
+    assert step is not own
+    backend = SecOpsBackend(secops_udm_pipeline() + callers)
+    assert backend.convert(_rules("abc", "abc"), output_format) == _expected("abc", "abc", output_format)
+    [used] = [item for item in backend.last_processing_pipeline.items if item is step]
+    assert used.transformation is transformation
 
 
 # Simultaneous conversions.
@@ -354,7 +396,7 @@ def test_the_combined_pipeline_is_the_one_pysigma_makes(output_format: str | Non
             for name, pipeline in CLASS_TABLE.items()
         }
 
-    def combined(owner: type[Backend]) -> tuple[ProcessingPipeline, dict[str, object]]:
+    def combined(owner: type[Backend]) -> tuple[ProcessingPipeline, dict[str, object], dict[str, object]]:
         caller = ProcessingPipeline([_remove_q()], vars={"b": "caller", "c": "caller"})
         backend = Customized(caller, option="value")
         owner.init_processing_pipeline(backend, output_format)
@@ -364,11 +406,17 @@ def test_the_combined_pipeline_is_the_one_pysigma_makes(output_format: str | Non
             for step in (*pipeline.items, *pipeline.postprocessing_items)
         ]
         attributes = {name: value for name, value in vars(pipeline).items() if not name.endswith("items")}
-        return pipeline, {**attributes, "steps": steps}
+        # Every attribute of the backend, so one that pySigma's method sets and ours doesn't is noticed. The two
+        # pipelines are left out of the values: the combined one is compared above, the caller's one is changed by +.
+        of_the_backend: dict[str, object] = dict(vars(backend))
+        for name in ("processing_pipeline", "last_processing_pipeline"):
+            of_the_backend[name] = type(of_the_backend[name])
+        return pipeline, {**attributes, "steps": steps}, of_the_backend
 
-    pipeline, ours = combined(SecOpsBackend)
-    _, theirs = combined(Backend)
+    pipeline, ours, our_backend = combined(SecOpsBackend)
+    _, theirs, their_backend = combined(Backend)
     assert ours == theirs
+    assert our_backend == their_backend
     name = output_format or "default"
     own_steps = (
         ["default_drop_empty_text"]

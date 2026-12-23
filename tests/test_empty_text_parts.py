@@ -2,9 +2,10 @@
 
 pySigma's SigmaString.map_str_parts keeps a text part whose new text is "", so a pipeline step that removes "Q" turns
 'Q' into the parts [""] and 'Q*MD5=<hex>' into "", *, "MD5=<hex>". DropEmptyTextTransformation removes those parts at
-the start of secops_udm_pipeline() and at the start of each output format's pipeline, so a step an operator puts
-before secops_udm is covered, and so is one they put after it, except for the values secops_udm converts itself
-(integrity levels, hash prefixes). The tests compare whole outputs.
+the start of secops_udm_pipeline() and at the start of each output format's pipeline, so a step an operator puts in
+their own pipeline before secops_udm is covered, and so is one they put after it, except for the values secops_udm
+converts itself (integrity levels, hash prefixes). A step added after the drop step in an output format pipeline isn't
+covered. The tests compare whole outputs.
 """
 
 from dataclasses import dataclass
@@ -408,6 +409,27 @@ def test_an_empty_part_in_the_original_value_is_removed_too():
     _apply(rule)
     assert [_string(value).s for value in item.original_value] == [["abc"]]
     assert original.s == ["", "ab", "", "c"]  # the earlier original value is not changed
+
+
+class _EmptyPartInTheSecondValue(DetectionItemTransformation):
+    """Puts an empty part into the second value in place, between its backslash and its wildcard."""
+
+    def apply_detection_item(self, detection_item: SigmaDetectionItem) -> None:
+        second = _string(detection_item.value[1])
+        second.s = [second.s[0], "", *second.s[1:]]
+
+
+def test_to_dict_after_a_conversion_keeps_a_list_whose_second_value_had_an_empty_part():
+    # The second value is a literal backslash and then a wildcard. With an empty part left between them, to_dict()
+    # would not escape the backslash, and 'def\*' read again is a literal "*".
+    operator = ProcessingPipeline([ProcessingItem(_EmptyPartInTheSecondValue())])
+    rule = SigmaRule.from_yaml(RULE.format(field="CommandLine", value=r"['abc', 'def\\*']", condition="sel"))
+    [query] = SecOpsBackend(operator + secops_udm_pipeline()).convert_rule(rule)
+    assert query == _expected(r"target.process.command_line = /^abc$|^def\\/ nocase", "default")
+    assert rule.to_dict()["detection"] == {
+        "sel": {"target.process.command_line": ["abc", r"def\\*"]},
+        "condition": "sel",
+    }
 
 
 def test_only_an_item_with_an_empty_part_is_marked_as_processed():

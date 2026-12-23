@@ -195,12 +195,13 @@ class DropEmptyTextTransformation(DetectionItemTransformation):
 
     The backend and this package's steps read a string value's parts and expect no empty text part: a value with
     only empty parts must count as the empty string, and a leading "*" must be the first part. The pipeline puts this
-    step first in secops_udm_pipeline(), before this package's steps read values, and first in each output format
-    pipeline, after every step an operator put before or after secops_udm and before the backend reads values.
-    An empty part left by a step before secops_udm therefore never changes the result. One left by a step after it
-    doesn't change what the backend writes, but it comes too late for the values secops_udm converts itself, such as
-    integrity levels and hash algorithm prefixes. A value without an empty part stays the same object; values that
-    aren't strings are left alone.
+    step first in secops_udm_pipeline(), before this package's steps read values, and first in each of this package's
+    output format pipelines, after every step of the backend's and the caller's pipelines and before the backend reads
+    values. An empty part left by a step before secops_udm therefore never changes the result. One left by a step of
+    those pipelines after it doesn't change what the backend writes, but it comes too late for the values secops_udm
+    converts itself, such as integrity levels and hash algorithm prefixes. One left by a step added after this one in an
+    output format pipeline isn't covered. A value without an empty part stays the same object; values that aren't
+    strings are left alone.
     """
 
     def apply_detection_item(self, detection_item: SigmaDetectionItem) -> SigmaDetection | None:

@@ -108,8 +108,9 @@ by AttackIQ as `pysigma-backend-secops`.
   it is the empty string on enum, numeric, bool, integrity level and grouped fields, and the hash algorithm prefix is
   removed ([#164](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/164),
   [#165](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/165)). The step that leaves the empty part
-  can come before or after `secops_udm`, except for the values `secops_udm` converts itself, such as integrity levels
-  and hash algorithm prefixes: for those it must come before `secops_udm`.
+  can be in the backend's or your own pipeline, before or after `secops_udm`, except for the values `secops_udm`
+  converts itself, such as integrity levels and hash algorithm prefixes: for those it must come before `secops_udm`. A
+  step added to an output format pipeline after that pipeline's first step isn't covered.
 - Threads that each create their own `SecOpsBackend` and pass it their own `secops_udm_pipeline()` can convert rules
   at the same time, in both output formats: each conversion uses its own copies of the output format steps this
   package supplies. In 1.0.0 all backends shared those steps, and a `yara_l` conversion could fail with

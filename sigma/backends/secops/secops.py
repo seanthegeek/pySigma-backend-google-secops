@@ -563,6 +563,9 @@ class SecOpsBackend(TextQueryBackend):
         pySigma's + detaches the steps of both pipelines and attaches them to the new one, and raises an error when
         another thread's conversion attached a step in between, so backends in different threads can't share a step.
         A step a subclass or a caller supplied isn't copied, so everything that uses it shares it.
+
+        A subclass that overrides this method must call super() (this method), or its backends share this package's
+        steps and conversions in different threads can fail.
         """
         output_format = output_format or self.default_format
         self.last_processing_pipeline = (
