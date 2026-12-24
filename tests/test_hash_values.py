@@ -96,7 +96,7 @@ def test_a_split_imphash_condition_is_negated_by_de_morgan(condition: str, query
         # #15: the wildcards that |contains adds are kept around the value after the prefix.
         ("Hashes|contains: 'SHA256|abc'", "hash = /abc/ nocase"),
         ("Hashes: 'MD5|abc'", 'hash = "abc" nocase'),
-        ("Hashes: 'SHA512|abc'", 'hash = "abc" nocase'),
+        ("Hashes: 'FOO|abc'", 'hash = "abc" nocase'),
         # Everything up to the last "|" is removed.
         ("Hashes: 'MD5|x|abc'", 'hash = "abc" nocase'),
         # An ALGO= prefix is ASCII letters and digits only: full-width letters and "_" don't make one, so the value
@@ -131,7 +131,7 @@ def test_other_values_keep_their_meaning(detection: str, query: str):
         ("'MD5|aa'", "md5"),
         ("'sha256|aa'", "sha256"),
         ("'IMPHASH|aa'", "imphash"),
-        ("'SHA512|aa'", None),
+        ("'FOO|aa'", None),
         ("'MD5|x|aa'", None),
         ("'M*D5|aa'", None),
         ("'aa'", None),
@@ -152,9 +152,9 @@ def test_the_algorithm_is_recorded_on_the_value(value: str, algorithm: str | Non
     [
         (
             "'SHA512=aa'",
-            "The hash value 'SHA512=aa' names the algorithm 'SHA512', which the SecOps backend can't search for: UDM "
-            "keeps MD5, SHA1 and SHA256 digests in the hash fields and the import hash (IMPHASH) in "
-            "target.process.file.file_metadata.pe.import_hash",
+            "The hash value 'SHA512=aa' names the algorithm 'SHA512', but the grouped field hash covers only MD5, SHA1 "
+            "and SHA256 fields. To search for SHA-512, write the UDM field that the log source's parser fills, such as "
+            "principal.process.file.sha512",
         ),
         (
             "'foo=aa'",
@@ -177,12 +177,12 @@ def test_an_unknown_or_empty_prefix_is_rejected(value: str, message: str, output
 @pytest.mark.parametrize("output_format", ["default", "yara_l"])
 def test_an_unknown_prefix_is_collected_with_collect_errors(output_format: str):
     backend = SecOpsBackend(secops_udm_pipeline(), collect_errors=True)
-    rule = RULE.format(detection="Hashes|contains: 'SHA512=aa'", condition="sel")
+    rule = RULE.format(detection="Hashes|contains: 'FOO=aa'", condition="sel")
     assert backend.convert(SigmaCollection.from_yaml(rule), output_format) == []
     assert [(type(error), str(error)) for _, error in backend.errors] == [
         (
             SigmaFeatureNotSupportedByBackendError,
-            "The hash value '*SHA512=aa*' names the algorithm 'SHA512', which the SecOps backend can't search for: "
+            "The hash value '*FOO=aa*' names the algorithm 'FOO', which the SecOps backend can't search for: "
             "UDM keeps MD5, SHA1 and SHA256 digests in the hash fields and the import hash (IMPHASH) in "
             "target.process.file.file_metadata.pe.import_hash",
         )
@@ -237,8 +237,8 @@ def test_a_placeholder_after_the_prefix_is_something_to_search_for(output_format
     ("value", "message"),
     [
         (
-            "SHA512=" + "a" * 100,
-            f"The hash value {'SHA512=' + 'a' * 57!r}... names the algorithm 'SHA512', which the SecOps backend "
+            "FOO=" + "a" * 100,
+            f"The hash value {'FOO=' + 'a' * 60!r}... names the algorithm 'FOO', which the SecOps backend "
             "can't search for: UDM keeps MD5, SHA1 and SHA256 digests in the hash fields and the import hash "
             "(IMPHASH) in target.process.file.file_metadata.pe.import_hash",
         ),
@@ -354,9 +354,9 @@ def test_an_imphash_prefix_is_removed_on_the_import_hash_field(detection: str, l
         ),
         (
             "Imphash: 'SHA512=abc'",
-            "The hash value 'SHA512=abc' names the algorithm 'SHA512', which the SecOps backend can't search for: UDM "
-            "keeps MD5, SHA1 and SHA256 digests in the hash fields and the import hash (IMPHASH) in "
-            "target.process.file.file_metadata.pe.import_hash",
+            "The hash value 'SHA512=abc' names the algorithm 'SHA512', but its field, "
+            f"{IMPORT_HASH}, holds only import hashes (IMPHASH). To search for SHA-512, write the UDM field that the "
+            "log source's parser fills, such as principal.process.file.sha512",
         ),
     ],
 )
