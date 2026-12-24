@@ -21,6 +21,7 @@ from sigma.correlations import (
     CorrelationConditionAND,
     CorrelationConditionItem,
     CorrelationConditionNOT,
+    CorrelationConditionOR,
     SigmaCorrelationCondition,
     SigmaCorrelationConditionOperator,
     SigmaCorrelationFieldAlias,
@@ -48,8 +49,9 @@ from sigma.pipelines.secops.yara_l_sections import (
 from sigma.rule import SigmaRule
 
 TEMPORAL_TYPES = frozenset({SigmaCorrelationType.TEMPORAL, SigmaCorrelationType.TEMPORAL_ORDERED})
-"""The correlation types that need an event of each rule, so each rule gets an event variable of its own. The other
-types look at the events of all their rules together, in one event variable."""
+"""The correlation types whose condition says which rules must match (see TemporalCondition), so a YARA-L rule can need
+events of several rules, each with an event variable. The other types look at the events of all their rules together, in
+one event variable."""
 
 # The correlation types the backend writes, and why it can't write another one.
 _CONVERTED_TYPES = frozenset({SigmaCorrelationType.EVENT_COUNT, *AGGREGATES, *TEMPORAL_TYPES})
@@ -92,6 +94,49 @@ _COMPARE: Mapping[SigmaCorrelationConditionOperator, Callable[[int, int], bool]]
 
 
 @dataclass(frozen=True)
+class ConvertibleConditions:
+    """The conditions a temporal type converts, as its refusals describe them (see _not_converted). The tests convert
+    every example."""
+
+    with_rules_list: Mapping[str | None, str]
+    """Conditions without rule names, which need a "rules" list, and what each asks for. None is no condition."""
+    expressions: tuple[str, ...]
+    """Examples of conditions that name each rule once. They convert with a "rules" list that has the same order as
+    their names, and without a "rules" list."""
+    requirements: str
+    """What else the type asks of a condition."""
+
+    def text(self, correlation_type: SigmaCorrelationType) -> str:
+        numbers = " or ".join(
+            f"{condition or 'no condition'} ({asks})" for condition, asks in self.with_rules_list.items()
+        )
+        *first, last = (repr(expression) for expression in self.expressions)
+        return (
+            f"Conditions that convert in {correlation_type}: with a 'rules' list, {numbers}; with or without one, "
+            f"{', '.join(first)} or {last}, with each rule named once. {self.requirements}. "
+            "See https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/correlation-rules.md"
+        )
+
+
+CONVERTIBLE_CONDITIONS: Mapping[SigmaCorrelationType, ConvertibleConditions] = MappingProxyType(
+    {
+        SigmaCorrelationType.TEMPORAL: ConvertibleConditions(
+            MappingProxyType({None: "every rule must match", "gte: 1": "any one rule is enough"}),
+            ("a and b", "a or b", "a and (b or c)"),
+            "'not' needs temporal_ordered",
+        ),
+        SigmaCorrelationType.TEMPORAL_ORDERED: ConvertibleConditions(
+            MappingProxyType({None: "every rule must match, in that order"}),
+            ("a and b", "a and (b or c)", "a and not b", "a and not (b or c)"),
+            "The order is the one of 'rules' or, without it, of the names in the condition. In it, the rules with "
+            "'not' must be all before or all after the others, and rules without 'not' that are joined with 'or' must "
+            "be next to each other. With 'not', only one other rule, or one group joined with 'or', can be named",
+        ),
+    }
+)
+
+
+@dataclass(frozen=True)
 class BaseRule:
     """A rule the correlation rule refers to, and the name or ID it uses for it."""
 
@@ -108,6 +153,26 @@ class Threshold:
 
 
 @dataclass(frozen=True)
+class TemporalCondition:
+    """Which rules must match for a correlation rule of a temporal type to match, by their positions in its rules.
+
+    - required has groups of rules, at least one, and each group needs an event that any one of its rules matches.
+    - absent has the rules that must not match, in the timespan after the event of the only group of required when they
+      come after its rules in the order of the rules, or in the timespan before it when they come before them
+      (absent_before). Only temporal_ordered has any.
+
+    No rule is named twice, and the groups and the positions in each are in the order of the rules.
+    """
+
+    required: tuple[tuple[int, ...], ...]
+    absent: tuple[int, ...] = ()
+
+    @property
+    def absent_before(self) -> bool:
+        return bool(self.absent) and self.absent[0] < self.required[0][0]
+
+
+@dataclass(frozen=True)
 class CorrelationInput:
     """What a correlation rule asks for, copied from it before the pipeline changes it.
 
@@ -118,8 +183,9 @@ class CorrelationInput:
     - fields are the first MAX_LOOKED_UP_FIELDS of the correlation rule's own fields, each once, in its order, and
       other_fields are the rest.
     - window is the timespan as a YARA-L match window.
-    - threshold is the condition of a type that counts events or looks at a field's values. It is None for
-      TEMPORAL_TYPES, whose condition is always that every one of rules matches (see _check_every_rule_must_match).
+    - threshold is the condition of a type that counts events or looks at a field's values, and None for
+      TEMPORAL_TYPES.
+    - temporal is the condition of one of TEMPORAL_TYPES, and None for the other types.
     """
 
     type: SigmaCorrelationType
@@ -131,6 +197,7 @@ class CorrelationInput:
     other_fields: tuple[str, ...]
     window: str
     threshold: Threshold | None
+    temporal: TemporalCondition | None
 
 
 def checked_correlation(rule: SigmaCorrelationRule) -> CorrelationInput:
@@ -146,9 +213,10 @@ def checked_correlation(rule: SigmaCorrelationRule) -> CorrelationInput:
     aliases = _checked_aliases(rule.aliases, rules)
     group_by = _checked_group_by(rule.group_by)
     threshold: Threshold | None = None
+    temporal: TemporalCondition | None = None
     field: str | None = None
     if correlation_type in TEMPORAL_TYPES:
-        _check_every_rule_must_match(rule.condition, correlation_type, rules)
+        temporal = _temporal_condition(rule.condition, correlation_type, rules)
     else:
         threshold, field = _checked_condition(rule.condition, correlation_type, aliases)
     timespan = rule.timespan
@@ -157,7 +225,9 @@ def checked_correlation(rule: SigmaCorrelationRule) -> CorrelationInput:
     window = window_text(timespan.spec, timespan.count, timespan.unit)
     own_fields = tuple(dict.fromkeys(YaraLPostprocessingTransformation.checked_fields(rule)))
     fields, other_fields = own_fields[:MAX_LOOKED_UP_FIELDS], own_fields[MAX_LOOKED_UP_FIELDS:]
-    return CorrelationInput(correlation_type, rules, group_by, aliases, field, fields, other_fields, window, threshold)
+    return CorrelationInput(
+        correlation_type, rules, group_by, aliases, field, fields, other_fields, window, threshold, temporal
+    )
 
 
 def _check_parse_errors(rule: SigmaCorrelationRule) -> None:
@@ -303,22 +373,56 @@ def _checked_threshold(
     return Threshold(condition.op, count), condition
 
 
-def _check_every_rule_must_match(
+def _not_converted(fact: str, correlation_type: SigmaCorrelationType) -> SigmaFeatureNotSupportedByBackendError:
+    """The error for a condition of a temporal type that asks for something the backend doesn't convert.
+
+    Refusals of a condition that can't be read as one don't come from here and don't list conditions that convert: a
+    number that is negative, too large or not whole (whole_number_text), a key that doesn't belong, such as percentile,
+    and a tree that was changed in Python.
+
+    fact names what in the condition isn't converted. It must be true of every condition that reaches the refusal, so
+    it gives no advice and no reason that holds only for some of them. What to write instead is the same text for every
+    condition of the type, from CONVERTIBLE_CONDITIONS.
+    """
+    return SigmaFeatureNotSupportedByBackendError(
+        f"{fact}. {CONVERTIBLE_CONDITIONS[correlation_type].text(correlation_type)}"
+    )
+
+
+def _temporal_condition(
     condition: object, correlation_type: SigmaCorrelationType, rules: tuple[BaseRule, ...]
-) -> None:
-    """Refuse a condition of a temporal type unless it holds exactly when every one of rules matches.
+) -> TemporalCondition:
+    """Read the condition of a temporal type, or refuse it. This is the only reader of such a condition.
 
-    An expression (pySigma's extended condition) must be the names of all the rules joined with "and".
-
-    A number is compared with "the count of different event types (Sigma rules matching)", as the specification's
-    section on the condition says. In a group with at least one event, which is all YARA-L reports on, that count is
-    from 1 to the number of rules. So the condition is accepted when only the number of rules meets it: gte: N, gt: N-1
-    and eq: N for N rules, and also neq: 1 for two rules, and lte: 1 or lt: 2 for one. Without a condition, pySigma
-    gives gte: N ("All events defined by the rules referred by the rule field must occur", the section on temporal).
+    It is a number (_counted_rules) or an expression of rule names, pySigma's extended condition (_named_rules). What
+    it accepts means the same as the condition for every group with at least one event, which is all YARA-L reports on.
     """
     if isinstance(condition, SigmaExtendedCorrelationCondition):
-        _check_joins_every_rule(condition, rules)
-        return
+        temporal = _named_rules(condition.parsed, correlation_type, rules)
+    else:
+        temporal = _counted_rules(condition, correlation_type, len(rules))
+    if correlation_type is SigmaCorrelationType.TEMPORAL_ORDERED:
+        _check_order(temporal, correlation_type, rules)
+    elif temporal.absent:
+        # Without an order, "a and not b" could mean no b after a, before it, or in some window that has a. The
+        # specification doesn't say.
+        raise _not_converted("The condition has a 'not'", correlation_type)
+    return temporal
+
+
+def _counted_rules(
+    condition: object, correlation_type: SigmaCorrelationType, number_of_rules: int
+) -> TemporalCondition:
+    """Read a condition that compares a number with "the count of different event types (Sigma rules matching)", as the
+    specification's section on the condition says.
+
+    In a group with at least one event that count is from 1 to the number of rules. Two sets of counts can be written:
+    only the number of rules (gte: N, gt: N-1 and eq: N for N rules, and also neq: 1 for two), where every rule must
+    match, and all of them (gte: 1, gt: 0, neq: 0, lte: N and so on), where any one rule is enough. Without a
+    condition, pySigma gives gte: N ("All events defined by the rules referred by the rule field must occur", the
+    section on temporal). No other number is written: a tenant refused "2 of" three events (#55, C6), and a count such
+    as eq: 1 needs rules not to match without naming them.
+    """
     threshold, condition = _checked_threshold(condition, correlation_type)
     if condition.fieldref is not None:
         raise SigmaTransformationError(
@@ -326,42 +430,148 @@ def _check_every_rule_must_match(
             "field's values: remove the field"
         )
     compare = _COMPARE[threshold.op]
-    met = [matching for matching in range(1, len(rules) + 1) if compare(matching, threshold.count)]
-    if met == [len(rules)]:
-        return
+    met = [matching for matching in range(1, number_of_rules + 1) if compare(matching, threshold.count)]
+    if met == [number_of_rules]:
+        return TemporalCondition(tuple((position,) for position in range(number_of_rules)))
+    if len(met) == number_of_rules:
+        return TemporalCondition((tuple(range(number_of_rules)),))
     written = f"{threshold.op.name.lower()}: {threshold.count}"
     if not met:
-        raise SigmaFeatureNotSupportedByBackendError(
-            f"The condition {written} can't be met: it compares how many of the correlation rule's rules match, which "
-            f"is from 1 to {len(rules)}"
+        raise _not_converted(
+            f"The condition {written} is met by no number of matching rules from 1 to {number_of_rules}",
+            correlation_type,
         )
-    raise SigmaFeatureNotSupportedByBackendError(
-        f"The condition {written} can be met when only some of the correlation rule's {len(rules)} rules match, and "
-        f"the SecOps backend can only write that all of them must match: use gte: {len(rules)}, or leave out the "
-        "condition"
+    raise _not_converted(
+        f"The condition {written} is met by some numbers of matching rules from 1 to {number_of_rules} and not by "
+        f"others, and it doesn't need all {number_of_rules} to match",
+        correlation_type,
     )
 
 
-def _check_joins_every_rule(condition: SigmaExtendedCorrelationCondition, rules: tuple[BaseRule, ...]) -> None:
-    """Refuse an expression that isn't the names of all the rules joined with "and", in any nesting."""
-    named: set[str] = set()
-    remaining: list[object] = [condition.parsed]
+def _parts(item: CorrelationConditionItem) -> Sequence[object]:
+    """What one operator of a condition is about. A tree built in Python can hold anything there."""
+    parts: object = item.args
+    if not isinstance(parts, list | tuple):
+        raise SigmaTransformationError(f"The condition has a {type(item).__name__} whose parts aren't a list")
+    return parts
+
+
+def _flattened(tree: object, kind: type[CorrelationConditionItem]) -> list[object]:
+    """What a condition joins with one operator, in the order it is written, whatever the nesting: a, b and c for
+    "a and (b and c)" and kind CorrelationConditionAND. A tree of another kind is the only part."""
+    parts: list[object] = []
+    remaining = [tree]
     while remaining:
         part = remaining.pop()
-        if isinstance(part, SigmaRuleReference) and isinstance(part.reference, str):
-            named.add(part.reference)
-        elif isinstance(part, CorrelationConditionAND):
-            remaining.extend(part.args)
-        elif isinstance(part, CorrelationConditionItem):
-            word = "not" if isinstance(part, CorrelationConditionNOT) else "or"
-            raise SigmaFeatureNotSupportedByBackendError(
-                f"The condition uses {word!r}, and the SecOps backend can only write that all the rules of a temporal "
-                "correlation must match: join their names with 'and', or leave out the condition"
-            )
+        if isinstance(part, kind):
+            remaining.extend(reversed(_parts(part)))
         else:
+            parts.append(part)
+    return parts
+
+
+def _alternatives(tree: object, inside: str, correlation_type: SigmaCorrelationType) -> list[str]:
+    """The names a part of a condition joins with "or", or its only name. Anything else is refused. inside is the
+    operator that an "and" or a "not" found here is inside of, for the message."""
+    names: list[str] = []
+    for part in _flattened(tree, CorrelationConditionOR):
+        if isinstance(part, CorrelationConditionAND | CorrelationConditionNOT):
+            raise _not_converted(f"The condition has an 'and' or a 'not' inside {inside}", correlation_type)
+        if not isinstance(part, SigmaRuleReference) or not isinstance(part.reference, str):
             raise SigmaTransformationError(f"The condition has a {type(part).__name__}, which isn't a rule name")
-    if named != {base.label for base in rules}:
+        names.append(part.reference)
+    if not names:
+        raise SigmaTransformationError("The condition has an 'or' that joins no rules")
+    return names
+
+
+def _named_rules(
+    tree: object, correlation_type: SigmaCorrelationType, rules: tuple[BaseRule, ...]
+) -> TemporalCondition:
+    """Read a condition that names rules: parts joined with "and", each a rule or several rules joined with "or", or a
+    "not" in front of one of these.
+
+    "not b and not c" is the same as "not (b or c)": none of the rules after "not" may match. YARA-L needs one event
+    that happened (Google's condition page, "Requirements for non-existence queries",
+    https://docs.cloud.google.com/chronicle/docs/yara-l/condition-syntax), and its window can be tied to one event
+    only, so with a "not" there must be exactly one part without it.
+
+    It must name all the rules, each once, except that a rule on its own may be repeated ("a and b and a"). Nothing is
+    rewritten to fit, so an equal condition in another form, such as "(a and b) or (a and c)", is refused.
+    """
+    required: list[list[str]] = []
+    absent: list[str] = []
+    alone: set[str] = set()
+    for part in _flattened(tree, CorrelationConditionAND):
+        if isinstance(part, CorrelationConditionNOT):
+            negated = _parts(part)
+            if len(negated) != 1:
+                raise SigmaTransformationError("The condition has a 'not' that isn't about one part")
+            absent += _alternatives(negated[0], "a 'not'", correlation_type)
+            continue
+        # The part isn't an "and" or a "not" itself, so one found in it is inside an "or".
+        names = _alternatives(part, "an 'or'", correlation_type)
+        if len(names) == 1:
+            if names[0] in alone:
+                continue
+            alone.add(names[0])
+        required.append(names)
+    _check_named_once([*(name for names in required for name in names), *absent], correlation_type, rules)
+    if not required:
+        raise _not_converted("The condition asks that none of the rules match", correlation_type)
+    if absent and len(required) > 1:
+        raise _not_converted("The condition has a 'not' and more than one other part that must match", correlation_type)
+    positions = {base.label: position for position, base in enumerate(rules)}
+    return TemporalCondition(
+        tuple(sorted(tuple(sorted(positions[name] for name in names)) for names in required)),
+        tuple(sorted(positions[name] for name in absent)),
+    )
+
+
+def _check_named_once(
+    names: Sequence[str], correlation_type: SigmaCorrelationType, rules: tuple[BaseRule, ...]
+) -> None:
+    """Refuse a condition whose names aren't the names of all the rules, each once."""
+    if set(names) != {base.label for base in rules}:
         raise SigmaTransformationError("The condition doesn't name the same rules as the correlation rule's rules")
+    seen: set[str] = set()
+    for name in names:
+        if name in seen:
+            raise _not_converted(f"The condition names the rule {name!r} more than once", correlation_type)
+        seen.add(name)
+
+
+def _check_order(
+    temporal: TemporalCondition, correlation_type: SigmaCorrelationType, rules: tuple[BaseRule, ...]
+) -> None:
+    """Refuse a condition that is one group of several rules with no "not", so that one event of any of them meets it
+    and temporal_ordered has no order to check, or a condition whose groups have no clear order.
+
+    The order is the one of the rules ("the events appear in the order provided in the rule attribute", the
+    specification's section on temporal_ordered), and a group takes one place in it. So the rules of a group must be
+    next to each other among all the rules: with the rules b, a, c, "a and (b or c)" would need b before a but a before
+    c.
+
+    Rules that must not match say which side of the event they would come on, so they must all come after, or all
+    before, the rules that must match. The YARA-L window is tied to that event and covers one side of it.
+    """
+    if temporal.absent:
+        [group] = temporal.required
+        if temporal.absent[0] < group[-1] and temporal.absent[-1] > group[0]:
+            raise _not_converted(
+                "The rules with 'not' are neither all before nor all after the others in the order of the rules",
+                correlation_type,
+            )
+        return
+    if len(temporal.required) == 1 and len(temporal.required[0]) > 1:
+        raise _not_converted("One event of any of the rules meets the condition, so it has no order", correlation_type)
+    for group in temporal.required:
+        if group[-1] - group[0] >= len(group):
+            names = ", ".join(repr(rules[position].label) for position in group)
+            raise _not_converted(
+                f"Other rules come between the rules {names}, joined with 'or', in the order of the rules",
+                correlation_type,
+            )
 
 
 def _checked_condition(

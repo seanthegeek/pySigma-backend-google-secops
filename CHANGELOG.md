@@ -691,9 +691,11 @@ by AttackIQ as `pysigma-backend-secops`.
 
 - Sigma correlation rules convert to YARA-L rules with a `match:` section
   ([#97](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/97)): `event_count`, `value_count`,
-  `value_sum`, `value_avg`, `value_median`, and `temporal` and `temporal_ordered` when every referenced rule must
-  match. `value_percentile`, temporal conditions with `or`, `not` or "at least N"
-  ([#173](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/173)), correlations of correlations,
+  `value_sum`, `value_avg`, `value_median`, `temporal` and `temporal_ordered`. A temporal condition can need every
+  referenced rule, any one of them, or a mix such as `a and (b or c)`, and `temporal_ordered` also converts
+  `a and not b`: no `b` within the timespan after `a`, or before it, as the order of the rules says
+  ([#173](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/173)). `value_percentile`, `not` in
+  `temporal`, "at least 2 of 3", `or` between anything but rule names, correlations of correlations,
   group-by fields that stand for several UDM fields (such as `ComputerName`), more than 20 group-by entries, processing
   pipelines that rearrange a rule's `fields` or refuse unknown names, and the `default` format are refused.
   See [Correlation rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/correlation-rules.md).

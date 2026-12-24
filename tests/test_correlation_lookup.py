@@ -541,6 +541,23 @@ def test_the_error_about_the_names_to_look_up_reads_well_for_one_rule(monkeypatc
     )
 
 
+@pytest.mark.parametrize("limit", [78, 77])
+def test_the_rules_that_must_not_match_count_too(monkeypatch: pytest.MonkeyPatch, limit: int):
+    # With "$event1." in front, principal.ip (20) for each rule, and target.port (19) as the correlation rule's own,
+    # which is looked up in each rule though only the first event's fields are listed.
+    monkeypatch.setattr("sigma.backends.secops.secops.MAX_LOOK_UP_CHARACTERS", limit)
+    rule = correlation(
+        "temporal_ordered", "[login, network]", condition="login and not network", extra="fields: [target.port]\n"
+    )
+    rules = collection(LOGIN, NETWORK, rule)
+    if limit == 78:
+        assert len(new_backend().convert(rules, "yara_l")) == 1
+        return
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
+        new_backend().convert(rules, "yara_l")
+    assert str(excinfo.value) == _too_much_to_look_up("78", "2", "77")
+
+
 def test_a_temporal_rule_whose_fields_are_too_much_text_is_refused_for_its_length():
     # The names, with "$event1." in front, have 500,000 characters for each of two rules, and meta: has them all.
     names = [f"n{number:02}".ljust(4_992, "x") for number in range(100)]

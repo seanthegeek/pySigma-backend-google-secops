@@ -87,17 +87,51 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     "Python coding standards").
   - Correlation rules (#97), in YARA-L only: every type but `value_percentile`. For `event_count`, `value_count`,
     `value_sum`, `value_avg` and `value_median`, all the rules a correlation rule refers to share the event variable
-    `$event1`. For the temporal types (`TEMPORAL_TYPES`), each rule has its own (`_Slot`), numbered in the order of
-    `rules`, or of the names in the condition when the rule has no `rules`.
-    - A temporal rule is converted only when its condition means that every rule must match
-      (`_check_every_rule_must_match` in `correlation.py`): no condition, a number that only the count of all the rules
-      meets (the count is from 1 to the number of rules, because YARA-L reports only on events), or the names of all
-      the rules joined with `and`. `or`, `not` and "at least k of N" are refused. `CorrelationInput.threshold` is `None`
-      for these types, and `every_event_condition` writes `$event1 and $event2`. One rule alone gives `$event1`.
+    `$event1`. For the temporal types (`TEMPORAL_TYPES`), each group of rules the condition needs an event of has its
+    own (`_Slot`), numbered in the order of `rules`, or of the names in the condition when the rule has no `rules`. The
+    rules that must not match share one more slot, the last.
+    - `_temporal_condition` in `correlation.py` is the only reader of a temporal rule's condition (#173). It returns a
+      `TemporalCondition` of positions in the rules: `required` has groups of rules, each of which needs an event that
+      any one of its rules matches, and `absent` the rules that must not match. It accepts by shape and refuses
+      everything else, and it rewrites nothing:
+      - no condition, or a number (`_counted_rules`): every rule when only the count of all the rules meets it, or one
+        group of all the rules when every count does. The count is from 1 to the number of rules, because YARA-L
+        reports only on events;
+      - an expression (`_named_rules`): parts joined with `and`, each a rule or several rules joined with `or`, which
+        name all the rules once. A rule on its own may be repeated (`a and b and a`). A part may have `not` in front;
+        then exactly one part must have none.
+
+      "At least k of N" for 1 < k < N, counts that need a rule not to match, any other count that some of the numbers
+      from 1 to N meet and others don't (`neq: 2` of three), and `or` or `not` over anything but rule names (a `not`
+      also takes several joined with `or`) are refused. SecOps accepts `or` and "N of" between events
+      only in a rule with two events (#55, C6), so the backend writes neither: rules joined with `or` share one slot
+      and are written as `event_count` writes its rules (`alternatives_line`).
+    - A temporal condition that asks for something the backend doesn't convert is refused with `_not_converted`: a
+      short fact about what isn't converted, which must be true of every condition that reaches that refusal, then one
+      fixed text per type that lists conditions that convert. The fixed text is built from `CONVERTIBLE_CONDITIONS`,
+      and `tests/test_correlation_errors.py` converts every example in it. Don't put advice or a reason in the fact.
+      A condition that can't be read as one is refused without the list: a number that is negative, too large or not
+      whole (`whole_number_text`), a key that doesn't belong, such as `percentile`, and a tree changed in Python.
+    - For `temporal_ordered`, `_check_order` also refuses a condition that is one group of several rules with no
+      `not`, and a group whose rules aren't next to each other among all the rules, because a group takes one place in
+      the order.
+    - `not` converts only in `temporal_ordered` (the maintainer's decision, #173). The absent rules must all come after,
+      or all before, the required ones in the order of the rules, and `match_line` ties the window to the required
+      event: `over 5m after $event1` or `over 5m before $event1` (`TemporalCondition.absent_before`). Never write `not`
+      with a window that isn't tied to an event: SecOps chooses where such a window starts, so it could hold the one
+      event and miss the other. The absent slot has its queries and its group lines, and no order line, outcome lines
+      or `meta:` `fields` names. Both forms compile (#55, C11) and found the right events on a tenant (C13,
+      C15). The window after `$event1` includes its own timestamp (C16), so an event that matches both sides isn't
+      reported; `before` wasn't tested for that.
+    - `CorrelationInput.threshold` is `None` for the temporal types and `temporal` is `None` for the others.
+      `every_event_condition` writes `$event1 and $event2`, or `$event1 and !$event2`, from the slot numbers. One slot
+      alone gives `$event1`.
+    - `tests/test_temporal_conditions.py` compares what each accepted condition asks for with what the written rule
+      finds, for every small set of events, and pins the accepted conditions.
     - The slots of a temporal rule give their group-by fields to the same placeholders, which joins their events. A
       group-by field may be another UDM field in each slot, but `check_comparable` refuses fields that can't be equal:
-      they must all be strings, all whole numbers, or all of one enumerated type. For the other types `_same_field`
-      requires one UDM field for all the rules.
+      they must all be strings, all whole numbers, or all of one enumerated type. Inside a slot with several rules (a
+      temporal group, or any other type) `_same_field` requires one UDM field for all of them.
     - `temporal_ordered` also gets an `event_order_line` for each two neighboring slots, which compares
       `metadata.event_timestamp.seconds` with `<=`, so two events in the same second match in either order.
     - In a rule with several event variables, a field's outcome variable ends with its event
@@ -466,11 +500,12 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     informational 1) and of a field's outcome line (`field_values_line`). For a correlation rule it is also the only
     writer of the `events:` line for several alternative queries (`alternatives_line`), of the group variables
     (`placeholder_name`, `placeholder_line`), of the `match:` line (`match_line`, with the window from `window_text`,
-    1 minute to 48 hours), of the counted value (`aggregate_line`, from the fixed table `AGGREGATES`), of the line that
-    puts two events in order (`event_order_line`) and of the `condition:` line (`event_count_condition`,
-    `aggregate_condition`, with the fixed operators in `COMPARISONS` and a whole number from `whole_number_text`, and
-    `every_event_condition`). A line of `events:` is put in parentheses
-    unless it can't have an OR outside them (#40, #102): the event-type line has none when it is a single event type
+    1 minute to 48 hours, and `after` or `before` one event's number when it is given one), of the counted value
+    (`aggregate_line`, from the fixed table `AGGREGATES`), of the line that puts two events in order
+    (`event_order_line`) and of the `condition:` line (`event_count_condition`, `aggregate_condition`, with the fixed
+    operators in `COMPARISONS` and a whole number from `whole_number_text`, and `every_event_condition`). A line of
+    `events:` is put in parentheses unless it can't have an OR outside them (#40, #102): the event-type line has none
+    when it is a single event type
     and keeps them for several; the query has none only when its exact text is recorded by the backend
     (`grouping.py`), so a query that a callback, a query template or another postprocessing step changed keeps them,
     and so does every query when the steps run without this backend. `event_lines` rejects an empty line or one with
@@ -638,9 +673,9 @@ third. Read the detail page, not only an overview, because overviews leave out e
     added in #101 (`related`, `name`, `taxonomy`, `status`, `license`, `modified`, `fields`, `scope`), whether SecOps's
     1,000,000 rule limit counts characters or UTF-8 bytes (M7 in #55; the backend counts characters, so a rule with
     non-ASCII text could pass it and be rejected by SecOps if SecOps counts bytes), whether
-    an unparenthesised query line, with no `OR` outside parentheses, under an unparenthesised event-type line
-    compiles and gives the same results as the parenthesised form (#102), and whether
-    events join when their group values differ only in letter case (C9; all tracked in #55).
+    an unparenthesized query line, with no `OR` outside parentheses, under an unparenthesized event-type line
+    compiles and gives the same results as the parenthesized form (#102), and whether events join when their group
+    values differ only in letter case (C9; all tracked in #55).
   - Settled on a SecOps tenant (#55): `!=` with a `/regex/` literal works in UDM search and YARA-L; an unanchored
     regular expression matches anywhere in the value (a substring match); `\/` inside a `/regex/` literal is read as
     a plain `/`; `//` inside a double-quoted string doesn't start a comment; and rule names made of lower-case ASCII
@@ -648,7 +683,7 @@ third. Read the detail page, not only an overview, because overviews leave out e
     when they match a function name such as `array_distinct`, and a second rule with an already used name fails to
     save; `\"` and `\\` inside `meta:` strings are accepted and read back as `"` and `\`, as are raw tab, NUL and ESC
     characters; in UDM search `NOT` binds tighter than `AND` and `OR`, and `!=` on a repeated field means "no element
-    matches"; and in a YARA-L `events:` line, a single parenthesised comparison, `nocase` inside parentheses and
+    matches"; and in a YARA-L `events:` line, a single parenthesized comparison, `nocase` inside parentheses and
     several event types on one line followed by the query line all compile.
   - Settled on a SecOps tenant for grouped aliases (#55): UDM search accepts the bare aliases (`hash`, `hostname`,
     `user`, `ip`, `namespace`) with `=`, `!=`, a regular expression, `nocase`, `net.ip_in_range_cidr` and its `NOT`
@@ -659,13 +694,21 @@ third. Read the detail page, not only an overview, because overviews leave out e
     a rule, an OR of all 13 hash members compiles and runs (M1), `!=` with `nocase` on a member field works (G10),
     and a rule over 1,000,000 characters is rejected ("provided string is too long: 2908030, max rule characters:
     1000000", M3).
-  - Settled on a SecOps tenant for correlation rules (#55; all compile checks): a group variable assigned inside an
-    `or` doesn't compile (C1); a `strings.coalesce` assignment to a group variable compiles (C3; the backend doesn't
-    use it); IP address, port and enum group variables compile (C4); a fractional threshold doesn't compile (T5, C5);
-    `or` and `and !` between events compile in a rule with two events, and `or` and N OF don't compile with three
-    (C6); two events joined by a group variable compile, with and without the line comparing their timestamps (T6);
-    three events joined by one group variable compile (C7); and a group variable shared by two events compiles when it
-    is an `int32` field in one and a `uint64` field in the other, and when it is an enum field in both (C8).
+  - Settled on a SecOps tenant for correlation rules (#55; compile checks, except C13, C15 and C16): a group variable
+    assigned inside an `or` doesn't compile (C1); a `strings.coalesce` assignment to a group variable compiles (C3; the
+    backend doesn't use it); IP address, port and enum group variables compile (C4); a fractional threshold doesn't
+    compile (T5, C5); `or` and `and !` between events compile in a rule with two events, and `or` and N OF don't compile
+    with three (C6); two events joined by a group variable compile, with and without the line comparing their
+    timestamps (T6); three events joined by one group variable compile (C7); `$event1 and !$event2` compiles with
+    `over 5m after $event1` and with `over 5m before $event1` (C11); an event whose line joins two rules' queries with
+    `OR` compiles alone and next to another event (C10, C12); a group variable shared by two events compiles when it
+    is an `int32` field in one and a `uint64` field in the other, and when it is an enum field in both (C8); and two
+    complete `temporal_ordered` rules compile, one with an `or` group and one with `not` and an `or` group (C14).
+    `$event1 and !$event2` was also run on three events of one host about a minute apart, A, B, A, where `$event1`
+    matches A and `$event2` matches B: with `over 5m after $event1` it reported only the second A (C13), and with
+    `over 5m before $event1` only the first A (C15), as it should. When `$event1` and `$event2` both match the same
+    single event, the rule with `over 5m after $event1` reports nothing, so that window includes the timestamp of the
+    event it is tied to (C16; not tested with `before`).
   - Confirmed by the maintainer: a YARA-L `meta:` key can't repeat, so the backend writes one line per key and joins
     several values in that line with a comma and a space (`", "`).
 - **Sigma** (the input format): the [Sigma specification](https://github.com/SigmaHQ/sigma-specification) is the
@@ -1069,8 +1112,10 @@ These rules come from bugs that reviews found in this package.
     (`sigma/pipelines/secops/yara_l_sections.py`): a group-by entry or alias reaches the text only through
     `placeholder_name`, which uses `variable_name`; its field, and the condition's field, only after the field its name
     maps to was found in the UDM schema, through `event_field`; the timespan as a number and one of `m`, `h` and `d`
-    (`window_text`); the threshold as the decimal digits of a whole number from 0 to 2^63 - 1 (`whole_number_text`);
-    operators and functions from fixed tables. The base rules' queries are written by the writers above.
+    (`window_text`), and the event it is tied to as `after` or `before` and the event's number (`match_line`); the
+    condition of a temporal rule as event numbers, `and` and `!` (`every_event_condition`), never a name from it; the
+    threshold as the decimal digits of a whole number from 0 to 2^63 - 1 (`whole_number_text`); operators and functions
+    from fixed tables. The base rules' queries are written by the writers above.
 
   Every pattern goes through `_regex_literal`, the only code that adds the `/` delimiters. It rejects an empty
   pattern and one starting with `*`, which would be written as the comment starts `//` and `/*`, and one ending in an

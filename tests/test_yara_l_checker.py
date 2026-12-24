@@ -199,6 +199,78 @@ def test_each_problem_is_found(old: str, new: str, problems: list[str]):
     assert rule_problems(_changed(old, new)) == problems
 
 
+ABSENT = """rule sigma_absent {
+  meta:
+    rule_name = "Absent"
+
+  events:
+    $event1.target.port = 1
+    $group_ip = $event1.principal.ip
+    $event2.target.port = 2
+    $group_ip = $event2.target.ip
+
+  match:
+    $group_ip over 5m after $event1
+
+  outcome:
+    $field_port = array_distinct($event1.target.port)
+
+  condition:
+    $event1 and !$event2
+}"""
+SECONDS = "metadata.event_timestamp.seconds"
+
+
+@pytest.mark.parametrize("window", ["after $event1", "before $event1"])
+def test_a_rule_with_an_absent_event_has_no_problems(window: str):
+    assert rule_problems(ABSENT.replace("after $event1", window)) == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "problems"),
+    [
+        pytest.param("5m after $event1", "5m", ["an event must not exist, but the window isn't tied to an event"],
+                     id="window-not-tied"),
+        pytest.param("after $event1", "after $event2", ["the window is tied to $event2, which must not exist"],
+                     id="window-tied-to-the-absent-event"),
+        pytest.param("after $event1", "before $event3", ["the window is tied to $event3, which isn't an event"],
+                     id="window-tied-to-an-unknown-event"),
+        pytest.param("after $event1", "after $group_ip", ["the window is tied to $group_ip, which isn't an event"],
+                     id="window-tied-to-a-placeholder"),
+        pytest.param("$event1 and !", "!$event1 and !",
+                     ["condition: needs no event to exist", "the window is tied to $event1, which must not exist",
+                      "a line reads $event1, which must not exist: $field_port = array_distinct($event1.target.port)"],
+                     id="no-event-has-to-exist"),
+        pytest.param("$event1 and !", "$event1 and $event2 and !", ["$event2 must exist and must not exist"],
+                     id="event-present-and-absent"),
+        pytest.param("$event1 and !", "$event1 or !", ["condition: uses 'or'"], id="or-in-the-condition"),
+        pytest.param("$event1 and !$event2", "$event1 and !($event2)",
+                     ["'!' isn't before an event variable of condition:: $event1 and !($event2)"],
+                     id="not-before-a-parenthesis"),
+        pytest.param("!$event2", "!#event2 > 3",
+                     ["'!' isn't before an event variable of condition:: $event1 and !#event2 > 3"],
+                     id="not-before-a-count"),
+        pytest.param("!$event2", "$event2 !",
+                     ["'!' isn't before an event variable of condition:: $event1 and $event2 !"], id="not-at-the-end"),
+        pytest.param("    $event2.target.port = 2", "    !$event2.target.port = 2",
+                     ["'!' isn't before an event variable of condition:: !$event2.target.port = 2"],
+                     id="not-in-events"),
+        pytest.param("array_distinct($event1.", "array_distinct($event2.",
+                     ["a line reads $event2, which must not exist: $field_port = array_distinct($event2.target.port)"],
+                     id="outcome-of-the-absent-event"),
+        pytest.param("    $group_ip = $event2.target.ip\n",
+                     f"    $group_ip = $event2.target.ip\n    $event1.{SECONDS} <= $event2.{SECONDS}\n",
+                     [f"a line reads $event2, which must not exist: $event1.{SECONDS} <= $event2.{SECONDS}"],
+                     id="order-of-the-absent-event"),
+        pytest.param("    $group_ip = $event2.target.ip\n", "", ["$group_ip is given a field of $event2 0 times"],
+                     id="absent-event-not-joined"),
+    ],
+)  # fmt: skip
+def test_each_problem_of_an_absent_event_is_found(old: str, new: str, problems: list[str]):
+    assert ABSENT.count(old) == 1
+    assert rule_problems(ABSENT.replace(old, new)) == problems
+
+
 def test_20_outcome_variables_are_allowed():
     more = "".join(f"    $a_{number} = max(1)\n" for number in range(18))
     assert rule_problems(_changed("    $risk_score = max(80)\n", more)) == []

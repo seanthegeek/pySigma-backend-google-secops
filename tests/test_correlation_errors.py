@@ -4,11 +4,13 @@ Each refusal compares the whole message, raised by convert(). The last tests che
 or collected, with the rule's file named once, and without affecting the rules converted before and after it.
 """
 
+import re
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
+from sigma.backends.secops.correlation import CONVERTIBLE_CONDITIONS
 from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaError, SigmaFeatureNotSupportedByBackendError, SigmaTransformationError
 from sigma.processing.conditions import IncludeFieldCondition
@@ -386,79 +388,227 @@ def test_counted_fields_of_other_kinds_are_refused(type: str, field: str, schema
 # Temporal types
 
 
+CONVERTS = {
+    "temporal": "Conditions that convert in temporal: with a 'rules' list, no condition (every rule must match) or "
+    "gte: 1 (any one rule is enough); with or without one, 'a and b', 'a or b' or 'a and (b or c)', with each rule "
+    "named once. 'not' needs temporal_ordered. "
+    "See https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/correlation-rules.md",
+    "temporal_ordered": "Conditions that convert in temporal_ordered: with a 'rules' list, no condition (every rule "
+    "must match, in that order); with or without one, 'a and b', 'a and (b or c)', 'a and not b' or 'a and not (b or "
+    "c)', with each rule named once. The order is the one of 'rules' or, without it, of the names in the condition. In "
+    "it, the rules with 'not' must be all before or all after the others, and rules without 'not' that are joined with "
+    "'or' must be next to each other. With 'not', only one other rule, or one group joined with 'or', can be named. "
+    "See https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/correlation-rules.md",
+}
+"""The end of each refusal that _not_converted makes, by correlation type."""
+TEMPORAL_TYPES = list(CONVERTS)
+
+FOURTH = NETWORK.replace("name: network", "name: fourth")
+
+
+def _check_not_converted(type: str, rules: str, condition: str, fact: str) -> None:
+    rule = correlation(type, rules, condition=condition)
+    used = [base for base in (LOGIN, NETWORK, PROCESS, FOURTH) if base.split("name: ")[1].split()[0] in rule]
+    _check(_error(*used, rule), UNSUPPORTED, f"{fact}. {CONVERTS[type]}")
+
+
+def test_every_temporal_type_says_what_converts():
+    assert {str(type): conditions.text(type) for type, conditions in CONVERTIBLE_CONDITIONS.items()} == CONVERTS
+
+
+def _names_in(text: str) -> list[str]:
+    """The one-letter rule names in a condition or a rules list, in order."""
+    return re.findall(r"\b[a-c]\b", text)
+
+
+# Each example as the refusals write it: the ones without rule names with rules lists of 1 to 3 rules, and the others
+# with a rules list and without one.
+EXAMPLES = [
+    *(
+        (str(type), condition and f"{{{condition}}}", rules)
+        for type, conditions in CONVERTIBLE_CONDITIONS.items()
+        for condition in conditions.with_rules_list
+        for rules in ("[a]", "[a, b]", "[a, b, c]")
+    ),
+    *(
+        (str(type), condition, rules)
+        for type, conditions in CONVERTIBLE_CONDITIONS.items()
+        for condition in conditions.expressions
+        for rules in (f"[{', '.join(_names_in(condition))}]", None)
+    ),
+]
+
+
+@pytest.mark.parametrize(("type", "condition", "rules"), EXAMPLES)
+def test_the_conditions_the_refusals_name_convert(type: str, condition: str | None, rules: str | None):
+    rule = correlation(type, rules or "REMOVED", condition=condition or "REMOVED")
+    rule = "".join(line for line in rule.splitlines(keepends=True) if "REMOVED" not in line)
+    assert ("condition:" in rule, "rules:" in rule) == (condition is not None, rules is not None)
+    bases = [NETWORK.replace("name: network", f"name: {name}") for name in _names_in(rules or condition or "")]
+    [written] = new_backend().convert(collection(*bases, rule), "yara_l")
+    assert ("!$event2" in written) is ("not" in (condition or ""))
+
+
+@pytest.mark.parametrize("type", TEMPORAL_TYPES)
+@pytest.mark.parametrize("condition", ["gte: 3", "gt: 2", "eq: 0", "eq: 3", "lt: 1", "lt: 0", "lte: 0"])
+def test_a_number_of_rules_that_cant_be_met_is_refused(type: str, condition: str):
+    fact = f"The condition {condition} is met by no number of matching rules from 1 to 2"
+    _check_not_converted(type, "[login, network]", f"{{{condition}}}", fact)
+
+
+@pytest.mark.parametrize("type", TEMPORAL_TYPES)
 @pytest.mark.parametrize(
-    ("condition", "met_by_some"),
+    ("condition", "number_of_rules"),
     [
-        ("gte: 0", True),
-        ("gte: 1", True),
-        ("gte: 3", False),
-        ("gt: 0", True),
-        ("gt: 2", False),
-        ("eq: 0", False),
-        ("eq: 1", True),
-        ("eq: 3", False),
-        ("lt: 1", False),
-        ("lt: 2", True),
-        ("lt: 3", True),
-        ("lte: 0", False),
-        ("lte: 2", True),
-        ("neq: 0", True),
-        ("neq: 2", True),
-        ("neq: 3", True),
+        # At least some of the rules.
+        ("gte: 2", 3), ("gt: 1", 3), ("neq: 1", 3), ("gte: 3", 4),
+        # Not all of them.
+        ("eq: 1", 2), ("lt: 2", 2), ("lte: 1", 2), ("neq: 2", 2), ("eq: 2", 3), ("lte: 2", 3), ("neq: 3", 3),
+        # All of them, or fewer, but not every smaller number.
+        ("neq: 2", 3), ("neq: 2", 4), ("neq: 3", 4),
     ],
-)
-@pytest.mark.parametrize("type", ["temporal", "temporal_ordered"])
-def test_a_number_of_rules_other_than_all_is_refused(type: str, condition: str, met_by_some: bool):
-    _check(
-        _error(LOGIN, NETWORK, correlation(type, "[login, network]", condition=f"{{{condition}}}")),
-        UNSUPPORTED,
-        f"The condition {condition} can be met when only some of the correlation rule's 2 rules match, and the SecOps "
-        "backend can only write that all of them must match: use gte: 2, or leave out the condition"
-        if met_by_some
-        else f"The condition {condition} can't be met: it compares how many of the correlation rule's rules match, "
-        "which is from 1 to 2",
+)  # fmt: skip
+def test_a_number_met_by_only_some_numbers_of_rules_is_refused(type: str, condition: str, number_of_rules: int):
+    names = ["login", "network", "process", "fourth"][:number_of_rules]
+    _check_not_converted(
+        type,
+        f"[{', '.join(names)}]",
+        f"{{{condition}}}",
+        f"The condition {condition} is met by some numbers of matching rules from 1 to {number_of_rules} and not by "
+        f"others, and it doesn't need all {number_of_rules} to match",
     )
 
 
-@pytest.mark.parametrize("number_of_rules", [2, 3])
-def test_only_these_numbers_mean_every_rule(number_of_rules: int):
-    names = ["login", "network", "process"][:number_of_rules]
-    accepted: list[str] = []
-    for operator in ("gte", "gt", "eq", "neq", "lte", "lt"):
-        for count in range(6):
-            rule = correlation("temporal", f"[{', '.join(names)}]", condition=f"{{{operator}: {count}}}")
-            try:
-                new_backend().convert(collection(LOGIN, NETWORK, PROCESS, rule), "yara_l")
-            except SigmaFeatureNotSupportedByBackendError:
-                continue
-            accepted.append(f"{operator}: {count}")
-    # YARA-L reports only on events that happened, so with two rules "not 1" leaves only 2.
-    assert (
-        accepted
-        == {
-            2: ["gte: 2", "gt: 1", "eq: 2", "neq: 1"],
-            3: ["gte: 3", "gt: 2", "eq: 3"],
-        }[number_of_rules]
-    )
+@pytest.mark.parametrize("condition", ["login or network", "{gte: 1}", "{gt: 0}", "{lte: 2}"])
+def test_an_ordered_rule_that_one_event_meets_is_refused(condition: str):
+    fact = "One event of any of the rules meets the condition, so it has no order"
+    _check_not_converted("temporal_ordered", "[login, network]", condition, fact)
 
 
+def test_an_or_group_whose_rules_arent_neighbors_in_the_order_is_refused():
+    # Before login or after it: a login that comes after a process or before a network connection has no one place.
+    fact = "Other rules come between the rules 'process', 'network', joined with 'or', in the order of the rules"
+    condition = "login and (network or process)"
+    _check_not_converted("temporal_ordered", "[process, login, network]", condition, fact)
+
+
+@pytest.mark.parametrize("type", TEMPORAL_TYPES)
+@pytest.mark.parametrize("rules", ["[login, network, process]", "null"])
 @pytest.mark.parametrize(
-    ("condition", "word"),
-    [
-        ("login or network", "or"),
-        ("login and not network", "not"),
-        ("login and (network or login)", "or"),
-        ("not (login and network)", "not"),
-        ("not (not login) and network", "not"),
-    ],
-)
+    "condition",
+    ["login or (network and process)", "login and network or process", "login and (process or (login and network))",
+     "login or not network or process", "process and (login or not network)"],
+)  # fmt: skip
+def test_or_between_anything_but_rules_is_refused(type: str, condition: str, rules: str):
+    _check_not_converted(type, rules, condition, "The condition has an 'and' or a 'not' inside an 'or'")
+
+
+@pytest.mark.parametrize("condition", ["login and not network", "not network and login"])
 @pytest.mark.parametrize("rules", ["[login, network]", "null"])
-def test_a_temporal_condition_with_or_or_not_is_refused(condition: str, word: str, rules: str):
+def test_not_without_an_order_is_refused(condition: str, rules: str):
+    _check_not_converted("temporal", rules, condition, "The condition has a 'not'")
+
+
+@pytest.mark.parametrize("type", TEMPORAL_TYPES)
+@pytest.mark.parametrize("condition", ["login and not (network and process)", "login and not not network and process",
+                                       "login and not (network or (not process))",
+                                       "not (login or (network and process))"])  # fmt: skip
+def test_not_before_anything_but_rules_is_refused(type: str, condition: str):
+    fact = "The condition has an 'and' or a 'not' inside a 'not'"
+    _check_not_converted(type, "[login, network, process]", condition, fact)
+
+
+@pytest.mark.parametrize("type", TEMPORAL_TYPES)
+@pytest.mark.parametrize(
+    ("rules", "condition"),
+    [("[login, network]", "not (login or network)"), ("null", "not login and not network"), ("[login]", "not login")],
+)
+def test_a_condition_that_needs_no_rule_is_refused(type: str, rules: str, condition: str):
+    _check_not_converted(type, rules, condition, "The condition asks that none of the rules match")
+
+
+@pytest.mark.parametrize("type", TEMPORAL_TYPES)
+@pytest.mark.parametrize("condition", ["login and network and not process", "not process and (network and login)"])
+def test_not_with_several_parts_that_must_match_is_refused(type: str, condition: str):
+    fact = "The condition has a 'not' and more than one other part that must match"
+    _check_not_converted(type, "[login, network, process]", condition, fact)
+
+
+@pytest.mark.parametrize(
+    ("rules", "condition"),
+    [
+        # On both sides, between the rules of a group, and both between them and after them.
+        ("[network, login, process]", "login and not (network or process)"),
+        ("[network, login, process]", "login and not network and not process"),
+        ("[login, network, process]", "(login or process) and not network"),
+        ("[login, network, process, fourth]", "(login or process) and not (network or fourth)"),
+        # Without a list, on both sides of the names in the condition.
+        ("null", "not network and login and not process"),
+    ],
+)
+def test_absent_rules_that_arent_on_one_side_are_refused(rules: str, condition: str):
+    fact = "The rules with 'not' are neither all before nor all after the others in the order of the rules"
+    _check_not_converted("temporal_ordered", rules, condition, fact)
+
+
+def test_absent_rules_need_one_group_by_field():
+    aliases = "  aliases:\n    who: {login: target.user.userid, process: User, network: User}\n"
+    condition = "login and not process and not network"
+    rule = correlation("temporal_ordered", "[login, process, network]", "[who]", condition=condition, more=aliases)
     _check(
-        _error(LOGIN, NETWORK, correlation("temporal", rules, condition=condition)),
+        _error(LOGIN, PROCESS, NETWORK, rule),
         UNSUPPORTED,
-        f"The condition uses '{word}', and the SecOps backend can only write that all the rules of a temporal "
-        "correlation must match: join their names with 'and', or leave out the condition",
+        "The group-by field 'who' is a different UDM field in different rules (target.user.userid in 'process' and "
+        "principal.user.userid in 'network'), and the rules after 'not' share one event variable, so they need one "
+        "field: name the same field for them in aliases",
+    )
+
+
+def test_an_absent_rule_is_checked_as_the_others_are():
+    def error(group_by: str, more: str = "", network: str = NETWORK) -> str:
+        rule = correlation(
+            "temporal_ordered", "[login, network]", group_by, condition="login and not network", more=more
+        )
+        return str(_error(LOGIN, network, rule))
+
+    # It needs a field for every group-by entry, of a kind that can be equal to the first event's.
+    assert error("[who]", "  aliases:\n    who: {login: target.ip}\n") == (
+        "The alias 'who' names no field for the rule 'network'"
+    )
+    assert error("[both]", TWO_FIELDS.format("target.ip", "target.port")).startswith(
+        "The group-by field 'both' stands for fields that can't be compared: target.ip of type string in the rule "
+        "'login', and target.port of type int32 in the rule 'network'."
+    )
+    assert error(f"[{', '.join(f'f{number}' for number in range(21))}]") == (
+        "The correlation rule has 21 group-by entries, and the SecOps backend accepts at most 20"
+    )
+
+
+@pytest.mark.parametrize("type", ["temporal", "temporal_ordered"])
+@pytest.mark.parametrize(
+    "condition",
+    ["login and (network or login)", "(network or login) and login", "network or login or login",
+     "(login or network) and (login or network)"],
+)  # fmt: skip
+def test_a_rule_named_twice_is_refused(type: str, condition: str):
+    _check_not_converted(type, "[login, network]", condition, "The condition names the rule 'login' more than once")
+
+
+@pytest.mark.parametrize(
+    ("type", "condition"),
+    [("temporal", "process or network"), ("temporal", "{gte: 1}"), ("temporal", "login and (process or network)"),
+     ("temporal_ordered", "login and (process or network)")],
+)  # fmt: skip
+def test_rules_that_share_an_event_need_one_group_by_field(type: str, condition: str):
+    # User is target.user.userid for a process and principal.user.userid for a network connection.
+    names = "[login, process, network]" if "login" in condition else "[process, network]"
+    aliases = "  aliases:\n    who: {login: target.user.userid, process: User, network: User}\n"
+    _check(
+        _error(LOGIN, PROCESS, NETWORK, correlation(type, names, "[who]", condition=condition, more=aliases)),
+        UNSUPPORTED,
+        "The group-by field 'who' is a different UDM field in different rules (target.user.userid in 'process' and "
+        "principal.user.userid in 'network'), and rules of which any one is enough share one event variable, so they "
+        "need one field: name the same field for them in aliases",
     )
 
 

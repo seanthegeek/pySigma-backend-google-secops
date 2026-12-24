@@ -11,7 +11,6 @@ from typing import Any, ClassVar, Literal, TypeVar, cast
 
 from sigma.backends.secops.correlation import (
     MAX_LOOK_UP_CHARACTERS,
-    TEMPORAL_TYPES,
     BaseRule,
     CorrelationInput,
     FieldUse,
@@ -445,11 +444,12 @@ class _Slot:
     """One event variable of a correlation rule's YARA-L rule ($event<number>), and the rules whose events it is.
 
     positions are the rules' positions in CorrelationInput.rules. An event that matches any query of any of them
-    matches the slot.
+    matches the slot. When absent is true, there must be no such event.
     """
 
     number: int
     positions: tuple[int, ...]
+    absent: bool = False
 
 
 @dataclass(frozen=True)
@@ -479,6 +479,7 @@ class _CorrelationPlan:
 
     - counted is the UDM field a value_* type looks at in $event1, and its type; None for event_count.
     - fields are the names the pipeline gives the correlation rule's own fields in each slot, with the slot's number.
+      A slot whose event must be absent has none.
     """
 
     asked: CorrelationInput
@@ -819,10 +820,11 @@ class SecOpsBackend(TextQueryBackend):
     def _planned_correlation(self, rule: SigmaCorrelationRule, output_format: str | None) -> _CorrelationPlan:
         """Check a correlation rule and find the UDM names of its fields, or raise a pySigma error.
 
-        A temporal type has a slot for each rule, in the order of the rules, and a group-by field may be another UDM
-        field in each slot if the fields can be compared. Every other type looks at the events of all its rules
-        together, so the rules share one slot, and a group-by field or counted field must have one UDM name for all of
-        them.
+        A temporal type has a slot for each group of rules its condition needs an event of (TemporalCondition), in the
+        order of the rules, then one for the rules that must not match, if any. A group-by field may be another UDM
+        field in each slot if the fields can be compared.
+        Every other type looks at the events of all its rules together, so the rules share one slot. A group-by field or
+        counted field must have one UDM name for all the rules of a slot.
 
         The pipeline runs once for each rule, for all the names it needs (_names_from_pipeline).
         """
@@ -843,8 +845,10 @@ class SecOpsBackend(TextQueryBackend):
         for base in asked.rules:
             self._check_converted(base)
         positions = tuple(range(len(asked.rules)))
-        if asked.type in TEMPORAL_TYPES:
-            slots = tuple(_Slot(position + 1, (position,)) for position in positions)
+        if asked.temporal is not None:
+            slots = tuple(_Slot(number, group) for number, group in enumerate(asked.temporal.required, start=1))
+            if asked.temporal.absent:
+                slots += (_Slot(len(slots) + 1, asked.temporal.absent, absent=True),)
         else:
             slots = (_Slot(1, positions),)
         self._check_look_up_size(asked)
@@ -862,7 +866,11 @@ class SecOpsBackend(TextQueryBackend):
         if asked.threshold is not None:
             check_reachable(asked.type, asked.threshold, counted[1] if counted is not None else None)
         own_fields = dict.fromkeys(
-            (slot.number, name) for slot in slots for position in slot.positions for name in names[position].own
+            (slot.number, name)
+            for slot in slots
+            if not slot.absent
+            for position in slot.positions
+            for name in names[position].own
         )
         return _CorrelationPlan(asked, slots, tuple(groups.values()), counted, tuple(own_fields))
 
@@ -970,7 +978,7 @@ class SecOpsBackend(TextQueryBackend):
             use = FieldUse(name, f"{described} (in the rule {base.label!r})")
             field, types[field] = grouping_field(use, names[position].looked_up[name], self.udm_schema)
             found.setdefault(field, base.label)
-        field = self._same_field(f"The group-by field {entry!r}", asked.type, found)
+        field = self._same_field(f"The group-by field {entry!r}", asked, slot, found)
         return field, types[field]
 
     def _counted_field(
@@ -987,20 +995,26 @@ class SecOpsBackend(TextQueryBackend):
             use = FieldUse(name, f"The condition's field {name!r} (in the rule {base.label!r})")
             field, types[field] = counted_field(use, names[position].looked_up[name], self.udm_schema, asked.type)
             found.setdefault(field, base.label)
-        field = self._same_field(f"The condition's field {name!r}", asked.type, found)
+        field = self._same_field(f"The condition's field {name!r}", asked, slot, found)
         return field, types[field]
 
     @staticmethod
-    def _same_field(described: str, correlation_type: SigmaCorrelationType, found: dict[str, str]) -> str:
-        """The only key of found, which maps each UDM field to a rule it was found in, or raise.
+    def _same_field(described: str, asked: CorrelationInput, slot: _Slot, found: dict[str, str]) -> str:
+        """The only key of found, which maps each UDM field to a rule of the slot it was found in, or raise.
 
-        Only a slot with several rules can have several fields, which no temporal type has.
+        Only a slot with several rules can have several fields.
         """
         if len(found) > 1:
             listed = " and ".join(f"{field} in {label!r}" for field, label in found.items())
+            reason = f"{asked.type} looks at the events of all its rules together, so it needs one field"
+            if asked.temporal is not None:
+                sharing = "the rules after 'not'" if slot.absent else "rules of which any one is enough"
+                reason = (
+                    f"{sharing} share one event variable, so they need one field: name the same field for them in "
+                    "aliases"
+                )
             raise SigmaFeatureNotSupportedByBackendError(
-                f"{described} is a different UDM field in different rules ({listed}), and {correlation_type} looks at "
-                "the events of all its rules together, so it needs one field"
+                f"{described} is a different UDM field in different rules ({listed}), and {reason}"
             )
         (field,) = found
         return field
@@ -1088,12 +1102,17 @@ class SecOpsBackend(TextQueryBackend):
         - events: has each slot's lines, a line that leaves out events without the counted field, if there is one, and a
           line for each group-by field that gives its value to a placeholder. The slots of a temporal type share the
           placeholders, which joins their events. temporal_ordered then has a line for each two neighboring slots that
-          puts their events in order.
-        - match: groups by the placeholders over the timespan.
+          puts their events in order, except for a slot whose event must be absent.
+        - match: groups by the placeholders over the timespan. When an event must be absent, the window starts or ends
+          at the event that must exist (CorrelationInput.temporal says which), so it covers the time in which the other
+          event must not happen. SecOps chooses where any other window starts, so one of those could hold the first
+          event and not the second although both happened within the timespan.
         - outcome: has the risk score, the counted value, and the fields the base rules and the correlation rule list,
-          except the group-by fields, as far as MAX_OUTCOME_VARIABLES allows. A group-by field is in every result.
+          except the group-by fields, as far as MAX_OUTCOME_VARIABLES allows. A group-by field is in every result. The
+          fields of an event that must be absent are left out: "any reference to fields on the event variable yields a
+          zero value" (https://docs.cloud.google.com/chronicle/docs/yara-l/condition-syntax).
         - condition: compares the number of events or the counted value, or for a temporal type needs every slot's
-          event.
+          event, or its absence.
 
         Placeholders and outcome variables are both written $name, so all the names that come from the rule are kept
         apart in one set. Their prefixes, group_ and field_, keep them apart from $risk_score and the names in
@@ -1102,6 +1121,8 @@ class SecOpsBackend(TextQueryBackend):
         asked = plan.asked
         taken: set[str] = set()
         placeholders = [placeholder_name(group.entry, taken) for group in plan.groups]
+        present = [slot for slot in plan.slots if not slot.absent]
+        absent = [slot.number for slot in plan.slots if slot.absent]
         events: list[str] = []
         for index, slot in enumerate(plan.slots):
             events += self._slot_lines(asked, slot)
@@ -1113,12 +1134,12 @@ class SecOpsBackend(TextQueryBackend):
                 for name, group in zip(placeholders, plan.groups, strict=True)
             ]
         if asked.type is SigmaCorrelationType.TEMPORAL_ORDERED:
-            events += [event_order_line(slot.number) for slot in plan.slots[:-1]]
+            events += [event_order_line(slot.number) for slot in present[:-1]]
         outcome: list[str] = []
         if isinstance(level, SigmaLevel):
             outcome.append(risk_score_line(level, aggregated=True))
         if asked.threshold is None:
-            condition = every_event_condition([slot.number for slot in plan.slots])
+            condition = every_event_condition([slot.number for slot in present], absent)
         elif plan.counted is None:
             condition = event_count_condition(1, asked.threshold.op, asked.threshold.count)
         else:
@@ -1126,7 +1147,7 @@ class SecOpsBackend(TextQueryBackend):
             condition = aggregate_condition(asked.type, 1, asked.threshold.op, asked.threshold.count)
         listed = [
             (slot.number, strip_event_variable(name))
-            for slot in plan.slots
+            for slot in present
             for position in slot.positions
             for name in YaraLPostprocessingTransformation.checked_fields(asked.rules[position].rule)
         ]
@@ -1135,7 +1156,10 @@ class SecOpsBackend(TextQueryBackend):
         outcome += outcome_field_lines(
             [*listed, *plan.fields], room, taken, left_out=grouped, several_events=len(plan.slots) > 1
         )
-        return sections_text(events, [condition], match=[match_line(placeholders, asked.window)], outcome=outcome)
+        match = match_line(placeholders, asked.window)
+        if asked.temporal is not None and asked.temporal.absent:
+            match = match_line(placeholders, asked.window, present[0].number, asked.temporal.absent_before)
+        return sections_text(events, [condition], match=[match], outcome=outcome)
 
     def convert_value_re(self, r: SigmaRegularExpression, state: ConversionState) -> str:
         r"""Write a |re pattern for the /.../ literal without changing what it matches.
