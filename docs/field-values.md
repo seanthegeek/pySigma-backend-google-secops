@@ -192,8 +192,6 @@ field mapped to the grouped field `hash` (`Hashes`, `md5`, `sha1`, `sha256`, and
 - A regular expression (`|re`), a number, `null` and `|exists` are left as they are, and so are the values of
   `|windash` and `|base64offset`, which keep their prefix: `Hashes|windash: 'MD5=-abc'` is compared with
   `"MD5=-abc"`, and `|base64offset` encodes the prefix with the rest. None of these is checked for SHA-512.
-- A value that `|expand` fills in is checked like any other when the processing pipeline that fills it runs before
-  `secops_udm` (a `priority` below 20). One filled in after `secops_udm` isn't checked for SHA-512.
 
 In YARA-L, the prefix also chooses the members of `hash` the value is compared with: `MD5=` the four `md5` fields,
 `SHA1=` the four `sha1` fields and `SHA256=` the five `sha256` fields. A value without a prefix of only hexadecimal
