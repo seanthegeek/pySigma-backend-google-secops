@@ -32,7 +32,13 @@ from sigma.types import (
 from .errors import InvalidUDMFieldError
 from .event_types import EventSource, field_groups_for_event_types, resolve_event_source
 from .hashes import IMPHASH, IMPORT_HASH_FIELD, KNOWN_ALGORITHMS, hash_algorithm, with_hash_algorithm
-from .mappings import enum_mappings, get_field_mappings, integrity_level_rids, sysmon_registry_event_types
+from .mappings import (
+    dns_record_types,
+    enum_mappings,
+    get_field_mappings,
+    integrity_level_rids,
+    sysmon_registry_event_types,
+)
 from .validators import is_valid_udm_field
 
 
@@ -723,4 +729,35 @@ class ConvertIntegrityLevelTransformation(_ConvertNamesToNumbersTransformation):
             f"The value {plain!r} can't be used on {field!r}: write an integrity level name ("
             f"{', '.join(_NAMES)}), a SID ({', '.join(_SIDS)}) or the RID as a number, without wildcards or "
             "the cased modifier"
+        )
+
+
+_DNS_RECORD_TYPE_FIELD = "network.dns.questions.type"
+
+
+@dataclass
+class ConvertDnsRecordTypeTransformation(_ConvertNamesToNumbersTransformation):
+    """Turns DNS record type names into their numbers on `network.dns.questions.type`.
+
+    Sigma rules write `record_type: TXT`, but the UDM field is a number (16), and the backend writes only numbers on a
+    number field (#98). Each value is looked up in `dns_record_types` (`mappings.py`, where its sources are). The check
+    keys on the whole field name after the field mappings, so `record_type` and the UDM field written directly are both
+    converted, and no other field named `type` is.
+
+    What is looked up, left alone, merged and rejected is described on `_ConvertNamesToNumbersTransformation`. So
+    `[TXT, 16]` gives one `= 16`.
+    """
+
+    def _applies_to(self, field: str) -> bool:
+        return field == _DNS_RECORD_TYPE_FIELD
+
+    def _table(self) -> Mapping[str, int]:
+        return dns_record_types
+
+    def _error_message(self, plain: str, field: str) -> str:
+        # The table is too long to list, unlike the integrity levels.
+        return (
+            f"The value {plain!r} can't be used on {field!r}: write a DNS record type name from IANA's registry (such "
+            "as A, TXT or HTTPS) or its number, without wildcards or the cased modifier. ANY and ALL (every record "
+            "type) are the number 255"
         )

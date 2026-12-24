@@ -103,6 +103,11 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Fixed
 
+- A DNS rule that uses `record_type`, `answers` or `answer` converts
+  ([#98](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/98)). With the `network` field mappings,
+  `record_type` is `network.dns.questions.type`, and `answers` and `answer` are `network.dns.answers.data`; 1.0.0
+  rejected them as unknown UDM fields. A record type name from IANA's registry, such as `TXT`, becomes its number (16),
+  because the field is a number.
 - A `|windash` or `|base64offset` value combined with another condition by `and` keeps its meaning
   ([#16](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/16)). Such a value stands for an `OR` of
   its variants, which 1.0.0 wrote without parentheses inside the `AND`, so `image AND -c OR /c` also matched every

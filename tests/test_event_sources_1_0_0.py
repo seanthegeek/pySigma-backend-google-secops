@@ -13,7 +13,10 @@ string hashing). The tables are read from `tests/files/event_types_1_0_0.json`, 
   value in the event-ID table (one table for every log), whatever the condition says;
 - the field mappings of each type's field group, merged with the alphabetically first type winning.
 
-The field mappings are compared as the rule sees them: the type's mappings over the common ones.
+The field mappings are compared as the rule sees them: the type's mappings over the common ones. Both sides take
+those mappings from today's `mappings.py`, so this checks which field group is chosen, not what a group contains. A
+change to a group's fields, such as `record_type`, `answers` and `answer` in `network` (#98), is checked elsewhere
+(`tests/test_dns_record_types.py`).
 
 Where Google's WINEVTLOG page gives a type that 1.0.0 didn't have or named wrongly (#57, #31), the expected types
 come from `GOOGLE_WINEVTLOG_TYPES`, written out here from the page rather than read from `winevtlog_event_types.json`.

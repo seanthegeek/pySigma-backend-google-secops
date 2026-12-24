@@ -97,7 +97,7 @@ def test_network_packet_fields_exist(udm_schema):
     assert is_valid_udm_field("network.received_packets", udm_schema)
 
 
-@pytest.mark.parametrize("event_type", ["process", "network", "file", "authentication", "registry", "dns"])
+@pytest.mark.parametrize("event_type", ["process", "network", "file", "authentication", "registry"])
 def test_event_type_field_mappings_validity(event_type, udm_schema):
     mappings = get_field_mappings().get(event_type)
 

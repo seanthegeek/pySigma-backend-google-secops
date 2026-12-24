@@ -81,6 +81,8 @@ writes every condition as `field <operator> <number>`, never quoted, never a reg
   `startswith` and `endswith`), and a `|re`, `|cidr`, boolean or field reference value.
 - `IntegrityLevel` (`target.process.integrity_level_rid`) is a numeric field: its names and SIDs become numbers, as
   [Field values](field-values.md#integritylevel) describes.
+- `record_type` (`network.dns.questions.type`) is a numeric field too: DNS record type names become numbers, as
+  [Field values](field-values.md#record_type) describes.
 - A list of values on a numeric field is written as separate `=` conditions, not as one regular expression: a
   regular expression such as `/80|443/` would also match `8080`
   ([AttackIQ#10](https://github.com/AttackIQ/pySigma-backend-secops/issues/10)).
