@@ -109,8 +109,8 @@ AGGREGATES: Mapping[SigmaCorrelationType, tuple[str, str]] = MappingProxyType(
 count_distinct and sum are on Google's outcome page, "Aggregations"
 (https://docs.cloud.google.com/chronicle/docs/yara-l/outcome-syntax), and window.avg and window.median on the functions
 page (https://docs.cloud.google.com/chronicle/docs/yara-l/functions): "Setting the optional second argument to true
-ignores zero values". An event that doesn't have the field reads as 0, so without true it would pull the average or
-median down."""
+ignores zero values", which an event that doesn't have the field has. field_is_set_line() already leaves those events
+out."""
 
 COMPARISONS: Mapping[SigmaCorrelationConditionOperator, str] = MappingProxyType(
     {
@@ -369,8 +369,10 @@ def field_is_set_line(n: int, field: str, number: bool) -> str:
     """Write the events: line that leaves out events that don't have the field: != "", or != 0 on a number field.
 
     A field an event doesn't have reads as the zero value of its type
-    (https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax), which count_distinct could count as one more
-    value.
+    (https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax); on a tenant target.port = 0 finds events
+    without a port (#55). count_distinct could count that as one more value, and a sum, average or median below a
+    number would hold for a group whose events all lack the field. An ordinary |lt on a number field has the same
+    != 0 (#83). An event that really holds 0 is left out too, because SecOps can't tell it from one without the field.
     """
     return f"{event_field(n, field)} != " + ("0" if number else '""')
 

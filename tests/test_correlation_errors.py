@@ -292,16 +292,15 @@ def test_counts_only_nothing_can_meet_are_refused(type: str, condition: str):
     )
 
 
-@pytest.mark.parametrize(
-    ("type", "condition", "lowest"),
-    [("value_sum", "lt: 0", 0), ("value_avg", "lt: 1", 1), ("value_median", "eq: 0", 1)],
-)
-def test_ranges_an_unsigned_field_cant_reach_are_refused(type: str, condition: str, lowest: int):
+@pytest.mark.parametrize("condition", ["lt: 1", "lt: 0", "lte: 0", "eq: 0"])
+@pytest.mark.parametrize("type", ["value_sum", "value_avg", "value_median"])
+def test_ranges_an_unsigned_field_cant_reach_are_refused(type: str, condition: str):
+    # Events without the field, or with 0 in it, are left out, so every value is at least 1.
     _check(
         _error(LOGIN, correlation(type, condition=f"{{{condition}, field: network.sent_bytes}}")),
         UNSUPPORTED,
         f"The condition {condition} can't be converted: YARA-L reports only on events that happened, and the smallest "
-        f"value they can give {type} is {lowest}",
+        f"value they can give {type} is 1",
     )
 
 

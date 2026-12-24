@@ -29,7 +29,7 @@ from sigma.conditions import (
 from sigma.conversion.base import TextQueryBackend
 from sigma.conversion.deferred import DeferredQueryExpression
 from sigma.conversion.state import ConversionState
-from sigma.correlations import SigmaCorrelationRule, SigmaCorrelationType, SigmaCorrelationTypeLiteral
+from sigma.correlations import SigmaCorrelationRule, SigmaCorrelationTypeLiteral
 from sigma.exceptions import (
     SigmaError,
     SigmaFeatureNotSupportedByBackendError,
@@ -989,8 +989,8 @@ class SecOpsBackend(TextQueryBackend):
     def _correlation_sections(self, plan: _CorrelationPlan, level: object) -> str:
         """Lay out events:, match:, outcome: and condition: for a correlation rule.
 
-        - events: has each slot's lines, for value_count a line that leaves out events without the field, and a line
-          for each group-by field that gives its value to a placeholder.
+        - events: has each slot's lines, a line that leaves out events without the counted field, if there is one, and a
+          line for each group-by field that gives its value to a placeholder.
         - match: groups by the placeholders over the timespan.
         - outcome: has the risk score, the counted value, and the fields the base rules and the correlation rule list,
           except the group-by fields, as far as MAX_OUTCOME_VARIABLES allows. A group-by field is in every result.
@@ -1004,7 +1004,7 @@ class SecOpsBackend(TextQueryBackend):
         events: list[str] = []
         for index, slot in enumerate(plan.slots):
             events += self._slot_lines(asked, slot)
-            if plan.counted is not None and asked.type is SigmaCorrelationType.VALUE_COUNT:
+            if plan.counted is not None:
                 field, field_type = plan.counted
                 events.append(field_is_set_line(slot.number, field, field_type.kind == "number"))
             events += [

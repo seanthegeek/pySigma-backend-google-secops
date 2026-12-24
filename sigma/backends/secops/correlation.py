@@ -265,16 +265,14 @@ def check_reachable(
 ) -> None:
     """Refuse a condition that no group of at least one event can meet, because YARA-L reports only on events.
 
-    A group has at least 1 event, and at least 1 value (events without the field are left out). On an unsigned field
-    the smallest sum is 0, and the smallest average or median is 1, because zeros are ignored. Other sums and averages
-    can be negative, so any condition can be met.
+    A group has at least 1 event, and every event in it has a value that isn't empty or 0 (field_is_set_line). So the
+    smallest count is 1, and so is the smallest sum, average or median of an unsigned field. A signed or float field
+    can also hold negative numbers, so any condition can be met there: -1 and 1 have the sum and the average 0.
     """
-    lowest: int | None = 1
-    if correlation_type in _NUMBER_TYPES:
-        unsigned = field_type is not None and INTEGER_MINIMUMS.get(field_type.schema_type) == 0
-        lowest = None if not unsigned else 0 if correlation_type is SigmaCorrelationType.VALUE_SUM else 1
-    if lowest is None:
+    unsigned = field_type is not None and INTEGER_MINIMUMS.get(field_type.schema_type) == 0
+    if correlation_type in _NUMBER_TYPES and not unsigned:
         return
+    lowest = 1
     operators = SigmaCorrelationConditionOperator
     unreachable = (op is operators.LT and count <= lowest) or (op in (operators.LTE, operators.EQ) and count < lowest)
     if unreachable:

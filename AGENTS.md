@@ -99,6 +99,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       maps detection fields. `grouping_field` and `counted_field` (`correlation.py`) then accept only a field in the
       UDM schema of a supported kind, and refuse a grouped alias, because `$event1.hostname` doesn't compile,
       `$event1.grouped.hostname` finds no events, and a match variable can't be assigned inside an `or` (#55, C1).
+    - For the four types that look at a field's values, `field_is_set_line` adds `$event1.<field> != ""` (or `!= 0`) to
+      `events:`, because an event without the field reads as `""` or 0 (#55): a group whose events all lack it would
+      meet a condition such as `lt: 100`. Events that really hold 0 are left out too. So on an unsigned field the
+      smallest sum, average or median is 1, and `check_reachable` refuses a condition only a smaller number meets.
     - `_slot_queries` writes a base rule's conditions again from its condition tree for `$event<n>`, inside
       `_writing_event`, which sets the event number and always resets it. `_field_text` is the only place that puts that
       number into a field name in a query. Both paths that write a field name go through it: `escape_and_quote_field`

@@ -86,39 +86,64 @@ OPERATORS = [("gte", ">="), ("gt", ">"), ("lt", "<"), ("lte", "<="), ("eq", "=")
             "$event1.target.port != 0",
             "$value_count = count_distinct($event1.target.port)",
         ),
-        ("value_sum", "network.sent_bytes", None, "$value_sum = sum($event1.network.sent_bytes)"),
-        ("value_avg", "network.sent_bytes", None, "$value_avg = window.avg($event1.network.sent_bytes, true)"),
-        ("value_median", "network.sent_bytes", None, "$value_median = window.median($event1.network.sent_bytes, true)"),
+        (
+            "value_sum",
+            "network.sent_bytes",
+            "$event1.network.sent_bytes != 0",
+            "$value_sum = sum($event1.network.sent_bytes)",
+        ),
+        (
+            "value_avg",
+            "network.sent_bytes",
+            "$event1.network.sent_bytes != 0",
+            "$value_avg = window.avg($event1.network.sent_bytes, true)",
+        ),
+        (
+            "value_median",
+            "network.sent_bytes",
+            "$event1.network.sent_bytes != 0",
+            "$value_median = window.median($event1.network.sent_bytes, true)",
+        ),
     ],
 )
 def test_each_value_type_with_each_operator(
-    type: str, field: str, set_line: str | None, outcome: str, operator: str, written: str
+    type: str, field: str, set_line: str, outcome: str, operator: str, written: str
 ):
-    events = [LOGIN_TYPES, LOGIN_QUERY, *([set_line] if set_line else []), GROUP_LINE]
+    # The line that leaves out events without the field is there for every type and operator: such an event reads as
+    # "" or 0, so a group without any value would meet a condition such as lt: 10.
+    events = [LOGIN_TYPES, LOGIN_QUERY, set_line, GROUP_LINE]
     rule = correlation(type, condition=f"{{{operator}: 10, field: {field}}}")
     assert convert(LOGIN, rule) == [expected_rule(events, f"$event1 and ${type} {written} 10", outcome=[outcome])]
 
 
-def test_a_sum_of_zero_can_be_reached():
-    # Events without the field add 0, so a group can have the sum 0.
-    rule = correlation("value_sum", condition="{eq: 0, field: network.sent_bytes}")
+@pytest.mark.parametrize("operator", ["lt", "lte", "eq"])
+@pytest.mark.parametrize(
+    ("type", "function"), [("value_sum", "sum({})"), ("value_avg", "window.avg({}, true)"),
+                           ("value_median", "window.median({}, true)")]
+)  # fmt: skip
+@pytest.mark.parametrize("field", ["security_result.verdict_info.source_count", "security_result.risk_score"])
+def test_a_field_that_can_be_negative_can_have_any_sum_or_average(type: str, function: str, field: str, operator: str):
+    # source_count is a signed number (int32) and risk_score a float, so -1 and 1 have the sum and the average 0.
+    written = dict(OPERATORS)[operator]
+    rule = correlation(type, condition=f"{{{operator}: 0, field: {field}}}")
     assert convert(LOGIN, rule) == [
         expected_rule(
-            LOGIN_EVENTS,
-            "$event1 and $value_sum = 0",
-            outcome=["$value_sum = sum($event1.network.sent_bytes)"],
+            [LOGIN_TYPES, LOGIN_QUERY, f"$event1.{field} != 0", GROUP_LINE],
+            f"$event1 and ${type} {written} 0",
+            outcome=[f"${type} = {function.format(f'$event1.{field}')}"],
         )
     ]
 
 
-def test_a_signed_field_can_have_any_sum():
-    # source_count is a signed number (int32) in the schema, so a sum of it can be below 0.
-    rule = correlation("value_sum", condition="{lt: 0, field: security_result.verdict_info.source_count}")
+@pytest.mark.parametrize("condition", ["lt: 2", "lte: 1", "eq: 1", "neq: 0", "gte: 0"])
+def test_the_smallest_sum_of_an_unsigned_field_is_accepted(condition: str):
+    operator, number = condition.split(": ")
+    rule = correlation("value_sum", condition=f"{{{condition}, field: network.sent_bytes}}")
     assert convert(LOGIN, rule) == [
         expected_rule(
-            LOGIN_EVENTS,
-            "$event1 and $value_sum < 0",
-            outcome=["$value_sum = sum($event1.security_result.verdict_info.source_count)"],
+            [LOGIN_TYPES, LOGIN_QUERY, "$event1.network.sent_bytes != 0", GROUP_LINE],
+            f"$event1 and $value_sum {dict(OPERATORS)[operator]} {number}",
+            outcome=["$value_sum = sum($event1.network.sent_bytes)"],
         )
     ]
 
@@ -506,7 +531,7 @@ def test_the_outcome_section_has_at_most_20_variables_and_the_needed_ones_come_f
     assert len(outcome) == MAX_OUTCOME_VARIABLES == 20
     assert convert(base, rule) == [
         expected_rule(
-            LOGIN_EVENTS,
+            [LOGIN_TYPES, LOGIN_QUERY, "$event1.network.sent_bytes != 0", GROUP_LINE],
             "$event1 and $value_sum > 1",
             meta=['severity = "Low"', 'fields = "$event1.target.ip"'],
             outcome=outcome,
