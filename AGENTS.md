@@ -82,8 +82,30 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     pySigma has already filled in the rule's file and, under `collect_errors`, collected it (so a file is named once).
     It turns a plain `NotImplementedError` into a `SigmaFeatureNotSupportedByBackendError` through `_unsupported`,
     which drops the one "(while ... rule ...)" suffix pySigma added and, under `collect_errors`, collects the error and
-    returns no queries. There is no `convert_correlation_rule` override: pySigma's own raises, locates and collects the
-    error for a correlation rule. Nothing else is caught (see "Errors" under "Python coding standards").
+    returns no queries. `convert_correlation_rule` does the same for a correlation rule, and it also locates and
+    collects the errors it raises itself before it calls pySigma's method. Nothing else is caught (see "Errors" under
+    "Python coding standards").
+  - Correlation rules (#97), in YARA-L only: the types `event_count`, `value_count`, `value_sum`, `value_avg` and
+    `value_median`. All the rules a correlation rule refers to share the event variable `$event1`.
+    - `convert_correlation_rule` first makes a `_CorrelationPlan` (`_planned_correlation`), before pySigma's pipeline
+      pass renames the rule's fields without a log source. `checked_correlation` (`correlation.py`) checks every value
+      of the rule and copies it into an immutable `CorrelationInput`; nothing after that reads the rule's correlation
+      section again.
+    - `_check_converted` refuses a base rule that failed to convert, has no query, or whose stored queries aren't what
+      the backend writes for it (a callback changed or dropped one). `convert_rule` clears a rule's earlier result
+      first, so a failed conversion can't leave an old one behind.
+    - `_names_from_pipeline` finds a field's UDM name in a base rule: it runs the pipeline on a copy of that rule which
+      lists the field in `fields`, with the log source the rule had before the pipeline. pySigma maps `fields` as it
+      maps detection fields. `grouping_field` and `counted_field` (`correlation.py`) then accept only a field in the
+      UDM schema of a supported kind, and refuse a grouped alias, because `$event1.hostname` doesn't compile,
+      `$event1.grouped.hostname` finds no events, and a match variable can't be assigned inside an `or` (#55, C1).
+    - `_slot_queries` writes a base rule's conditions again from its condition tree for `$event<n>`, inside
+      `_writing_event`, which sets the event number and always resets it. `_field_text` is the only place that puts that
+      number into a field name in a query. Both paths that write a field name go through it: `escape_and_quote_field`
+      and the `|cidr` template. In an ordinary conversion it returns the name unchanged.
+    - `convert_correlation_rule_from_template`, which all of pySigma's methods for the types call, lays out the
+      sections (`_correlation_sections`) and records the text on the rule. `YaraLPostprocessingTransformation` writes
+      only that exact text, so a callback or postprocessing step that changes it is an error.
   - Condition writers: one recursive writer, `_written`, writes the whole condition tree, with `_and_written`,
     `_or_written`, `_field_written` and `_negation_of`. Each returns a `_Written`: the text, the operator at its
     top level, which tells the caller where to add parentheses, and `bare_or`, whether the text has an OR outside
@@ -261,6 +283,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   member fields. The alias is Google's own and that OR is what it means in UDM search (#55, U2); a rule has no field
   for it (#145). This is how the backend writes an alias, not a mapping choice, and the default format keeps the
   alias.
+- `sigma/backends/secops/correlation.py`: reads and checks a correlation rule for the backend (`checked_correlation`,
+  `check_reachable`, `grouping_field` and `counted_field`), and holds the messages for what can't be converted. It
+  imports nothing from `secops.py`.
 - `sigma/pipelines/secops/secops.py`: `secops_udm_pipeline(prepend_metadata=True)`. In order, it:
   1. removes the empty text parts earlier steps left in string values (`DropEmptyTextTransformation`, #164, #165):
      pySigma's `map_str_parts` keeps a part whose new text is `""`, and this package reads a value's parts expecting
@@ -335,7 +360,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `rule_name`, `id`, `related`, `name`, `taxonomy`, `status`, `description`, `license`, `author`, `reference`,
     `date`, `modified`, `tags`, `severity`, `tactic`, `technique`, `fields`, `false_positives` and `scope`, each left
     out when the rule has no value, except `rule_name`, which is always written. A key never repeats.
-    `_outcome_lines` builds the `outcome:` lines (#116), written only in YARA-L: `$risk_score` only when
+    For a correlation rule (#97) `meta:` is written the same way, from the correlation rule alone, and the sections
+    after it are the text the backend recorded with `record_correlation_body`.
+    `_outcome_lines` builds the `outcome:` lines (#116), written only in YARA-L, and `outcome_field_lines` its field
+    lines, which the backend also calls for a correlation rule: `$risk_score` only when
     `rule.level` is a `SigmaLevel` member (none for no level or a level held as text, including a caller-assigned
     `"high"`), then `$field_<name> = array_distinct($event1.<field>)` for each `rule.fields` entry, in order, whose
     name with `$event1.` removed has a kind in `_OUTCOME_FIELD_KINDS` by `udm_field_type` (outcome field kinds:
@@ -368,7 +396,12 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     outside the query (`event_field`,
     `$event<N>.<field>`), of an outcome variable name (`variable_name`), of the `$risk_score` line (`risk_score_line`,
     from the fixed table `RISK_SCORES` keyed by `SigmaLevel` members: critical 90, high 80, medium 50, low 20,
-    informational 1) and of a field's outcome line (`field_values_line`). A line of `events:` is put in parentheses
+    informational 1) and of a field's outcome line (`field_values_line`). For a correlation rule it is also the only
+    writer of the `events:` line for several alternative queries (`alternatives_line`), of the group variables
+    (`placeholder_name`, `placeholder_line`), of the `match:` line (`match_line`, with the window from `window_text`,
+    1 minute to 48 hours), of the counted value (`aggregate_line`, from the fixed table `AGGREGATES`) and of the
+    `condition:` line (`event_count_condition`, `aggregate_condition`, with the fixed operators in `COMPARISONS` and a
+    whole number from `whole_number_text`). A line of `events:` is put in parentheses
     unless it can't have an OR outside them (#40, #102): the event-type line has none when it is a single event type
     and keeps them for several; the query has none only when its exact text is recorded by the backend
     (`grouping.py`), so a query that a callback, a query template or another postprocessing step changed keeps them,
@@ -381,7 +414,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `meta:` block, and `LINE_BREAK_CHARS`. It imports nothing from the backend, so the pipeline modules can use it;
   - `grouping.py`: the record of query texts the backend proved have no OR outside parentheses (#102): the name of
     the plain attribute on the rule that holds it (a `frozenset` of exact texts), `record_query_without_bare_or`, which
-    the backend's `finish_query` calls, and `has_no_bare_or`, which the postprocessing steps call. Like `quoting.py`,
+    the backend's `finish_query` calls, `has_no_bare_or`, which the postprocessing steps call, and `separate_record`,
+    which keeps a base rule's own record while the backend writes its queries for a correlation rule. Like `quoting.py`,
     it imports nothing from the backend;
   - `hashes.py`: `IMPORT_HASH_FIELD`, `KNOWN_ALGORITHMS`, and `with_hash_algorithm` and `hash_algorithm`, which
     record and read the algorithm of a hash value as a plain attribute of the value (#110). It imports nothing from
@@ -728,13 +762,13 @@ These apply to all Python code in the repository, including tests and `utils/`.
   something different from the rule.
   - **Unsupported Sigma features:** backend code may raise `NotImplementedError` for a feature it cannot express, and
     pySigma's base classes raise it too. Users never see a plain `NotImplementedError` from `convert()`:
-    `SecOpsBackend.convert_rule` turns it into a `SigmaFeatureNotSupportedByBackendError` with the same message,
-    because pySigma's `collect_errors` (and so sigma-cli's `-s`) collects only `SigmaError`, and an uncollected
-    exception isn't skipped and ends the run
+    `SecOpsBackend.convert_rule` (or `convert_correlation_rule`) turns it into a
+    `SigmaFeatureNotSupportedByBackendError` with the same message, because pySigma's `collect_errors` (and so
+    sigma-cli's `-s`) collects only `SigmaError`, and an uncollected exception isn't skipped and ends the run
     ([#136](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/136)). pySigma's own base classes
-    raise `SigmaFeatureNotSupportedByBackendError` themselves, and `convert_rule` and pySigma's
-    `convert_correlation_rule` fill in the rule's file and collect it, so `convert_rule` passes any `SigmaError` through
-    unchanged and the file is named once
+    raise `SigmaFeatureNotSupportedByBackendError` themselves, and pySigma's `convert_rule` and
+    `convert_correlation_rule` fill in the rule's file and collect it, so the backend's overrides pass any `SigmaError`
+    from them through unchanged and the file is named once
     ([#151](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/151)). Only a plain
     `NotImplementedError` is translated; any other exception is still a bug and propagates. New code should raise
     `SigmaFeatureNotSupportedByBackendError` (or another pySigma error) directly; the translation exists for the plain
@@ -908,9 +942,9 @@ These rules come from bugs that reviews found in this package.
   `SigmaFeatureNotSupportedByBackendError`. Elsewhere the package's own regexes have fixed patterns:
   `FIELD_NAME_PATTERN` in `sigma/backends/secops/secops.py`, `_EVENT_TYPE_NAME`, `_RULE_NAME_OTHER_CHARS` and
   `_ATTACK_TECHNIQUE` in `sigma/pipelines/secops/postprocessing.py`, `_EVENT_VARIABLE`, `_FIELD_NAME`,
-  `_VARIABLE_NAME`, `_VARIABLE_NAME_OTHER_CHARS` and the event-type condition that `is_event_type_condition` builds
-  from an event variable in `sigma/pipelines/secops/yara_l_sections.py`,
-  `_PLAIN_NUMBER` and `_HASH_PREFIX` in
+  `_VARIABLE_NAME`, `_VARIABLE_NAME_OTHER_CHARS`, `_TIMESPAN`, the match window that `match_line` checks and the
+  event-type condition that `is_event_type_condition` builds from an event variable in
+  `sigma/pipelines/secops/yara_l_sections.py`, `_PLAIN_NUMBER` and `_HASH_PREFIX` in
   `sigma/pipelines/secops/transformations.py`, and `_INTEGER_TEXT` and `_DECIMAL_TEXT` in
   `sigma/backends/secops/secops.py`.
 - **Escaping:** the code that writes text from a rule's values into the query, all in
@@ -943,13 +977,19 @@ These rules come from bugs that reviews found in this package.
     value on each member field through the writers above; the member names come from the schema's `GroupedFields`,
     and `_AnyMember.text` adds only AND, OR and parentheses;
   - a YARA-L `outcome:` line (`sigma/pipelines/secops/yara_l_sections.py`): `risk_score_line` writes only a number
-    from `RISK_SCORES`; `field_values_line` writes a field name from `rule.fields` only after `_outcome_lines`
-    (`postprocessing.py`) found it in the UDM schema (outcome field kinds: written for string, number and enum
-    fields; left out for bool, message, grouped, other and unmapped fields), and `event_field` checks it
+    from `RISK_SCORES`; `field_values_line` writes a field name from `rule.fields` only after
+    `outcome_field_lines` (`postprocessing.py`) found it in the UDM schema (outcome field kinds: written for string,
+    number and enum fields; left out for bool, message, grouped, other and unmapped fields), and `event_field` checks it
     again against `_FIELD_NAME` (the backend's `FIELD_NAME_PATTERN` without the event variable); the variable name
     comes from `variable_name`, which keeps only `[a-z0-9_]` and checks the result against `[a-z][a-z0-9_]*`, the
     64-character limit and the names SecOps reads in a special way. `sections_text` rejects any section line with a
-    character in `LINE_BREAK_CHARS`.
+    character in `LINE_BREAK_CHARS`;
+  - a correlation rule's `match:` and `condition:` lines, group variables and counted value
+    (`sigma/pipelines/secops/yara_l_sections.py`): a group-by entry or alias reaches the text only through
+    `placeholder_name`, which uses `variable_name`; its field, and the condition's field, only after the field its name
+    maps to was found in the UDM schema, through `event_field`; the timespan as a number and one of `m`, `h` and `d`
+    (`window_text`); the threshold as the decimal digits of a whole number from 0 to 2^63 - 1 (`whole_number_text`);
+    operators and functions from fixed tables. The base rules' queries are written by the writers above.
 
   Every pattern goes through `_regex_literal`, the only code that adds the `/` delimiters. It rejects an empty
   pattern and one starting with `*`, which would be written as the comment starts `//` and `/*`, and one ending in an
@@ -990,6 +1030,9 @@ These rules come from bugs that reviews found in this package.
       fills in the rule's file when it handles the error.
     - `_list_written`, which checks a grouped alias's name in YARA-L before writing a list for each of its members,
       so a bad name is reported as the rule wrote it, not as one of the member names built from it.
+  - **Correlation rules:** the group-by, alias and condition fields aren't detection fields, so neither check above
+    sees them. `_checked_udm_field` (`correlation.py`) accepts only a name in `udm_field_schema.json`, and
+    `event_field` checks it again when it is written.
   - **Outside the query:** the names in `rule.fields` aren't checked by either of those (the pipeline checks only
     detection fields). They reach the `meta:` `fields` line through `quoted_string`, and the YARA-L `outcome:`
     section only for a field in `udm_field_schema.json` (outcome field kinds: written for string, number and enum

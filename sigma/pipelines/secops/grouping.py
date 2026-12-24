@@ -15,6 +15,9 @@ and every query when the postprocessing steps run without this backend.
 This module imports nothing from the backend, so the pipeline modules can use it without a circular import.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 from sigma.rule import SigmaRule
 
 # Name of the plain Python attribute of a SigmaRule that holds the recorded texts.
@@ -36,3 +39,18 @@ def has_no_bare_or(rule: SigmaRule, query: str) -> bool:
     """Whether the backend recorded exactly this text for the rule, so it needs no parentheses around it."""
     recorded = getattr(rule, RECORDED_QUERIES_ATTRIBUTE, None)
     return isinstance(recorded, frozenset) and query in recorded
+
+
+@contextmanager
+def separate_record(rule: SigmaRule) -> Iterator[None]:
+    """Start with nothing recorded for the rule, and put its own record back at the end.
+
+    The backend writes a rule's queries again when a correlation rule refers to it (#97). What it records meanwhile
+    mustn't stay with the rule, which keeps the record of its own conversion.
+    """
+    recorded = getattr(rule, RECORDED_QUERIES_ATTRIBUTE, frozenset())
+    clear_recorded_queries(rule)
+    try:
+        yield
+    finally:
+        setattr(rule, RECORDED_QUERIES_ATTRIBUTE, recorded)

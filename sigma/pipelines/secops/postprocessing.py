@@ -2,17 +2,19 @@ import datetime
 import json
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from enum import Enum
 from importlib import resources
 from typing import Any
 
+from sigma.correlations import SigmaCorrelationRule
 from sigma.exceptions import SigmaRuleLocation, SigmaTransformationError
 from sigma.pipelines.secops.field_types import strip_event_variable, udm_field_type
 from sigma.pipelines.secops.grouping import has_no_bare_or
 from sigma.pipelines.secops.quoting import quoted_string
 from sigma.pipelines.secops.yara_l_sections import (
     MAX_OUTCOME_VARIABLES,
+    event_field,
     event_lines,
     event_variable,
     field_values_line,
@@ -103,23 +105,31 @@ class PrependMetadataPostprocessingTransformation(QueryPostprocessingTransformat
     """
 
     def apply(self, rule: SigmaRule, query: str) -> str:  # type: ignore
-        event_types = self._checked_event_types(rule.custom_attributes.get("event_types", set()))
-        if not event_types:
+        yara_l = self._pipeline.state.get("output_format", "default") == "yara_l"
+        metadata_eventtype = self.event_type_condition(rule, 1 if yara_l else None)
+        if metadata_eventtype is None:
             # No event type applies (for example an unmapped log source): write no prefix, as with
             # prepend_metadata=False. An empty prefix would be written as "() AND (...)", which is not valid UDM search.
             return query
-        if self._pipeline.state.get("output_format", "default") == "yara_l":
-            metadata_eventtype = " OR ".join(
-                [f'$event1.metadata.event_type = "{event_type}"' for event_type in event_types]
-            )
+        if yara_l:
             return f"{metadata_eventtype}\n\n{query}"
-        else:
-            metadata_eventtype = " OR ".join([f'metadata.event_type = "{event_type}"' for event_type in event_types])
-            if len(event_types) > 1:
-                metadata_eventtype = f"({metadata_eventtype})"
-            if not has_no_bare_or(rule, query):
-                query = f"({query})"
-            return f"{metadata_eventtype} AND {query}"
+        if " OR " in metadata_eventtype:
+            metadata_eventtype = f"({metadata_eventtype})"
+        if not has_no_bare_or(rule, query):
+            query = f"({query})"
+        return f"{metadata_eventtype} AND {query}"
+
+    @classmethod
+    def event_type_condition(cls, rule: SigmaRule, event: int | None) -> str | None:
+        """Write the rule's event types as metadata.event_type = "A" OR metadata.event_type = "B", without parentheses
+        around it, or return None when it has none.
+
+        event is the number of the YARA-L event variable to put in front of each field, or None for the default
+        format. The backend calls this for each rule that a correlation rule refers to.
+        """
+        field = "metadata.event_type" if event is None else event_field(event, "metadata.event_type")
+        event_types = cls._checked_event_types(rule.custom_attributes.get("event_types", set()))
+        return " OR ".join(f'{field} = "{event_type}"' for event_type in event_types) or None
 
     @staticmethod
     def _checked_event_types(value: object) -> list[str]:
@@ -143,9 +153,60 @@ class PrependMetadataPostprocessingTransformation(QueryPostprocessingTransformat
         return sorted(event_types)
 
 
+# Name of the plain Python attribute that holds the sections the backend wrote for a correlation rule. It is not a
+# custom attribute, because a rule file can set any custom attribute.
+_CORRELATION_BODY_ATTRIBUTE = "_secops_correlation_body"
+
+
+def record_correlation_body(rule: SigmaCorrelationRule, body: str) -> None:
+    """Record the events:, match:, outcome: and condition: sections the backend wrote for a correlation rule (#97)."""
+    setattr(rule, _CORRELATION_BODY_ATTRIBUTE, body)
+
+
+def outcome_field_lines(
+    fields: Iterable[tuple[int, str]], room: int, taken: set[str], left_out: Iterable[tuple[int, str]] = ()
+) -> list[str]:
+    """Return the outcome: lines that list the values of fields, each given as its event's number and its name without
+    the event variable (#116).
+
+    Each becomes $field_<name> = array_distinct($event<n>.<field>), in the order given. Outcome field kinds:
+    written for string, number and enum fields; left out for bool, message, grouped, other and unmapped
+    fields ("other" includes timestamps; "grouped" is a name such as "ip"; "unmapped" is a name the schema
+    doesn't have). A tenant check (#55) compiled array_distinct on the enum field network.ip_protocol and rejected it
+    on the bool field network.is_proxy. A field whose variable name, with any "_2" suffix it would need, would be
+    longer than MAX_VARIABLE_NAME_LENGTH is left out too, and so is a field listed again or named in left_out.
+    grouped.<alias> (such as grouped.hash) counts as the grouped field <alias> and is left out too (#148).
+
+    At most room lines are returned. taken holds the variable names already used in the rule.
+    """
+    lines: list[str] = []
+    seen = set(left_out)
+    for event, name in fields:
+        if len(lines) >= room:
+            break
+        field_type = udm_field_type(name, _UDM_SCHEMA)
+        if (event, name) in seen or field_type is None or field_type.kind not in _OUTCOME_FIELD_KINDS:
+            continue
+        if name.startswith(_GROUPED_PREFIX) and name.removeprefix(_GROUPED_PREFIX) in _UDM_SCHEMA["GroupedFields"]:
+            # grouped.<alias> is a string field in the schema, but it finds no events on a tenant (#55, G8, G9).
+            # The secops_udm pipeline renames it to <alias> (#148), a grouped field; without that pipeline it is
+            # left out here as a grouped field is.
+            continue
+        if not field_variable_fits(name, taken):
+            continue
+        seen.add((event, name))
+        lines.append(field_values_line(event, name, taken))
+    return lines
+
+
 class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
     """Wrap a query in a YARA-L 2.0 rule: the rule name, a meta: block, events:, outcome: when it has lines, and
     condition:.
+
+    For a correlation rule (#97) the "query" is the text of the sections after meta:, which the backend has already
+    laid out and recorded with record_correlation_body. It is written only when it is exactly the recorded text, so a
+    conversion callback or another postprocessing step that changes it gives an error. meta: comes from the
+    correlation rule alone.
 
     Apart from the query, which the backend has already written, text from the rule reaches the
     output in three places only: the rule name, built by _rule_name, the meta values, each
@@ -162,11 +223,32 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
     # The item types of a list of text or numbers (references, falsepositives). A bool is excluded in _list_field.
     _TEXT_OR_NUMBER: tuple[type, ...] = (str, int, float)
 
-    def apply(self, rule: SigmaRule, query: str) -> str:  # type: ignore
+    def apply(self, rule: SigmaRule | SigmaCorrelationRule, query: str) -> str:  # type: ignore
         name = self._rule_name(rule.title, rule.source)
 
-        events = self._grouped_predicates(rule, query)
+        if isinstance(rule, SigmaCorrelationRule):
+            sections = self._correlation_sections(rule, query)
+            meta_block = self._meta_block(rule)
+        else:
+            events = self._grouped_predicates(rule, query)
+            meta_block = self._meta_block(rule)
+            outcome = self._outcome_lines(rule, self._list_field(rule, "fields", (str,), "strings"))
+            sections = sections_text(events, [event_variable(1)], outcome=outcome)
+        return f"rule {name} {{\n  meta:\n{meta_block}\n\n{sections}\n}}"
 
+    @staticmethod
+    def _correlation_sections(rule: SigmaCorrelationRule, query: object) -> str:
+        """Return the sections the backend recorded for a correlation rule, or raise when query isn't that text."""
+        body: object = getattr(rule, _CORRELATION_BODY_ATTRIBUTE, None)
+        if not isinstance(body, str) or not isinstance(query, str) or query != body:
+            raise SigmaTransformationError(
+                "The text of the correlation rule isn't what the SecOps backend wrote, so it can't be put in a YARA-L "
+                "rule: a conversion callback or a postprocessing step of a pipeline must leave it unchanged"
+            )
+        return body
+
+    def _meta_block(self, rule: SigmaRule | SigmaCorrelationRule) -> str:
+        """Return the lines of the meta: block, from the rule's own fields."""
         meta: list[tuple[str, object]] = [("rule_name", rule.title)]
         rule_id = self._id_value(rule)
         if rule_id:
@@ -224,11 +306,7 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         if scope:
             meta.append(("scope", ", ".join(str(item) for item in scope)))
 
-        meta_block = "\n".join(self._meta_line(key, value, rule.source) for key, value in meta)
-
-        outcome = self._outcome_lines(rule, fields)
-        sections = sections_text(events, [event_variable(1)], outcome=outcome)
-        return f"rule {name} {{\n  meta:\n{meta_block}\n\n{sections}\n}}"
+        return "\n".join(self._meta_line(key, value, rule.source) for key, value in meta)
 
     @staticmethod
     def _outcome_lines(rule: SigmaRule, fields: Sequence[object]) -> list[str]:
@@ -239,15 +317,8 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
           (an unknown level kept with collect_errors=True, or text such as "high" assigned to a parsed rule), gets
           none, so SecOps's default applies; the text is still written to the meta "severity" line.
         - Then each of the rule's fields, as the pipeline's field mapping left them (with $event1. in front),
-          becomes $field_<name> = array_distinct($event1.<field>), in the rule's order. Outcome field kinds:
-          written for string, number and enum fields; left out for bool, message, grouped, other and unmapped
-          fields ("other" includes timestamps; "grouped" is a name such as "ip"; "unmapped" is a name the schema
-          doesn't have). Left-out fields stay in the meta "fields" line. A tenant check (#55) compiled
-          array_distinct on the enum field network.ip_protocol and rejected it on the bool field network.is_proxy.
-          A field whose variable name, with any "_2" suffix it would need, would be longer than
-          MAX_VARIABLE_NAME_LENGTH is left out too. A field listed twice, or two Sigma fields mapped to one UDM
-          field, give one line.
-          grouped.<alias> (such as grouped.hash) counts as the grouped field <alias> and is left out too (#148).
+          becomes a line of outcome_field_lines, which says which fields are left out. Left-out fields stay in the
+          meta "fields" line.
         - Google allows at most 20 outcome variables (MAX_OUTCOME_VARIABLES), $risk_score included, so fields
           after that are left out too.
 
@@ -256,24 +327,8 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         lines: list[str] = []
         if isinstance(rule.level, SigmaLevel):
             lines.append(risk_score_line(rule.level))
-        taken: set[str] = set()
-        seen: set[str] = set()
-        for item in fields:
-            if len(lines) >= MAX_OUTCOME_VARIABLES:
-                break
-            name = strip_event_variable(str(item))
-            field_type = udm_field_type(name, _UDM_SCHEMA)
-            if name in seen or field_type is None or field_type.kind not in _OUTCOME_FIELD_KINDS:
-                continue
-            if name.startswith(_GROUPED_PREFIX) and name.removeprefix(_GROUPED_PREFIX) in _UDM_SCHEMA["GroupedFields"]:
-                # grouped.<alias> is a string field in the schema, but it finds no events on a tenant (#55, G8, G9).
-                # The secops_udm pipeline renames it to <alias> (#148), a grouped field; without that pipeline it is
-                # left out here as a grouped field is.
-                continue
-            if not field_variable_fits(name, taken):
-                continue
-            seen.add(name)
-            lines.append(field_values_line(1, name, taken))
+        names = ((1, strip_event_variable(str(item))) for item in fields)
+        lines.extend(outcome_field_lines(names, MAX_OUTCOME_VARIABLES - len(lines), set()))
         return lines
 
     @staticmethod
@@ -355,7 +410,7 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         return f"    {key} = {quoted_string(value, source, label)}"
 
     @staticmethod
-    def _text_field(rule: SigmaRule, name: str) -> str:
+    def _text_field(rule: SigmaRule | SigmaCorrelationRule, name: str) -> str:
         """Return a text field of the rule (name, taxonomy, license, description or author) as text.
 
         None gives "", and a value that isn't text raises SigmaTransformationError.
@@ -374,7 +429,7 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         return value
 
     @staticmethod
-    def _enum_field(rule: SigmaRule, name: str, enum_type: type[Enum], noun: str) -> str:
+    def _enum_field(rule: SigmaRule | SigmaCorrelationRule, name: str, enum_type: type[Enum], noun: str) -> str:
         """Return a rule field that pySigma stores as an enum (status or level) as text, "" for None, or raise.
 
         pySigma stores a member of enum_type, whose str() is its lower-case name. With collect_errors=True it keeps
@@ -393,7 +448,7 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         )
 
     @staticmethod
-    def _date_field(rule: SigmaRule, name: str) -> str:
+    def _date_field(rule: SigmaRule | SigmaCorrelationRule, name: str) -> str:
         """Return a date field of the rule (date or modified) as text, "" for None, or raise.
 
         pySigma stores a date or datetime (or None); a caller can assign a string, and anything else is rejected.
@@ -409,7 +464,7 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         )
 
     @staticmethod
-    def _id_value(rule: SigmaRule) -> str:
+    def _id_value(rule: SigmaRule | SigmaCorrelationRule) -> str:
         """Return the rule's id as text, "" for None, or raise if it is neither a UUID nor text.
 
         pySigma stores a UUID, and since 2.4.1 it sets an id that isn't a UUID to None when it parses a rule
@@ -426,7 +481,7 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         )
 
     @staticmethod
-    def _related_value(rule: SigmaRule) -> str:
+    def _related_value(rule: SigmaRule | SigmaCorrelationRule) -> str:
         """Return the rule's related rules as "<id> (<type>)" pairs joined with ", ", or "" for none.
 
         pySigma stores a SigmaRelated whose items have a UUID id and a type from a fixed list; with
@@ -465,7 +520,7 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
 
     @staticmethod
     def _list_field(
-        rule: SigmaRule, name: str, item_types: tuple[type, ...], item_noun: str
+        rule: SigmaRule | SigmaCorrelationRule, name: str, item_types: tuple[type, ...], item_noun: str
     ) -> list[object] | tuple[object, ...]:
         """Return a list field of the rule (references, tags, fields, falsepositives or scope), or raise if not a list.
 
@@ -510,7 +565,7 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         return value
 
     @staticmethod
-    def check_fields_before_pipeline(rule: SigmaRule) -> None:
+    def check_fields_before_pipeline(rule: SigmaRule | SigmaCorrelationRule) -> None:
         """Raise SigmaTransformationError if the rule's fields value isn't a list or tuple of strings.
 
         pySigma's field-mapping step rebuilds rule.fields by iterating it, before any postprocessing step

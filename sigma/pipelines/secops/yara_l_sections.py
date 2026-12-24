@@ -10,10 +10,20 @@ the event-type condition written by PrependMetadataPostprocessingTransformation)
 - event_lines() writes the lines of the events: section from the event-type condition and the query, and decides
   which of them need parentheses (#102);
 - event_field() writes a field of an event outside the query, $event<N>.<field>;
-- variable_name() writes the name of an outcome variable;
+- variable_name() writes the name of an outcome variable, and placeholder_name() the name of a match variable;
 - risk_score_line() writes the $risk_score line, from the fixed table RISK_SCORES;
 - field_values_line() writes an outcome line that lists the values of a field, and field_variable_fits() says
   whether a field's variable name would be short enough.
+
+A correlation rule (#97) also uses these:
+
+- alternatives_line() writes one events: line that matches any one of several queries;
+- field_is_set_line() and placeholder_line() write the events: lines that require a field to have a value and that
+  give a field's value to a match variable;
+- window_text() reads a Sigma timespan as a match window, and match_line() writes the match: line;
+- aggregate_line() writes the outcome line that counts or adds up a field's values, from the fixed table AGGREGATES;
+- event_count_condition() and aggregate_condition() write the condition: line, with the operators in COMPARISONS and
+  a threshold from whole_number_text().
 
 This module imports nothing from the backend, so the pipeline modules can use it without a circular import.
 """
@@ -22,7 +32,8 @@ import re
 from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 
-from sigma.exceptions import SigmaTransformationError
+from sigma.correlations import SigmaCorrelationConditionOperator, SigmaCorrelationType
+from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaTransformationError
 from sigma.rule import SigmaLevel
 
 from .quoting import LINE_BREAK_CHARS
@@ -52,6 +63,8 @@ _SPECIAL_OUTCOME_NAMES = frozenset({"risk_score", "suppression_key", "window_sta
 _RISK_ENTITY_PREFIX = "risk_entity_to_score"
 # The prefix of the variable a field's outcome line assigns.
 _FIELD_PREFIX = "field_"
+# The prefix of the placeholder that holds the value of a correlation rule's group-by field.
+_GROUP_PREFIX = "group_"
 
 MAX_RULE_CHARACTERS = 1_000_000
 """The longest YARA-L rule SecOps accepts, in characters. A tenant rejected a longer one with "compilation error
@@ -83,6 +96,47 @@ RISK_SCORES: Mapping[SigmaLevel, int] = MappingProxyType(
 Google recommends on its outcome page (https://docs.cloud.google.com/chronicle/docs/yara-l/outcome-syntax,
 "risk_score outcome variable"): Critical 90-100, High 80-89, Medium 50-79, Low 20-49, and 1-19 for observations. The
 lowest score is used because Google's High means an active compromise, which Sigma's high doesn't require (#116)."""
+
+AGGREGATES: Mapping[SigmaCorrelationType, tuple[str, str]] = MappingProxyType(
+    {
+        SigmaCorrelationType.VALUE_COUNT: ("value_count", "count_distinct({field})"),
+        SigmaCorrelationType.VALUE_SUM: ("value_sum", "sum({field})"),
+        SigmaCorrelationType.VALUE_AVG: ("value_avg", "window.avg({field}, true)"),
+        SigmaCorrelationType.VALUE_MEDIAN: ("value_median", "window.median({field}, true)"),
+    }
+)
+"""The outcome variable and the function for each correlation type that looks at a field's values (#97).
+count_distinct and sum are on Google's outcome page, "Aggregations"
+(https://docs.cloud.google.com/chronicle/docs/yara-l/outcome-syntax), and window.avg and window.median on the functions
+page (https://docs.cloud.google.com/chronicle/docs/yara-l/functions): "Setting the optional second argument to true
+ignores zero values". An event that doesn't have the field reads as 0, so without true it would pull the average or
+median down."""
+
+COMPARISONS: Mapping[SigmaCorrelationConditionOperator, str] = MappingProxyType(
+    {
+        SigmaCorrelationConditionOperator.LT: "<",
+        SigmaCorrelationConditionOperator.LTE: "<=",
+        SigmaCorrelationConditionOperator.GT: ">",
+        SigmaCorrelationConditionOperator.GTE: ">=",
+        SigmaCorrelationConditionOperator.EQ: "=",
+        SigmaCorrelationConditionOperator.NEQ: "!=",
+    }
+)
+"""The YARA-L operator for each operator of a Sigma correlation condition."""
+
+MAX_THRESHOLD = 2**63 - 1
+"""The largest number whole_number_text() writes: the largest 64-bit signed integer. This is the backend's own limit."""
+
+MIN_WINDOW_SECONDS = 60
+MAX_WINDOW_SECONDS = 172_800
+"""The shortest and longest match window: "Min: 1m / Max: 48h"
+(https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax)."""
+
+# A Sigma timespan as window_text() reads it: a number and one unit letter.
+_TIMESPAN = re.compile(r"([0-9]+)([smhdwMy])")
+# The timespan units that have a fixed number of seconds. This is the backend's own table, not pySigma's, so changing
+# pySigma's objects can't change the window.
+_UNIT_SECONDS: Mapping[str, int] = MappingProxyType({"s": 1, "m": 60, "h": 3600, "d": 86400})
 
 # The message for query text the backend doesn't write: empty, or with a line break in it.
 _LINE_BREAK_MESSAGE = "The YARA-L query has a line break or is empty, so it can't be put in the events: section"
@@ -141,6 +195,27 @@ def event_lines(variable: str, event_types: str | None, query: str, no_bare_or: 
     return lines
 
 
+def alternatives_line(variable: str, alternatives: Sequence[tuple[str | None, str]]) -> str:
+    """Write one line of the events: section that holds for an event matching any one of several queries.
+
+    Each alternative is the event-type condition for variable (or None, see event_lines) and the query. The line is
+    (((types1) AND (query1)) OR ((types2) AND (query2))): every part is in its own parentheses, and so is the whole
+    line, because a line with an OR outside parentheses could group with the line before it (see event_lines, #40).
+    """
+    if not _EVENT_VARIABLE.fullmatch(variable):
+        raise SigmaTransformationError(f"{variable!r} isn't a YARA-L event variable")
+    if not alternatives:
+        raise SigmaTransformationError("A YARA-L events: line needs at least one query")
+    texts: list[str] = []
+    for event_types, query in alternatives:
+        if event_types is not None and not is_event_type_condition(variable, event_types):
+            raise SigmaTransformationError(f"{event_types!r} isn't an event-type condition for {variable}")
+        if not query.strip() or any(c in LINE_BREAK_CHARS for c in query):
+            raise SigmaTransformationError(_LINE_BREAK_MESSAGE)
+        texts.append(f"({query})" if event_types is None else f"(({event_types}) AND ({query}))")
+    return f"({' OR '.join(texts)})"
+
+
 def sections_text(
     events: Sequence[str],
     condition: Sequence[str],
@@ -185,9 +260,9 @@ def event_field(n: int, name: str) -> str:
     return f"{variable}.{name}"
 
 
-def variable_name(prefix: str, text: str, taken: set[str]) -> str:
+def variable_name(prefix: str, text: str, taken: set[str], what: str = "outcome variable") -> str:
     """Write an outcome variable name from a fixed prefix and some text, and add it to taken, the names already used
-    in the rule.
+    in the rule. what is what an error message calls the variable.
 
     The name is prefix followed by text in lower case, with each run of characters other than ASCII letters, digits
     and "_" replaced by one "_". When the name is already in taken, "_2", "_3" and so on is added until it isn't. A
@@ -200,15 +275,15 @@ def variable_name(prefix: str, text: str, taken: set[str]) -> str:
     """
     base = _base_name(prefix, text)
     if not _VARIABLE_NAME.fullmatch(base):
-        raise SigmaTransformationError(f"{base!r} can't be a YARA-L outcome variable name")
+        raise SigmaTransformationError(f"{base!r} can't be a YARA-L {what} name")
     if not prefix.endswith("_"):
-        raise SigmaTransformationError(f"The prefix of a YARA-L outcome variable name must end with '_': {prefix!r}")
+        raise SigmaTransformationError(f"The prefix of a YARA-L {what} name must end with '_': {prefix!r}")
     if base in _SPECIAL_OUTCOME_NAMES or base.startswith(_RISK_ENTITY_PREFIX):
         raise SigmaTransformationError(f"{base!r} is a name YARA-L reads in a special way, not an outcome variable")
     name = _unique_name(base, taken)
     if len(name) > MAX_VARIABLE_NAME_LENGTH:
         raise SigmaTransformationError(
-            f"The YARA-L outcome variable name {name!r} is longer than {MAX_VARIABLE_NAME_LENGTH} characters"
+            f"The YARA-L {what} name {name!r} is longer than {MAX_VARIABLE_NAME_LENGTH} characters"
         )
     taken.add(name)
     return name
@@ -229,14 +304,17 @@ def _base_name(prefix: str, text: str) -> str:
     return prefix + _VARIABLE_NAME_OTHER_CHARS.sub("_", text.lower())
 
 
-def risk_score_line(level: SigmaLevel) -> str:
+def risk_score_line(level: SigmaLevel, aggregated: bool = False) -> str:
     """Write the outcome line $risk_score = <score>, with the score RISK_SCORES gives the level.
 
-    Only a member of SigmaLevel is accepted.
+    Only a member of SigmaLevel is accepted. aggregated is for a rule with a match: section, where the line is
+    $risk_score = max(<score>): "Multi-event rules require an aggregation function"
+    (https://docs.cloud.google.com/chronicle/docs/yara-l/outcome-syntax).
     """
     if not isinstance(level, SigmaLevel):
         raise SigmaTransformationError(f"A YARA-L risk score is written only for a Sigma level, not {level!r}")
-    return f"$risk_score = {RISK_SCORES[level]}"
+    score = RISK_SCORES[level]
+    return f"$risk_score = max({score})" if aggregated else f"$risk_score = {score}"
 
 
 def field_values_line(n: int, field: str, taken: set[str]) -> str:
@@ -258,3 +336,159 @@ def field_variable_fits(field: str, taken: set[str]) -> bool:
     """Whether the variable name field_values_line() would build for field, given the names already in taken and so
     including any "_2" suffix it would need, is at most MAX_VARIABLE_NAME_LENGTH characters long."""
     return len(_unique_name(_base_name(_FIELD_PREFIX, field), taken)) <= MAX_VARIABLE_NAME_LENGTH
+
+
+def placeholder_name(text: str, taken: set[str]) -> str:
+    """Write the name of the placeholder that holds a group-by field's value, group_<text>, and add it to taken.
+
+    text is the group-by entry as the rule writes it, which can be any text when it is an alias: variable_name keeps
+    only [a-z0-9_] of it. Placeholders and outcome variables are written the same way ($name), so they share taken.
+    """
+    if len(_unique_name(_base_name(_GROUP_PREFIX, text), taken)) > MAX_VARIABLE_NAME_LENGTH:
+        raise SigmaFeatureNotSupportedByBackendError(
+            f"The group-by field {text!r} is too long to name a YARA-L variable after ({MAX_VARIABLE_NAME_LENGTH} "
+            "characters at most, with the prefix group_). Give the field a shorter name in the correlation rule's "
+            "aliases and group by that name"
+        )
+    return variable_name(_GROUP_PREFIX, text, taken, "placeholder")
+
+
+def _checked_variable(name: str) -> str:
+    """$<name>, for a name that variable_name() or AGGREGATES gave."""
+    if not _VARIABLE_NAME.fullmatch(name):
+        raise SigmaTransformationError(f"{name!r} isn't a YARA-L variable name")
+    return f"${name}"
+
+
+def placeholder_line(name: str, n: int, field: str) -> str:
+    """Write the events: line that gives a field of the n-th event to a placeholder, $<name> = $event<n>.<field>."""
+    return f"{_checked_variable(name)} = {event_field(n, field)}"
+
+
+def field_is_set_line(n: int, field: str, number: bool) -> str:
+    """Write the events: line that leaves out events that don't have the field: != "", or != 0 on a number field.
+
+    A field an event doesn't have reads as the zero value of its type
+    (https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax), which count_distinct could count as one more
+    value.
+    """
+    return f"{event_field(n, field)} != " + ("0" if number else '""')
+
+
+def window_text(spec: object, count: object, unit: object) -> str:
+    """Read a Sigma timespan as a YARA-L match window, such as 5m, or raise.
+
+    spec is the text the rule gives, and count and unit are what pySigma read from it. The window comes from spec and
+    this module's own table of units; count and unit must agree with it, so a timespan object changed after the rule
+    was read is rejected rather than read one way or the other.
+
+    Google writes a window as "<number><m/h/d>" (https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax),
+    so a timespan in seconds must be a whole number of minutes. The window must be between MIN_WINDOW_SECONDS and
+    MAX_WINDOW_SECONDS. A timespan in minutes, hours or days keeps its unit.
+    """
+    parsed = _TIMESPAN.fullmatch(spec) if isinstance(spec, str) else None
+    if parsed is None:
+        raise SigmaTransformationError(f"The timespan {spec!r} isn't a number followed by one of s, m, h and d")
+    limits = "a YARA-L match window must be between 1 minute and 48 hours"
+    digits, letter = parsed[1].lstrip("0"), parsed[2]
+    if len(digits) > len(str(MAX_WINDOW_SECONDS)):
+        # Checked before int(), which refuses text of thousands of digits.
+        raise SigmaFeatureNotSupportedByBackendError(f"The timespan {spec!r} is too long: {limits}")
+    number = int(digits or "0")
+    if number != count or letter != unit:
+        raise SigmaTransformationError(
+            f"The timespan {spec!r} was changed after the rule was read, so its length isn't clear"
+        )
+    # The units left out of the table, weeks, months and years, are each longer than the longest window.
+    seconds = number * _UNIT_SECONDS.get(letter, MAX_WINDOW_SECONDS + 1)
+    if seconds > MAX_WINDOW_SECONDS:
+        raise SigmaFeatureNotSupportedByBackendError(f"The timespan {spec!r} is too long: {limits}")
+    if seconds < MIN_WINDOW_SECONDS:
+        raise SigmaFeatureNotSupportedByBackendError(f"The timespan {spec!r} is too short: {limits}")
+    if letter != "s":
+        return f"{number}{letter}"
+    if seconds % 60:
+        raise SigmaFeatureNotSupportedByBackendError(
+            f"The timespan {spec!r} isn't a whole number of minutes, and YARA-L writes a match window in minutes, "
+            "hours or days"
+        )
+    return f"{seconds // 60}m"
+
+
+def match_line(names: Sequence[str], window: str) -> str:
+    """Write the match: line, $<name>, $<name> over <window>, from placeholder names and a window_text() result."""
+    if not names:
+        raise SigmaTransformationError("A YARA-L match: section needs at least one placeholder")
+    if not re.fullmatch(r"[1-9][0-9]*[mhd]", window):
+        raise SigmaTransformationError(f"{window!r} isn't a YARA-L match window")
+    return f"{', '.join(_checked_variable(name) for name in names)} over {window}"
+
+
+def whole_number_text(value: object) -> str:
+    """Write a condition's threshold in decimal digits.
+
+    Only an int (not a bool, though it is one) from 0 to MAX_THRESHOLD is accepted. On a tenant 500 compiles, and
+    neither 500.5 nor 500.0 does (#55, C5 and T5), and Google documents only non-negative number literals
+    (https://docs.cloud.google.com/chronicle/docs/yara-l/expressions). The range is checked before the number is turned
+    into text, because Python refuses to write an int of thousands of digits.
+    """
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise SigmaTransformationError(f"The condition's threshold must be a whole number, not {type(value).__name__}")
+    if isinstance(value, float):
+        raise SigmaFeatureNotSupportedByBackendError(
+            f"The condition's threshold {value!r} isn't a whole number, and a YARA-L condition accepts only a whole "
+            "number"
+        )
+    if value < 0:
+        raise SigmaFeatureNotSupportedByBackendError(
+            "The condition's threshold is negative, and YARA-L has no negative numbers"
+        )
+    if value > MAX_THRESHOLD:
+        raise SigmaFeatureNotSupportedByBackendError(
+            f"The condition's threshold is larger than {MAX_THRESHOLD}, the largest number the backend writes"
+        )
+    return str(value)
+
+
+def _comparison(op: SigmaCorrelationConditionOperator) -> str:
+    if not isinstance(op, SigmaCorrelationConditionOperator):
+        raise SigmaTransformationError(f"{op!r} isn't a Sigma correlation condition operator")
+    return COMPARISONS[op]
+
+
+def event_count_condition(n: int, op: SigmaCorrelationConditionOperator, count: object) -> str:
+    """Write the condition: line that compares the number of the n-th events with a whole number.
+
+    A rule needs a condition that makes an event exist, a "bounded" one. On Google's condition page
+    (https://docs.cloud.google.com/chronicle/docs/yara-l/condition-syntax) those are $var, "#var > n // where n >= 0"
+    and "#var >= m // where m > 0", so those two are written alone (#event1 >= 10) and every other comparison after
+    the event variable ($event1 and #event1 < 10).
+    """
+    number = whole_number_text(count)
+    comparison = f"#{event_variable(n)[1:]} {_comparison(op)} {number}"
+    bounded = op is SigmaCorrelationConditionOperator.GT or (
+        op is SigmaCorrelationConditionOperator.GTE and number != "0"
+    )
+    return comparison if bounded else f"{event_variable(n)} and {comparison}"
+
+
+def _aggregate(correlation_type: SigmaCorrelationType) -> tuple[str, str]:
+    if not isinstance(correlation_type, SigmaCorrelationType) or correlation_type not in AGGREGATES:
+        raise SigmaTransformationError(f"{correlation_type!r} has no YARA-L aggregation")
+    return AGGREGATES[correlation_type]
+
+
+def aggregate_line(correlation_type: SigmaCorrelationType, n: int, field: str) -> str:
+    """Write the outcome line that AGGREGATES gives the correlation type, on a field of the n-th event."""
+    name, function = _aggregate(correlation_type)
+    return f"${name} = {function.format(field=event_field(n, field))}"
+
+
+def aggregate_condition(
+    correlation_type: SigmaCorrelationType, n: int, op: SigmaCorrelationConditionOperator, count: object
+) -> str:
+    """Write the condition: line that compares aggregate_line()'s variable with a whole number:
+    $event<n> and $value_count >= 10. The event variable is there because the condition must name it, and a comparison
+    of an outcome variable doesn't make an event exist (see event_count_condition)."""
+    name, _ = _aggregate(correlation_type)
+    return f"{event_variable(n)} and ${name} {_comparison(op)} {whole_number_text(count)}"

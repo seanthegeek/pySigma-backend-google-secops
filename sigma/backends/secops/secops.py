@@ -1,13 +1,23 @@
 import copy
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from importlib import resources
 from ipaddress import IPv6Network
 from typing import Any, ClassVar, Literal, TypeVar, cast
 
+from sigma.backends.secops.correlation import (
+    BaseRule,
+    CorrelationInput,
+    FieldUse,
+    check_reachable,
+    checked_correlation,
+    counted_field,
+    grouping_field,
+)
 from sigma.conditions import (
     ConditionAND,
     ConditionFieldEqualsValueExpression,
@@ -19,7 +29,7 @@ from sigma.conditions import (
 from sigma.conversion.base import TextQueryBackend
 from sigma.conversion.deferred import DeferredQueryExpression
 from sigma.conversion.state import ConversionState
-from sigma.correlations import SigmaCorrelationRule
+from sigma.correlations import SigmaCorrelationRule, SigmaCorrelationType, SigmaCorrelationTypeLiteral
 from sigma.exceptions import (
     SigmaError,
     SigmaFeatureNotSupportedByBackendError,
@@ -28,6 +38,7 @@ from sigma.exceptions import (
     SigmaTransformationError,
 )
 from sigma.pipelines.secops.field_types import (
+    EVENT_VARIABLE_PREFIX,
     FLOAT_MAXIMUMS,
     INTEGER_MAXIMUMS,
     INTEGER_MINIMUMS,
@@ -37,16 +48,43 @@ from sigma.pipelines.secops.field_types import (
     value_kind,
     value_type,
 )
-from sigma.pipelines.secops.grouping import clear_recorded_queries, record_query_without_bare_or
+from sigma.pipelines.secops.grouping import (
+    clear_recorded_queries,
+    has_no_bare_or,
+    record_query_without_bare_or,
+    separate_record,
+)
 from sigma.pipelines.secops.hashes import hash_algorithm
-from sigma.pipelines.secops.postprocessing import YaraLPostprocessingTransformation
+from sigma.pipelines.secops.postprocessing import (
+    PrependMetadataPostprocessingTransformation,
+    YaraLPostprocessingTransformation,
+    outcome_field_lines,
+    record_correlation_body,
+)
 from sigma.pipelines.secops.quoting import _check_value_text, quoted_string
 from sigma.pipelines.secops.transformations import DropEmptyTextTransformation
 from sigma.pipelines.secops.yara_l import yara_l_pipeline
-from sigma.pipelines.secops.yara_l_sections import MAX_RULE_CHARACTERS
+from sigma.pipelines.secops.yara_l_sections import (
+    AGGREGATES,
+    MAX_OUTCOME_VARIABLES,
+    MAX_RULE_CHARACTERS,
+    aggregate_condition,
+    aggregate_line,
+    alternatives_line,
+    event_count_condition,
+    event_field,
+    event_lines,
+    event_variable,
+    field_is_set_line,
+    match_line,
+    placeholder_line,
+    placeholder_name,
+    risk_score_line,
+    sections_text,
+)
 from sigma.policy.regex_engine import RE2RegexEngine
 from sigma.processing.pipeline import ProcessingItem, ProcessingItemBase, ProcessingPipeline
-from sigma.rule import SigmaRule
+from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaDetections, SigmaLevel, SigmaLogSource, SigmaRule
 from sigma.types import (
     CompareOperators,
     SigmaBool,
@@ -393,6 +431,46 @@ class _Written:
     bare_or: bool
 
 
+@dataclass(frozen=True)
+class _Slot:
+    """One event variable of a correlation rule's YARA-L rule ($event<number>), and the rules whose events it is.
+
+    positions are the rules' positions in CorrelationInput.rules. An event that matches any query of any of them
+    matches the slot.
+    """
+
+    number: int
+    positions: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class _Group:
+    """A group-by field: its entry as the rule writes it, and its UDM field in each slot, in the order of the slots."""
+
+    entry: str
+    fields: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _CorrelationPlan:
+    """What SecOpsBackend.convert_correlation_rule worked out before pySigma's conversion.
+
+    - counted is the UDM field a value_* type looks at in $event1, and its type; None for event_count.
+    - fields are the names the pipeline gives the correlation rule's own fields in each slot, with the slot's number.
+    """
+
+    asked: CorrelationInput
+    slots: tuple[_Slot, ...]
+    groups: tuple[_Group, ...]
+    counted: tuple[str, UDMFieldType] | None
+    fields: tuple[tuple[int, str], ...]
+
+
+# Name of the plain Python attribute that holds the log source a rule had before the pipeline ran. A step of the
+# caller's pipeline can change the log source, and steps after it can depend on that, so looking up a field again
+# (SecOpsBackend._names_from_pipeline) must start from the first one.
+_LOG_SOURCE_ATTRIBUTE = "_secops_log_source"
+
 _Step = TypeVar("_Step", bound=ProcessingItemBase)
 _Pipeline = TypeVar("_Pipeline", bound=ProcessingPipeline | None)
 
@@ -484,10 +562,13 @@ class SecOpsBackend(TextQueryBackend):
       as (NOT net.ip_in_range_cidr(...)), and a negated value list on a string field as one != regex per value,
       joined with AND (an OR of values written value by value, as on an enum, numeric or bool field, is an AND of
       its negated values instead). A condition with no opposite form can't be written.
+    - A correlation rule (#97) is converted to a YARA-L rule with a match: section (see convert_correlation_rule):
+      the types event_count, value_count, value_sum, value_avg and value_median. UDM search can't express one, so the
+      default format refuses it.
     - A rule the backend can't express (a keyword, a field reference, a negated condition with no opposite form, a
-      correlation rule, and so on) raises SigmaFeatureNotSupportedByBackendError, which the backend collects when
-      collect_errors is on, so sigma-cli's -s option skips the rule. pySigma raises and collects that error for
-      its own checks (a field reference, a correlation rule and so on). The backend's own plain
+      temporal correlation rule, and so on) raises SigmaFeatureNotSupportedByBackendError, which the backend collects
+      when collect_errors is on, so sigma-cli's -s option skips the rule. pySigma raises and collects that error for
+      its own checks (a field reference and so on). The backend's own plain
       NotImplementedError raises are translated by convert_rule (see _unsupported).
     - The notes inherited from AttackIQ say that UDM search matches only the first condition
       under a NOT and gives inconsistent results for NOT compared with !=. That is why the
@@ -513,6 +594,10 @@ class SecOpsBackend(TextQueryBackend):
     output_format_processing_pipeline: ClassVar[dict[str, ProcessingPipeline]] = _OUTPUT_FORMAT_PIPELINES
 
     requires_pipeline: bool = True
+
+    correlation_methods: ClassVar[dict[str, str] | None] = {
+        "default": "One YARA-L rule that groups the events over the timespan with a match: section"
+    }
 
     precedence: ClassVar[tuple[type[ConditionItem], type[ConditionItem], type[ConditionItem]]] = (
         ConditionOR,
@@ -557,6 +642,12 @@ class SecOpsBackend(TextQueryBackend):
     # Used by convert_condition_field_eq_val_cidr: {value} is the network in Python's notation.
     cidr_expression: ClassVar[str] = 'net.ip_in_range_cidr({field}, "{value}")'
 
+    # The number of the event variable _field_text writes, set by _writing_event while a correlation rule's queries are
+    # written, or None in an ordinary conversion.
+    _event_number: int | None = None
+    # What convert_correlation_rule worked out for the correlation rule being converted, or None.
+    _correlation_plan: _CorrelationPlan | None = None
+
     def __init__(self, processing_pipeline=None, **kwargs):
         super().__init__(processing_pipeline, **kwargs)
 
@@ -596,7 +687,7 @@ class SecOpsBackend(TextQueryBackend):
         "finalizing query for",
     )
 
-    def _unsupported(self, rule: SigmaRule, error: NotImplementedError) -> list[Any]:
+    def _unsupported(self, rule: SigmaRule | SigmaCorrelationRule, error: NotImplementedError) -> list[Any]:
         """Report a rule the backend can't express as a SigmaFeatureNotSupportedByBackendError.
 
         With collect_errors on, the new error is added to self.errors and no queries are returned; otherwise it is
@@ -626,12 +717,16 @@ class SecOpsBackend(TextQueryBackend):
     ) -> list[Any]:
         """Convert one rule, reporting a NotImplementedError as a SigmaFeatureNotSupportedByBackendError.
 
-        The query texts finish_query records for the rule's previous conversion are forgotten first. A rule whose
+        The query texts finish_query records for the rule's previous conversion are forgotten first, and so is that
+        conversion's result, so a correlation rule can tell that a rule it refers to failed this time (#97). The
+        rule's log source is kept as it was before the pipeline (see _LOG_SOURCE_ATTRIBUTE). A rule whose
         fields value isn't a list or tuple of strings is rejected before the pipeline runs, because pySigma's
         field mapping rebuilds that value by iterating it (a string would become one name per character). The
         error is collected when collect_errors is on, as pySigma does for its own errors.
         """
         clear_recorded_queries(rule)
+        rule._conversion_result = None
+        setattr(rule, _LOG_SOURCE_ATTRIBUTE, rule.logsource)
         try:
             YaraLPostprocessingTransformation.check_fields_before_pipeline(rule)
         except SigmaTransformationError as error:
@@ -648,6 +743,292 @@ class SecOpsBackend(TextQueryBackend):
             raise
         except NotImplementedError as error:
             return self._unsupported(rule, error)
+
+    def convert_correlation_rule(
+        self,
+        rule: SigmaCorrelationRule,
+        output_format: str | None = None,
+        method: str | None = None,
+        callback: Callable[[SigmaRule | SigmaCorrelationRule, str | None, int, Any, Any], Any] | None = None,
+    ) -> list[Any]:
+        """Convert a correlation rule to one YARA-L rule (#97).
+
+        The rules it refers to must have been converted first, by this backend and in the yara_l format; convert() does
+        that. The work has two parts:
+
+        - _planned_correlation reads and checks the rule before pySigma's pipeline pass, which renames its group-by,
+          alias and condition fields without knowing the log sources of the rules it refers to, and finds the UDM
+          name each field has in each of those rules. Its errors get the rule's file, and are collected when
+          collect_errors is on, as pySigma does for the errors of its own part (Backend.convert_correlation_rule in
+          sigma/conversion/base.py, pySigma 2.5.0).
+        - pySigma's method then runs the pipeline on the rule and calls convert_correlation_rule_from_template, which
+          builds the rule's sections from the plan. YaraLPostprocessingTransformation puts them in the rule template.
+        """
+        try:
+            plan = self._planned_correlation(rule, output_format)
+        except SigmaError as error:
+            if error.source is None:
+                error.source = rule.source
+            if self.collect_errors:
+                self.errors.append((rule, error))
+                return []
+            raise
+        except NotImplementedError as error:
+            return self._unsupported(rule, error)
+        self._correlation_plan = plan
+        try:
+            return super().convert_correlation_rule(rule, output_format, method, callback)
+        except SigmaError:
+            # Already located by pySigma; see convert_rule.
+            raise
+        except NotImplementedError as error:
+            return self._unsupported(rule, error)
+        finally:
+            self._correlation_plan = None
+
+    def _planned_correlation(self, rule: SigmaCorrelationRule, output_format: str | None) -> _CorrelationPlan:
+        """Check a correlation rule and find the UDM names of its fields, or raise a pySigma error.
+
+        The types converted so far count events or look at a field's values, so all the rules share one slot. A group-by
+        field or counted field must then have one UDM name for all of them.
+        """
+        if (output_format or self.default_format) != "yara_l":
+            raise SigmaFeatureNotSupportedByBackendError(
+                "Correlation rules can be converted only to YARA-L rules, because UDM search can't count or compare "
+                "events over time: use the output format yara_l"
+            )
+        if getattr(self, "last_processing_pipeline", None) is None:
+            self.init_processing_pipeline(output_format)
+        asked = checked_correlation(rule)
+        for base in asked.rules:
+            self._check_converted(base)
+        slots = (_Slot(1, tuple(range(len(asked.rules)))),)
+        groups: dict[tuple[str, ...], _Group] = {}
+        for entry in asked.group_by:
+            fields = tuple(self._group_field(asked, entry, slot) for slot in slots)
+            # Two entries that are the same field everywhere (User and TargetUserName, say) group by it once.
+            groups.setdefault(fields, _Group(entry, fields))
+        counted = self._counted_field(asked, asked.field, slots[0]) if asked.field is not None else None
+        check_reachable(asked.type, asked.op, asked.count, counted[1] if counted is not None else None)
+        own_fields = dict.fromkeys(
+            (slot.number, name)
+            for slot in slots
+            for position in slot.positions
+            for name in self._names_from_pipeline(asked.rules[position].rule, asked.fields)
+        )
+        return _CorrelationPlan(asked, slots, tuple(groups.values()), counted, tuple(own_fields))
+
+    def _check_converted(self, base: BaseRule) -> None:
+        """Refuse a rule that has no query of its own, or whose queries aren't what the backend writes for it.
+
+        The correlation rule's query is written again from the base rule's condition (_slot_queries), so a base query
+        that a conversion callback changed or left out would be lost without a word.
+        """
+        stored = base.rule._conversion_result
+        if stored is None:
+            raise SigmaTransformationError(
+                f"The rule {base.label!r}, which the correlation rule refers to, couldn't be converted"
+            )
+        if not stored:
+            raise SigmaTransformationError(
+                f"The rule {base.label!r}, which the correlation rule refers to, has no query"
+            )
+        if [query for query, _ in self._slot_queries(base.rule, 1)] != stored:
+            raise SigmaTransformationError(
+                f"The query of the rule {base.label!r}, which the correlation rule refers to, isn't what the SecOps "
+                "backend wrote in the yara_l format, so it can't be used in a correlation rule: a conversion callback "
+                "must leave it unchanged"
+            )
+
+    def _names_from_pipeline(self, base: SigmaRule, names: Sequence[str]) -> list[str]:
+        """The names the pipeline gives fields in the rule base, without the event variable.
+
+        A Sigma field can have another UDM name for each log source, so the pipeline is run on a copy of the base rule
+        that lists the names in its fields. pySigma maps that list as it maps detection fields
+        (FieldMappingTransformationBase in sigma/processing/transformations/base.py, pySigma 2.5.0). The copy keeps
+        everything a pipeline step's condition can look at, such as level and tags, and the event source the pipeline
+        recorded for the base rule, which its event IDs may have decided. It has the log source from before the
+        pipeline, and an empty detection in place of the base rule's, which the pipeline has already changed.
+
+        This resets the pipeline's state, which pySigma's next conversion resets anyway.
+        """
+        if not names:
+            return []
+        probe = copy.copy(base)
+        probe.fields = list(names)
+        probe.logsource = cast(SigmaLogSource, getattr(base, _LOG_SOURCE_ATTRIBUTE, base.logsource))
+        probe.detection = SigmaDetections({"probe": SigmaDetection([SigmaDetectionItem(None, [], [])])}, ["probe"])
+        probe.custom_attributes = dict(base.custom_attributes)
+        probe.applied_processing_items = set()
+        self.last_processing_pipeline.apply(probe)
+        for name in probe.fields:
+            if not name.startswith(EVENT_VARIABLE_PREFIX):
+                raise SigmaTransformationError(
+                    f"The pipeline gave the field name {name!r} without the event variable {EVENT_VARIABLE_PREFIX!r}, "
+                    "so it can't be used in a correlation rule"
+                )
+        return [strip_event_variable(name) for name in probe.fields]
+
+    def _group_field(self, asked: CorrelationInput, entry: str, slot: _Slot) -> str:
+        """The UDM field a group-by entry stands for in the slot's rules, which must be the same in all of them."""
+        found: dict[str, str] = {}
+        for position in slot.positions:
+            base = asked.rules[position]
+            name: str | None = entry
+            described = f"The group-by field {entry!r}"
+            if entry in asked.aliases:
+                name = asked.aliases[entry][position]
+                if name is None:
+                    raise SigmaTransformationError(f"The alias {entry!r} names no field for the rule {base.label!r}")
+                described = f"The field {name!r} of the alias {entry!r}"
+            use = FieldUse(name, f"{described} (in the rule {base.label!r})")
+            # One field at a time, so a field with several names can't be mistaken for several fields.
+            field = grouping_field(use, self._names_from_pipeline(base.rule, [name]), self.udm_schema)
+            found.setdefault(field, base.label)
+        return self._same_field(f"The group-by field {entry!r}", found)
+
+    def _counted_field(self, asked: CorrelationInput, name: str, slot: _Slot) -> tuple[str, UDMFieldType]:
+        """The UDM field the condition's field stands for in the slot's rules, the same in all of them, and its type."""
+        found: dict[str, str] = {}
+        types: dict[str, UDMFieldType] = {}
+        for position in slot.positions:
+            base = asked.rules[position]
+            use = FieldUse(name, f"The condition's field {name!r} (in the rule {base.label!r})")
+            names = self._names_from_pipeline(base.rule, [name])
+            field, types[field] = counted_field(use, names, self.udm_schema, asked.type)
+            found.setdefault(field, base.label)
+        field = self._same_field(f"The condition's field {name!r}", found)
+        return field, types[field]
+
+    @staticmethod
+    def _same_field(described: str, found: dict[str, str]) -> str:
+        """The only key of found, which maps each UDM field to a rule it was found in, or raise."""
+        if len(found) > 1:
+            listed = " and ".join(f"{field} in {label!r}" for field, label in found.items())
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"{described} is a different UDM field in different rules ({listed}), and this correlation type counts "
+                "the events of all its rules together, so it needs one field"
+            )
+        (field,) = found
+        return field
+
+    @contextmanager
+    def _writing_event(self, number: int) -> Iterator[None]:
+        """Have _field_text write $event<number> for the time of a with block, whatever happens in it."""
+        previous = self._event_number
+        self._event_number = number
+        try:
+            yield
+        finally:
+            self._event_number = previous
+
+    def _slot_queries(self, base: SigmaRule, number: int) -> list[tuple[str, bool]]:
+        """Write the queries of a rule that has been converted, one for each of its conditions, for $event<number>.
+
+        Each comes with whether the backend proved that it has no OR outside parentheses. The conditions are written
+        again from the condition tree, not from the rule's stored query text, in which a value could look like a
+        field name. The base rule's own stored result and recorded query texts stay as they are.
+        """
+        queries: list[tuple[str, bool]] = []
+        states = base.get_conversion_states()
+        with self._writing_event(number), separate_record(base):
+            for condition, old_state in zip(base.detection.parsed_condition, states, strict=True):
+                state = ConversionState(processing_state=dict(old_state.processing_state))
+                written = self.convert_condition(condition.parsed, state)
+                if written is None:
+                    continue
+                query = self.finish_query(base, written, state)
+                queries.append((query, has_no_bare_or(base, query)))
+        return queries
+
+    def _slot_lines(self, asked: CorrelationInput, slot: _Slot) -> list[str]:
+        """Write the events: lines that make $event<slot.number> an event any of the slot's rules matches.
+
+        One query gets the lines an ordinary rule has (event_lines). Several, from several rules or from one with
+        several conditions, are joined with OR on one line, each with its rule's event types (alternatives_line).
+        """
+        variable = event_variable(slot.number)
+        alternatives: list[tuple[str | None, str, bool]] = []
+        for position in slot.positions:
+            base = asked.rules[position].rule
+            types: str | None = None
+            # The base rule's own event types, written under the same condition as for the rule itself: the
+            # prepend_metadata option in the state its conversion kept.
+            if base.get_conversion_states()[0].processing_state.get("prepend_metadata") is True:
+                types = PrependMetadataPostprocessingTransformation.event_type_condition(base, slot.number)
+            alternatives += [(types, query, no_bare_or) for query, no_bare_or in self._slot_queries(base, slot.number)]
+        if len(alternatives) > 1:
+            return [alternatives_line(variable, [(types, query) for types, query, _ in alternatives])]
+        [(types, query, no_bare_or)] = alternatives
+        return event_lines(variable, types, query, no_bare_or)
+
+    def convert_correlation_rule_from_template(
+        self, rule: SigmaCorrelationRule, correlation_type: SigmaCorrelationTypeLiteral, method: str
+    ) -> list[Any]:
+        """Build the sections of a correlation rule from the plan convert_correlation_rule made.
+
+        Every convert_correlation_<type>_rule method of pySigma's TextQueryBackend calls this one (sigma/conversion/
+        base.py, pySigma 2.5.0). pySigma's templates aren't used: they paste the stored text of the base queries, which
+        always has the variable $event1, and use the field names of the correlation rule's own pipeline pass. The
+        text is recorded on the rule, and YaraLPostprocessingTransformation accepts only that text.
+
+        rule.fields is set to the names its fields have in the base rules, for the meta: "fields" line, because the
+        pipeline pass has mapped them without a log source.
+        """
+        plan = self._correlation_plan
+        if plan is None:
+            raise SigmaFeatureNotSupportedByBackendError(
+                "A correlation rule can be converted only through convert() or convert_correlation_rule()"
+            )
+        self.check_correlation_referenced_queries_length(rule)
+        rule.fields = [f"{event_variable(number)}.{name}" for number, name in plan.fields]
+        body = self._correlation_sections(plan, rule.level)
+        record_correlation_body(rule, body)
+        return [body]
+
+    def _correlation_sections(self, plan: _CorrelationPlan, level: object) -> str:
+        """Lay out events:, match:, outcome: and condition: for a correlation rule.
+
+        - events: has each slot's lines, for value_count a line that leaves out events without the field, and a line
+          for each group-by field that gives its value to a placeholder.
+        - match: groups by the placeholders over the timespan.
+        - outcome: has the risk score, the counted value, and the fields the base rules and the correlation rule list,
+          except the group-by fields, as far as MAX_OUTCOME_VARIABLES allows. A group-by field is in every result.
+        - condition: compares the number of events or the counted value.
+
+        Placeholders and outcome variables are both written $name, so their names are all kept apart.
+        """
+        asked = plan.asked
+        taken = {"risk_score", *(name for name, _ in AGGREGATES.values())}
+        placeholders = [placeholder_name(group.entry, taken) for group in plan.groups]
+        events: list[str] = []
+        for index, slot in enumerate(plan.slots):
+            events += self._slot_lines(asked, slot)
+            if plan.counted is not None and asked.type is SigmaCorrelationType.VALUE_COUNT:
+                field, field_type = plan.counted
+                events.append(field_is_set_line(slot.number, field, field_type.kind == "number"))
+            events += [
+                placeholder_line(name, slot.number, group.fields[index])
+                for name, group in zip(placeholders, plan.groups, strict=True)
+            ]
+        outcome: list[str] = []
+        if isinstance(level, SigmaLevel):
+            outcome.append(risk_score_line(level, aggregated=True))
+        if plan.counted is None:
+            condition = event_count_condition(1, asked.op, asked.count)
+        else:
+            outcome.append(aggregate_line(asked.type, 1, plan.counted[0]))
+            condition = aggregate_condition(asked.type, 1, asked.op, asked.count)
+        listed = [
+            (slot.number, strip_event_variable(name))
+            for slot in plan.slots
+            for position in slot.positions
+            for name in asked.rules[position].rule.fields
+        ]
+        grouped = [(slot.number, group.fields[index]) for index, slot in enumerate(plan.slots) for group in plan.groups]
+        room = MAX_OUTCOME_VARIABLES - len(outcome)
+        outcome += outcome_field_lines([*listed, *plan.fields], room, taken, left_out=grouped)
+        return sections_text(events, [condition], match=[match_line(placeholders, asked.window)], outcome=outcome)
 
     def convert_value_re(self, r: SigmaRegularExpression, state: ConversionState) -> str:
         r"""Write a |re pattern for the /.../ literal without changing what it matches.
@@ -703,11 +1084,32 @@ class SecOpsBackend(TextQueryBackend):
 
         The value writers (this backend's and pySigma 2.2.0's) pass field names through this
         method for every condition type except CIDR, including both fields of a field reference
-        (fieldref). The CIDR conversion writes the field name directly, so
+        (fieldref). The CIDR conversion writes the field name through _field_text directly, so
         _field_written checks the name itself before dispatching.
         """
         self._check_field_name(field_name)
-        return super().escape_and_quote_field(field_name)
+        return self._field_text(super().escape_and_quote_field(field_name))
+
+    def _field_text(self, field_name: str) -> str:
+        """Put the event variable being written into a field name: the only place that decides it in a query.
+
+        In an ordinary conversion this returns the name as it is, in both formats: the yara_l pipeline has already put
+        $event1. in front of it. While a correlation rule's queries are written (_writing_event), that prefix is
+        replaced by $event<n>., and a name without it raises, because the field would belong to no event. So a name
+        must go through here only once.
+
+        Everything that writes a field name into a query calls this: escape_and_quote_field, and
+        convert_condition_field_eq_val_cidr for its template. Before that, names keep $event1., which the schema
+        lookups and _member_fields expect.
+        """
+        if self._event_number is None:
+            return field_name
+        if not field_name.startswith(EVENT_VARIABLE_PREFIX):
+            raise SigmaTransformationError(
+                f"The field name {field_name!r} has no event variable {EVENT_VARIABLE_PREFIX!r}, so it can't be used "
+                "in a correlation rule"
+            )
+        return event_field(self._event_number, strip_event_variable(field_name))
 
     def convert_condition_field_eq_val(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState, negated: bool = False
@@ -1860,7 +2262,7 @@ class SecOpsBackend(TextQueryBackend):
                 "write into a query",
                 source=source,
             )
-        return self.cidr_expression.format(field=cond.field, value=str(cidr.network))
+        return self.cidr_expression.format(field=self._field_text(cond.field), value=str(cidr.network))
 
     _KEYWORD_ERROR: ClassVar[str] = (
         "Keyword searches (values without a field name) aren't supported by the SecOps backend"

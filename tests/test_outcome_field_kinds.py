@@ -20,7 +20,7 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 # Every file that describes the outcome field kinds, with the number of descriptions in it. A new description must
 # use the fixed sentence and be counted here; test_no_description_outside_the_listed_places finds one that isn't.
 PLACES: dict[str, int] = {
-    # the comment above _OUTCOME_FIELD_KINDS, the YaraLPostprocessingTransformation docstring, _outcome_lines
+    # the comment above _OUTCOME_FIELD_KINDS, the YaraLPostprocessingTransformation docstring, outcome_field_lines
     "sigma/pipelines/secops/postprocessing.py": 3,
     # the outcome: part of "YARA-L rule layout"
     "docs/usage.md": 1,
