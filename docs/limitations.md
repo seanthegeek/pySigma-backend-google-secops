@@ -29,3 +29,15 @@ around them.
   needs the regular expression form on the same page, `in regex %table.column`. The backend doesn't write such a
   lookup itself yet ([#155](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/155)). UDM search has no
   known limit, so the default format has no check.
+- **A match window is from 1 minute to 48 hours.** Google's
+  [match section page](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax) gives these limits, so a
+  [correlation rule](correlation-rules.md) with a shorter or longer `timespan` is refused.
+- **A match variable's zero values are filtered out.** The same page says SecOps "implicitly filters out zero values
+  for all placeholders that are used in the match section", so events without a value for a group-by field are not
+  counted.
+- **A condition compares whole numbers only.** A SecOps tenant compiled `> 500` and rejected `> 500.5`
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), checks T5 and C5).
+- **`or` and "N of" work between two events only.** On a SecOps tenant, a rule with two events compiled `or` and
+  `and !` in `condition:`, and one with three events compiled neither `or` nor `2 of`
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), check C6). The backend doesn't write
+  either form yet ([#173](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/173)).

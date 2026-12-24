@@ -3,11 +3,12 @@
 pySigma collects only SigmaError when `collect_errors` is on, which is what sigma-cli's `-s` option uses to skip a
 rule (pySigma 2.4.1, sigma/conversion/base.py, the `except SigmaError` handlers in `convert_rule` and
 `convert_correlation_rule`). Since 2.4.1, pySigma raises SigmaFeatureNotSupportedByBackendError itself for what it
-can't write (a field reference, a correlation rule), and that error is also a NotImplementedError. The backend's own
-plain NotImplementedError raises (a keyword, a negated event type, a negated query expression) are translated by
-`SecOpsBackend.convert_rule` into the same error type, with the original as its cause. An error pySigma already
-raised passes through unchanged, so a rule file is named once. The tests compare whole messages and whole queries,
-in both output formats.
+can't write (a field reference), and that error is also a NotImplementedError. The backend's own plain
+NotImplementedError raises (a keyword, a negated event type, a negated query expression) are translated by
+`SecOpsBackend.convert_rule` into the same error type, with the original as its cause. For a correlation rule,
+`SecOpsBackend.convert_correlation_rule` raises the error type directly, and adds the file and collects it itself. An
+error that already has that type passes through unchanged, so a rule file is named once. The tests compare whole
+messages and whole queries, in both output formats.
 """
 
 from dataclasses import dataclass
@@ -51,16 +52,29 @@ NEGATED_EVENT_TYPE_ERROR = (
 )
 # Where each BAD_RULES error is raised: "backend" for the backend's own plain NotImplementedError, which
 # convert_rule translates (so the error's cause is that NotImplementedError), "pysigma" for an error pySigma raises as
-# a SigmaFeatureNotSupportedByBackendError itself (so it has no cause).
+# a SigmaFeatureNotSupportedByBackendError itself, and "direct" for one the backend raises as that type (so neither
+# has a cause).
 ORIGIN = {
     "b_keyword.yml": "backend",
     "c_fieldref.yml": "pysigma",
     "d_negated_event_type.yml": "backend",
     "e_bool.yml": "pysigma",
     "f_negated_expression.yml": "backend",
-    "g_correlation.yml": "pysigma",
+    "g_correlation.yml": "direct",
 }
-BAD_RULES: dict[str, tuple[str, str]] = {
+# The backend refuses every correlation rule in the default format, and this one's type in yara_l.
+CORRELATION_ERRORS = {
+    "default": (
+        "The SecOps backend converts correlation rules only to YARA-L rules, not to UDM searches: use the output format "
+        "yara_l"
+    ),
+    "yara_l": (
+        "The correlation type value_percentile can't be converted: YARA-L has no percentile function. value_median is "
+        "the 50th percentile"
+    ),
+}
+# Each rule and its message, the same in both formats or one for each.
+BAD_RULES: dict[str, tuple[str, str | dict[str, str]]] = {
     "b_keyword.yml": (
         """
 title: keyword
@@ -123,13 +137,13 @@ detection:
 ---
 title: corr
 correlation:
-  type: event_count
+  type: value_percentile
   rules: [base_rule]
   group-by: [User]
   timespan: 5m
-  condition: {gte: 5}
+  condition: {gte: 5, field: CommandLine, percentile: 95}
 """,
-        "Backend does not support correlation rules.",
+        CORRELATION_ERRORS,
     ),
 }
 UNMAPPED_FIELD_RULE = """
@@ -141,7 +155,12 @@ detection:
 """
 
 
-_CAUSES: dict[str, type[Exception] | None] = {"backend": NotImplementedError, "pysigma": None}
+_CAUSES: dict[str, type[Exception] | None] = {"backend": NotImplementedError, "pysigma": None, "direct": None}
+
+
+def _message(name: str, output_format: str) -> str:
+    message = BAD_RULES[name][1]
+    return message if isinstance(message, str) else message[output_format]
 
 
 def _cause_type(error: BaseException) -> type[BaseException] | None:
@@ -238,11 +257,11 @@ def test_a_directory_run_skips_each_unsupported_rule_and_converts_the_rest(tmp_p
     assert queries == GOOD_QUERY[output_format]
     collected = {Path(str(rule.source)).name: error for rule, error in backend.errors}
     assert sorted(collected) == sorted(["a_unmapped.yml", *BAD_RULES])
-    for name, (_, message) in BAD_RULES.items():
+    for name in BAD_RULES:
         error = collected[name]
         assert type(error) is SigmaFeatureNotSupportedByBackendError
         assert error.source is not None and error.source.path == tmp_path / name
-        assert str(error) == f"{message} in {tmp_path / name}"
+        assert str(error) == f"{_message(name, output_format)} in {tmp_path / name}"
         assert _cause_type(error) is _CAUSES[ORIGIN[name]]
     # An error that was already a SigmaError keeps its own type.
     unmapped = collected["a_unmapped.yml"]
@@ -258,13 +277,12 @@ def test_a_directory_run_skips_each_unsupported_rule_and_converts_the_rest(tmp_p
 def test_without_collect_errors_the_error_is_raised_with_its_origin_as_its_cause(
     tmp_path: Path, name: str, output_format: str
 ):
-    text, message = BAD_RULES[name]
-    _write(tmp_path, {name: text})
+    _write(tmp_path, {name: BAD_RULES[name][0]})
     backend = _backend()
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         backend.convert(SigmaCollection.load_ruleset([tmp_path]), output_format)
     assert type(excinfo.value) is SigmaFeatureNotSupportedByBackendError
-    assert str(excinfo.value) == f"{message} in {tmp_path / name}"
+    assert str(excinfo.value) == f"{_message(name, output_format)} in {tmp_path / name}"
     assert _cause_type(excinfo.value) is _CAUSES[ORIGIN[name]]
     assert backend.errors == []
 
@@ -362,13 +380,13 @@ def test_a_correlation_rule_is_reported_through_convert(output_format: str):
     text = BAD_RULES["g_correlation.yml"][0]
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         _backend().convert(SigmaCollection.from_yaml(text), output_format)
-    assert str(excinfo.value) == "Backend does not support correlation rules."
-    # pySigma raises this itself, so it has no cause (the backend doesn't override convert_correlation_rule).
+    assert str(excinfo.value) == CORRELATION_ERRORS[output_format]
+    # The backend raises this error type directly, so it has no cause.
     assert excinfo.value.__cause__ is None
 
     collecting = _backend(collect_errors=True)
     assert collecting.convert(SigmaCollection.from_yaml(text), output_format) == []
-    assert [str(error) for _, error in collecting.errors] == ["Backend does not support correlation rules."]
+    assert [str(error) for _, error in collecting.errors] == [CORRELATION_ERRORS[output_format]]
 
 
 @FORMATS

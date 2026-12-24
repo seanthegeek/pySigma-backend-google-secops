@@ -1,0 +1,243 @@
+"""The checker of whole YARA-L rules (tests/yara_l_checker.py) finds each problem it is there for.
+
+GOOD is a rule without problems that has every section, two events, and strings and regular expressions with text that
+looks like rule syntax. Each test changes one part of it and expects exactly the problems that change makes.
+"""
+
+import pytest
+
+from tests import correlation_helpers
+from tests.correlation_helpers import LOGIN, NETWORK, collection, correlation, new_backend
+from tests.yara_l_checker import UnreadableRule, event_query, rule_problems
+
+GOOD = r"""rule sigma_good {
+  meta:
+    rule_name = "Good } condition: $event9"
+    description = "a \" // b"
+
+  events:
+    ($event1.metadata.event_type = "USER_LOGIN" OR $event1.metadata.event_type = "USER_LOGOUT")
+    $event1.target.url = /\$event3\.x|\/\/ OR $y/ nocase AND $event1.target.hostname != "$event4.x \" OR // $z"
+    $group_ip = $event1.principal.ip
+    (NOT net.ip_in_range_cidr($event2.principal.ip, "10.0.0.0/8"))
+    ($event2.security_result.risk_score > 5.5 AND $event2.principal.hostname in %list.name)
+    $group_ip = $event2.target.ip
+    $event1.metadata.event_timestamp.seconds <= $event2.metadata.event_timestamp.seconds
+
+  match:
+    $group_ip over 5m
+
+  outcome:
+    $risk_score = max(80)
+    $sent = window.avg($event1.network.sent_bytes, true)
+    $field_ip = array_distinct($event2.principal.ip)
+
+  condition:
+    $event1 and #event2 >= 3 and $sent > 500
+}"""
+
+
+def _changed(old: str, new: str) -> str:
+    assert GOOD.count(old) == 1, old
+    return GOOD.replace(old, new)
+
+
+def test_a_good_rule_has_no_problems():
+    assert rule_problems(GOOD) == []
+
+
+def test_an_ordinary_rule_has_no_problems():
+    assert rule_problems(
+        'rule a_b {\n  meta:\n    a = "b"\n\n  events:\n    $event1.target.port = 1\n\n'
+        "  outcome:\n    $risk_score = 80\n\n  condition:\n    $event1\n}"
+    ) == []  # fmt: skip
+
+
+MATCH = "  match:\n    $group_ip over 5m\n\n"
+OUTCOME = GOOD[GOOD.index("  outcome:") : GOOD.index("  condition:")]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "problems"),
+    [
+        pytest.param(
+            MATCH + OUTCOME,
+            OUTCOME + MATCH,
+            ["the sections are meta, events, outcome, match, condition"],
+            id="sections-out-of-order",
+        ),
+        pytest.param(
+            MATCH,
+            MATCH + MATCH,
+            ["the sections are meta, events, match, match, outcome, condition"],
+            id="section-twice",
+        ),
+        pytest.param(
+            "  condition:\n    $event1 and #event2 >= 3 and $sent > 500\n",
+            "",
+            ["the sections are meta, events, match, outcome"],
+            id="section-missing",
+        ),
+        pytest.param("    $group_ip over 5m\n", "", ["match: has no lines"], id="empty-section"),
+        pytest.param(
+            "$group_ip over",
+            "$group_ip, $group_ip over",
+            ["$group_ip is matched twice"],
+            id="matched-twice",
+        ),
+        pytest.param(
+            "$group_ip over",
+            "$group_ip, $other over",
+            ["$other is given a field of $event1 0 times", "$other is given a field of $event2 0 times"],
+            id="match-variable-not-declared",
+        ),
+        pytest.param(
+            "    $group_ip = $event2.target.ip\n",
+            "",
+            ["$group_ip is given a field of $event2 0 times"],
+            id="event-not-joined",
+        ),
+        pytest.param(
+            "    $group_ip = $event2.target.ip\n",
+            "    $group_ip = $event2.target.ip\n    $group_ip = $event2.principal.ip\n",
+            ["$group_ip is given a field of $event2 2 times"],
+            id="joined-twice",
+        ),
+        pytest.param(
+            "$group_ip = $event2.target.ip",
+            "$group_ip = $event2.target.ip OR $group_ip = $event2.principal.ip",
+            [
+                "$group_ip is used inside an OR",
+                "$group_ip is used inside an OR",
+                "$group_ip is given a field of $event2 0 times",
+            ],
+            id="assigned-inside-an-or",
+        ),
+        pytest.param(
+            "$group_ip = $event2.target.ip",
+            "($group_ip = $event2.target.ip)",
+            ["$group_ip is used in a longer line", "$group_ip is given a field of $event2 0 times"],
+            id="assigned-in-parentheses",
+        ),
+        pytest.param(
+            "$event2.principal.hostname in",
+            "$event1.principal.hostname in",
+            [
+                "a line is about several events: ($event2.security_result.risk_score > 5.5 AND "
+                "$event1.principal.hostname in %list.name)"
+            ],
+            id="a-line-about-two-events",
+        ),
+        pytest.param(
+            "$event1.metadata.event_timestamp.seconds <= $event2.metadata.event_timestamp.seconds",
+            "$event1.metadata.event_timestamp.seconds <= $event3.metadata.event_timestamp.seconds",
+            ["$group_ip is given a field of $event3 0 times", "$event3 isn't named in condition:"],
+            id="an-event-only-in-the-order",
+        ),
+        pytest.param(
+            "$event1 and #event2 >= 3", "#event2 >= 3", ["$event1 isn't named in condition:"], id="event-not-needed"
+        ),
+        pytest.param(
+            "$event1 and #event2",
+            "$event1 and $event3 and #event2",
+            ["$event3 is used in condition: but not declared"],
+            id="condition-variable-not-declared",
+        ),
+        pytest.param(
+            "$field_ip = array", "$sent = array", ["$sent is declared twice in outcome:"], id="outcome-variable-twice"
+        ),
+        pytest.param(
+            "$field_ip = array",
+            "$group_ip = array",
+            ["$group_ip is declared in events: and in outcome:"],
+            id="outcome-variable-is-a-placeholder",
+        ),
+        pytest.param(
+            "array_distinct($event2.",
+            "array_distinct($event3.",
+            ["$event3 is used in outcome: but not declared before"],
+            id="outcome-event-not-declared",
+        ),
+        pytest.param(
+            "max(80)",
+            "max($field_ip)",
+            ["$field_ip is used in outcome: but not declared before"],
+            id="outcome-variable-used-before",
+        ),
+        pytest.param(
+            "$risk_score = max(80)",
+            "max(80)",
+            ["a line of outcome: declares nothing: max(80)"],
+            id="outcome-line-without-a-variable",
+        ),
+        pytest.param(
+            "max(80)", "80", ["$risk_score isn't an aggregation in a rule with a match: section"], id="not-aggregated"
+        ),
+        pytest.param(
+            "    $risk_score = max(80)\n",
+            "".join(f"    $a_{number} = max(1)\n" for number in range(19)),
+            ["outcome: has 21 variables, more than 20"],
+            id="too-many-outcome-variables",
+        ),
+        pytest.param("> 500", "> 500.0", ["500.0 isn't a whole number"], id="fraction-in-the-condition"),
+        pytest.param("max(80)", "max(80.5)", ["80.5 isn't a whole number"], id="fraction-in-the-outcome"),
+        pytest.param(
+            "$event1 and #event2 >= 3",
+            "($event1 and #event2 >= 3",
+            ["the parentheses don't match: ($event1 and #event2 >= 3 and $sent > 500"],
+            id="open-parenthesis",
+        ),
+        pytest.param(
+            "$event1 and #event2 >= 3",
+            ")$event1( and #event2 >= 3",
+            ["the parentheses don't match: )$event1( and #event2 >= 3 and $sent > 500"],
+            id="closed-before-opened",
+        ),
+    ],
+)
+def test_each_problem_is_found(old: str, new: str, problems: list[str]):
+    assert rule_problems(_changed(old, new)) == problems
+
+
+def test_20_outcome_variables_are_allowed():
+    more = "".join(f"    $a_{number} = max(1)\n" for number in range(18))
+    assert rule_problems(_changed("    $risk_score = max(80)\n", more)) == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("rule sigma_good {", "rule {", "The rule doesn't start with 'rule <name> {' and end with '}': 'rule {'"),
+        ("  meta:\n", '  a = "b"\n  meta:\n', "A line before the first section: 'a = \"b\"'"),
+        ("max(80)", "max(80) // x", "Can't read '// x'"),
+        ("max(80)", "max(80) /* x", "Can't read '/* x'"),
+        ("max(80)", "max(-80)", "Can't read '-80)'"),
+        ('"10.0.0.0/8"', '"10.0.0.0/8', "Can't read '\"10.0.0.0/8))'"),
+        ("500\n}", "500\n}\n", "The rule doesn't start with 'rule <name> {' and end with '}': 'rule sigma_good {'"),
+    ],
+)
+def test_text_that_isnt_a_rule_is_refused(old: str, new: str, message: str):
+    with pytest.raises(UnreadableRule) as excinfo:
+        rule_problems(_changed(old, new))
+    assert str(excinfo.value) == message
+
+
+def test_the_query_of_an_event_leaves_out_the_other_event_and_the_joins():
+    assert event_query(GOOD, 2) == (
+        '((NOT net.ip_in_range_cidr($event2.principal.ip, "10.0.0.0/8"))) AND '
+        "(($event2.security_result.risk_score > 5.5 AND $event2.principal.hostname in %list.name))"
+    )
+
+
+def test_the_correlation_tests_check_every_rule_they_convert(monkeypatch: pytest.MonkeyPatch):
+    checked: list[str] = []
+
+    def problems(rule: str) -> list[str]:
+        checked.append(rule)
+        return ["broken"] if "sigma_correlated" in rule else []
+
+    monkeypatch.setattr(correlation_helpers, "rule_problems", problems)
+    [network] = new_backend().convert(collection(NETWORK), "yara_l")
+    with pytest.raises(AssertionError):
+        new_backend().convert(collection(LOGIN, correlation()), "yara_l")
+    assert len(checked) == 2 and checked[0] == network

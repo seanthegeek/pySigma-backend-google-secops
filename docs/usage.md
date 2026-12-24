@@ -17,7 +17,7 @@ sigma convert -t secops -p secops_udm -f yara_l -s ~/sigma/rules
 
 With `-s`, sigma-cli skips each rule that fails with a pySigma error, such as one with a field the pipeline can't map
 to a UDM field, lists it, and converts the rest. That includes a rule that uses a feature the backend can't express
-(keywords, field references, correlation rules): the backend reports it as a
+(keywords, field references, some [correlation rules](correlation-rules.md)): the backend reports it as a
 `SigmaFeatureNotSupportedByBackendError`, which sigma-cli skips like any other pySigma error. When you convert in
 Python with `collect_errors` on, `backend.errors` can hold a `SigmaCorrelationRule` as well as a `SigmaRule`.
 
@@ -147,7 +147,9 @@ rejects, is an error that suggests a SecOps data table for long value lists (see
 The sections come in this order: `meta:`, `events:`, `outcome:` and `condition:`, with a blank line between them.
 `outcome:` is left out when it would have no lines, and it is only written in YARA-L; the `default` format has no
 equivalent. Google's [outcome section page](https://docs.cloud.google.com/chronicle/docs/yara-l/outcome-syntax)
-describes the section. Its lines are:
+describes the section. A [correlation rule](correlation-rules.md) also has a `match:` section, between `events:` and
+`outcome:`, and its `meta:`, `outcome:` and `condition:` lines differ as that page says. For a rule that isn't a
+correlation rule, the lines of `outcome:` are:
 
 1. `$risk_score = <score>`, from the rule's `level` (see "Risk scores" below). Only a level pySigma holds as one of
    its five `SigmaLevel` values gets a `$risk_score`. A rule with no `level`, or with a level held as text (an

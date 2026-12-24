@@ -5,8 +5,9 @@ The query side reads the text of a default-format query: field comparisons (`=`,
 quoted string, a /regular expression/ or a whole number, an optional `nocase`, `net.ip_in_range_cidr(field, "net")`,
 `AND`, `OR`, `NOT` and parentheses, where NOT binds tighter than AND and AND tighter than OR (the order Google's
 YARA-L expressions page gives). Anything else in the query raises UnsupportedQuery, so a change to the backend's
-output syntax fails the tests instead of passing unchecked. A field name may carry the YARA-L event variable
-`$event1.`, which both sides remove, so the text of a YARA-L events: line can be read too.
+output syntax fails the tests instead of passing unchecked. A field name may carry a YARA-L event variable, which both
+sides remove, so the text of a YARA-L events: line can be read too. It must be the variable the caller says the query
+is about (`$event1.` if the caller says nothing), so a query that names another event is refused.
 
 A grouped alias (such as hash or user) stands for several member fields. The callers name the aliases they use and
 their members (`aliases`); events hold the members' values. On the Sigma side a condition on an alias holds when it
@@ -222,8 +223,8 @@ _TOKEN = re.compile(
     (?P<lp>\()
     |(?P<rp>\))
     |(?P<kw>AND|OR|NOT)\b
-    |net\.ip_in_range_cidr\((?P<cf>(?:\$event1\.)?[A-Za-z_][\w.]*),\ "(?P<cv>[^"]*)"\)
-    |(?P<f>(?:\$event1\.)?[A-Za-z_][\w.]*)
+    |net\.ip_in_range_cidr\((?P<cf>(?:\$event[0-9]+\.)?[A-Za-z_][\w.]*),\ "(?P<cv>[^"]*)"\)
+    |(?P<f>(?:\$event[0-9]+\.)?[A-Za-z_][\w.]*)
     \ (?P<op>!=|<=|>=|=|<|>)\ (?P<v>"(?:[^"\\]|\\.)*"|/(?:[^/\\]|\\.)*/|-?\d+)(?P<nc>\ nocase)?
     )""",
     re.X,
@@ -232,12 +233,19 @@ _TOKEN = re.compile(
 _Node = Callable[[Event], bool]
 
 
-def _tokens(query: str) -> list[re.Match[str]]:
+def _without_variable(field: str) -> str:
+    return re.sub(r"^\$event[0-9]+\.", "", field)
+
+
+def _tokens(query: str, variable: str) -> list[re.Match[str]]:
     position, tokens = 0, []
     while query[position:].strip():
         match = _TOKEN.match(query, position)
         if match is None:
             raise UnsupportedQuery(f"Can't read the query at {query[position : position + 60]!r}")
+        name = match["cf"] or match["f"] or ""
+        if name.startswith("$") and not name.startswith(variable):
+            raise UnsupportedQuery(f"The query is about {variable!r}, but names {name!r}")
         tokens.append(match)
         position = match.end()
     return tokens
@@ -245,10 +253,8 @@ def _tokens(query: str) -> list[re.Match[str]]:
 
 def _compare(match: re.Match[str], event: Event) -> bool:
     if match["cf"]:
-        return ipaddress.ip_address(str(event[match["cf"].removeprefix(EVENT_VARIABLE)])) in ipaddress.ip_network(
-            match["cv"]
-        )
-    field = match["f"].removeprefix(EVENT_VARIABLE)
+        return ipaddress.ip_address(str(event[_without_variable(match["cf"])])) in ipaddress.ip_network(match["cv"])
+    field = _without_variable(match["f"])
     actual, operator, literal, nocase = event[field], match["op"], match["v"], bool(match["nc"])
     if literal == '""' and field in UNSET_ENUM_NAMES:
         raise UnsupportedQuery(
@@ -283,9 +289,10 @@ def _compare(match: re.Match[str], event: Event) -> bool:
     raise UnsupportedQuery(f"Operator {operator} on a string or regular expression in {match[0]!r}")
 
 
-def compile_query(query: str) -> _Node:
-    """Read the query text once and return a function that evaluates it on an event."""
-    tokens = _tokens(query)
+def compile_query(query: str, variable: str = EVENT_VARIABLE) -> _Node:
+    """Read the query text once and return a function that evaluates it on an event. variable is the only event variable
+    a field name may carry."""
+    tokens = _tokens(query, variable)
     position = 0
 
     def peek() -> re.Match[str] | None:
