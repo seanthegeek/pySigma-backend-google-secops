@@ -101,12 +101,14 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
         name all the rules once. A rule on its own may be repeated (`a and b and a`). A part may have `not` in front;
         then exactly one part must have none.
 
-      "At least k of N" for 1 < k < N, counts that need a rule not to match, and `or` or `not` over anything but rule
-      names (a `not` also takes several joined with `or`) are refused. SecOps accepts `or` and "N of" between events
+      "At least k of N" for 1 < k < N, counts that need a rule not to match, any other count that some of the numbers
+      from 1 to N meet and others don't (`neq: 2` of three), and `or` or `not` over anything but rule names (a `not`
+      also takes several joined with `or`) are refused. SecOps accepts `or` and "N of" between events
       only in a rule with two events (#55, C6), so the backend writes neither: rules joined with `or` share one slot
       and are written as `event_count` writes its rules (`alternatives_line`).
-    - For `temporal_ordered`, `_check_order` also refuses a condition one event can meet, and a group whose rules
-      aren't next to each other among all the rules, because a group takes one place in the order.
+    - For `temporal_ordered`, `_check_order` also refuses a condition that is one group of several rules with no
+      `not`, and a group whose rules aren't next to each other among all the rules, because a group takes one place in
+      the order.
     - `not` converts only in `temporal_ordered` (the maintainer's decision, #173). The absent rules must all come after,
       or all before, the required ones in the order of the rules, and `match_line` ties the window to the required
       event: `over 5m after $event1` or `over 5m before $event1` (`TemporalCondition.absent_before`). Never write `not`
@@ -664,7 +666,7 @@ third. Read the detail page, not only an overview, because overviews leave out e
     1,000,000 rule limit counts characters or UTF-8 bytes (M7 in #55; the backend counts characters, so a rule with
     non-ASCII text could pass it and be rejected by SecOps if SecOps counts bytes), whether
     an unparenthesised query line, with no `OR` outside parentheses, under an unparenthesised event-type line
-    compiles and gives the same results as the parenthesised form (#102), whether events join when their group values
+    compiles and gives the same results as the parenthesized form (#102), whether events join when their group values
     differ only in letter case (C9), and whether `$event1 and !$event2` with a window tied to `$event1` finds exactly
     the events without an `$event2` in that window (C13; all tracked in #55).
   - Settled on a SecOps tenant (#55): `!=` with a `/regex/` literal works in UDM search and YARA-L; an unanchored

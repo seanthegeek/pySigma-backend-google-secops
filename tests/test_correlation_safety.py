@@ -326,6 +326,20 @@ def test_values_like_variables_and_comments_in_the_second_rule_stay_as_they_are(
             "The condition has a str, which isn't a rule name",
         ),
         (CorrelationConditionAND([]), "The condition doesn't name the same rules as the correlation rule's rules"),
+        *(
+            (tree, f"The condition has a {kind} whose parts aren't a list")
+            for tree, kind in (
+                (CorrelationConditionAND(cast(Any, None)), "CorrelationConditionAND"),
+                (
+                    CorrelationConditionAND([SigmaRuleReference("login"), CorrelationConditionNOT(cast(Any, None))]),
+                    "CorrelationConditionNOT",
+                ),
+                (
+                    CorrelationConditionAND([SigmaRuleReference("login"), CorrelationConditionOR(cast(Any, None))]),
+                    "CorrelationConditionOR",
+                ),
+            )
+        ),
     ],
 )
 def test_a_temporal_condition_changed_after_the_rule_was_read_is_refused(parsed: Any, error: str):

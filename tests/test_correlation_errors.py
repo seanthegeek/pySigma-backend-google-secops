@@ -417,7 +417,7 @@ def test_some_but_not_all_of_three_rules_is_refused(type: str, condition: str):
 @pytest.mark.parametrize("type", ["temporal", "temporal_ordered"])
 @pytest.mark.parametrize(
     ("condition", "number_of_rules"),
-    [("eq: 1", 2), ("lt: 2", 2), ("lte: 1", 2), ("neq: 2", 2), ("eq: 2", 3), ("lte: 2", 3), ("neq: 2", 3)],
+    [("eq: 1", 2), ("lt: 2", 2), ("lte: 1", 2), ("neq: 2", 2), ("eq: 2", 3), ("lte: 2", 3), ("neq: 3", 3)],
 )
 def test_a_number_that_needs_a_rule_not_to_match_is_refused(type: str, condition: str, number_of_rules: int):
     names = ["login", "network", "process"][:number_of_rules]
@@ -428,6 +428,22 @@ def test_a_number_that_needs_a_rule_not_to_match_is_refused(type: str, condition
         f"The condition {condition} needs some of the correlation rule's {number_of_rules} rules not to match, and "
         f"the SecOps backend can't write that from a number: {ALL.format(number_of_rules)}{ANY[type]}. To "
         "name a rule that must not match, use temporal_ordered and a condition such as 'a and not b'",
+    )
+
+
+@pytest.mark.parametrize("type", ["temporal", "temporal_ordered"])
+@pytest.mark.parametrize(("condition", "number_of_rules"), [("neq: 2", 3), ("neq: 2", 4), ("neq: 3", 4)])
+def test_a_number_met_by_all_the_rules_but_not_by_every_smaller_number_is_refused(
+    type: str, condition: str, number_of_rules: int
+):
+    fourth = NETWORK.replace("name: network", "name: fourth")
+    names = ["login", "network", "process", "fourth"][:number_of_rules]
+    rule = correlation(type, f"[{', '.join(names)}]", condition=f"{{{condition}}}")
+    _check(
+        _error(*(LOGIN, NETWORK, PROCESS, fourth)[:number_of_rules], rule),
+        UNSUPPORTED,
+        f"The condition {condition} is met by some numbers of matching rules from 1 to {number_of_rules} and not by "
+        f"others, and the SecOps backend can't write that from a number: {ALL.format(number_of_rules)}{ANY[type]}",
     )
 
 
@@ -520,8 +536,33 @@ def test_not_with_several_parts_that_must_match_is_refused(type: str, condition:
         _error(LOGIN, NETWORK, PROCESS, correlation(type, "[login, network, process]", condition=condition)),
         UNSUPPORTED,
         "The condition has 'not' and 2 parts that must match, and the SecOps backend converts 'not' only with one part "
-        "that must match, a rule or several rules joined with 'or': leave out the other parts, or the parts with 'not'",
+        "that must match, a rule or several rules joined with 'or': remove the other parts, or the parts with 'not', "
+        "from the condition, and their rules from 'rules' if they are listed there",
     )
+
+
+@pytest.mark.parametrize(
+    ("type", "rules", "condition"),
+    [
+        # The other parts removed, then the parts with "not", each with and without a "rules" list.
+        ("temporal_ordered", "[login, process]", "login and not process"),
+        ("temporal_ordered", "null", "login and not process"),
+        ("temporal_ordered", "[login, network]", "login and network"),
+        ("temporal", "[login, network]", "login and network"),
+        ("temporal", "null", "login and network"),
+    ],
+)
+def test_the_advice_for_not_with_several_parts_converts(type: str, rules: str, condition: str):
+    used = [rule for name, rule in (("network", NETWORK), ("process", PROCESS)) if name in condition]
+    queries = collection(LOGIN, *used, correlation(type, rules, condition=condition))
+    assert len(new_backend().convert(queries, "yara_l")) == 1
+
+
+BOTH_SIDES = (
+    "The rules after 'not' must all come after the rules that must match, or all before them, in the order of the "
+    "correlation rule's 'rules', or of the names in the condition when it has no 'rules', because a YARA-L window "
+    "covers the time on one side of an event only: put them all on one side"
+)
 
 
 @pytest.mark.parametrize(
@@ -539,8 +580,16 @@ def test_absent_rules_that_arent_on_one_side_are_refused(rules: str, condition: 
     _check(
         _error(LOGIN, NETWORK, PROCESS, fourth, correlation("temporal_ordered", rules, condition=condition)),
         UNSUPPORTED,
-        "The rules after 'not' must all come after the rules that must match in the correlation rule's rules, or all "
-        "before them, because a YARA-L window covers the time on one side of an event only: list them all on one side",
+        BOTH_SIDES,
+    )
+
+
+def test_absent_rules_on_both_sides_of_the_names_in_a_condition_without_rules_are_refused():
+    condition = "not network and login and not process"
+    _check(
+        _error(LOGIN, NETWORK, PROCESS, correlation("temporal_ordered", "null", condition=condition)),
+        UNSUPPORTED,
+        BOTH_SIDES,
     )
 
 

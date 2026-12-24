@@ -216,8 +216,8 @@ $group_principal_ip = $event2.principal.ip
 
 - **In `temporal_ordered`, a group of rules joined with `or` takes one place in the order,** so its rules must be next
   to each other in `rules`. With `logon and (whoami or smb)`, `[logon, whoami, smb]` and `[smb, whoami, logon]` work
-  and `[whoami, logon, smb]` is refused. A condition that one event can meet, such as `gte: 1` or an `or` of all the
-  rules, leaves nothing to put in order and is refused: use `temporal`.
+  and `[whoami, logon, smb]` is refused. A condition without `not` that any one of several rules meets, such as
+  `gte: 1` or an `or` of all the rules, leaves nothing to put in order and is refused: use `temporal`.
 - **`or` works between rule names only.** `(a and b) or c` is refused, because SecOps accepts `or` between events only
   in a rule with two events ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), check C6).
   No condition is rewritten to an equal one: write a correlation rule for each side of such an `or` instead.
@@ -374,11 +374,12 @@ Each of these raises an error that says why:
 - a `temporal` condition with `not`, and a `temporal_ordered` one with `not` in front of anything but a rule or several
   rules joined with `or`, with no part or several parts that must match, or with rules after `not` on both sides of the
   part that must match;
-- a `temporal` or `temporal_ordered` condition that needs some but not all of the rules, such as `gte: 2` of three, or
-  that needs a number of rules not to match, such as `eq: 1`;
+- a `temporal` or `temporal_ordered` condition that needs some but not all of the rules, such as `gte: 2` of three,
+  that needs a number of rules not to match, such as `eq: 1`, or that some other numbers of matching rules meet and
+  others don't, such as `neq: 2` of three;
 - `or` between anything but rule names, and a rule named twice, except a rule on its own that is repeated with `and`;
-- in `temporal_ordered`, a condition one event can meet, and rules joined with `or` that aren't next to each other in
-  the order;
+- in `temporal_ordered`, a condition without `not` that any one of several rules meets, and rules joined with `or`
+  that aren't next to each other in the order;
 - no `group-by`, more than 20 `group-by` entries, or an entry whose name is longer than 58 characters;
 - field names with more than 10,000,000 characters in all. For each base rule, this counts the fields `group-by` and the
   condition name (for an alias, the field it stands for) and the first 100 of `fields`, each with `$event1.` in front.

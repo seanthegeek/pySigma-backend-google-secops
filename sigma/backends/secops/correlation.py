@@ -393,11 +393,25 @@ def _counted_rules(
             f"The condition {written} needs at least {met[0]} of the correlation rule's {number_of_rules} rules to "
             f"match, and SecOps accepts 'N of' between events only in a rule with two events: {instead}"
         )
+    if number_of_rules in met:
+        # All the rules may match, so it needs none of them not to match: "neq: 2" of three rules.
+        raise SigmaFeatureNotSupportedByBackendError(
+            f"The condition {written} is met by some numbers of matching rules from 1 to {number_of_rules} and not by "
+            f"others, and the SecOps backend can't write that from a number: {instead}"
+        )
     raise SigmaFeatureNotSupportedByBackendError(
         f"The condition {written} needs some of the correlation rule's {number_of_rules} rules not to match, and the "
         f"SecOps backend can't write that from a number: {instead}. To name a rule that must not match, use "
         "temporal_ordered and a condition such as 'a and not b'"
     )
+
+
+def _parts(item: CorrelationConditionItem) -> Sequence[object]:
+    """What one operator of a condition is about. A tree built in Python can hold anything there."""
+    parts: object = item.args
+    if not isinstance(parts, list | tuple):
+        raise SigmaTransformationError(f"The condition has a {type(item).__name__} whose parts aren't a list")
+    return parts
 
 
 def _flattened(tree: object, kind: type[CorrelationConditionItem]) -> list[object]:
@@ -408,7 +422,7 @@ def _flattened(tree: object, kind: type[CorrelationConditionItem]) -> list[objec
     while remaining:
         part = remaining.pop()
         if isinstance(part, kind):
-            remaining.extend(reversed(part.args))
+            remaining.extend(reversed(_parts(part)))
         else:
             parts.append(part)
     return parts
@@ -456,9 +470,10 @@ def _named_rules(tree: object, rules: tuple[BaseRule, ...]) -> TemporalCondition
     alone: set[str] = set()
     for part in _flattened(tree, CorrelationConditionAND):
         if isinstance(part, CorrelationConditionNOT):
-            if len(part.args) != 1:
+            negated = _parts(part)
+            if len(negated) != 1:
                 raise SigmaTransformationError("The condition has a 'not' that isn't about one part")
-            absent += _alternatives(part.args[0], _NOT_REFUSAL)
+            absent += _alternatives(negated[0], _NOT_REFUSAL)
             continue
         names = _alternatives(part, _OR_REFUSAL)
         if len(names) == 1:
@@ -475,8 +490,8 @@ def _named_rules(tree: object, rules: tuple[BaseRule, ...]) -> TemporalCondition
     if absent and len(required) > 1:
         raise SigmaFeatureNotSupportedByBackendError(
             f"The condition has 'not' and {len(required)} parts that must match, and the SecOps backend converts 'not' "
-            "only with one part that must match, a rule or several rules joined with 'or': leave out the other parts, "
-            "or the parts with 'not'"
+            "only with one part that must match, a rule or several rules joined with 'or': remove the other parts, or "
+            "the parts with 'not', from the condition, and their rules from 'rules' if they are listed there"
         )
     positions = {base.label: position for position, base in enumerate(rules)}
     return TemporalCondition(
@@ -499,7 +514,8 @@ def _check_named_once(names: Sequence[str], rules: tuple[BaseRule, ...]) -> None
 
 
 def _check_order(temporal: TemporalCondition, rules: tuple[BaseRule, ...]) -> None:
-    """Refuse a condition that leaves temporal_ordered nothing to put in order, or whose groups have no clear order.
+    """Refuse a condition that is one group of several rules with no "not", so that one event of any of them meets it
+    and temporal_ordered has no order to check, or a condition whose groups have no clear order.
 
     The order is the one of the rules ("the events appear in the order provided in the rule attribute", the
     specification's section on temporal_ordered), and a group takes one place in it. So the rules of a group must be
@@ -513,9 +529,9 @@ def _check_order(temporal: TemporalCondition, rules: tuple[BaseRule, ...]) -> No
         [group] = temporal.required
         if temporal.absent[0] < group[-1] and temporal.absent[-1] > group[0]:
             raise SigmaFeatureNotSupportedByBackendError(
-                "The rules after 'not' must all come after the rules that must match in the correlation rule's rules, "
-                "or all before them, because a YARA-L window covers the time on one side of an event only: list them "
-                "all on one side"
+                "The rules after 'not' must all come after the rules that must match, or all before them, in the order "
+                "of the correlation rule's 'rules', or of the names in the condition when it has no 'rules', because a "
+                "YARA-L window covers the time on one side of an event only: put them all on one side"
             )
         return
     if len(temporal.required) == 1 and len(temporal.required[0]) > 1:
