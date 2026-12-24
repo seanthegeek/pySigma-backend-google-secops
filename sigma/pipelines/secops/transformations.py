@@ -661,9 +661,11 @@ class _ConvertNamesToNumbersTransformation(DetectionItemTransformation):
                 continue
             plain = value.to_plain()
             # An exact type check: SigmaCasedString is a subclass of SigmaString, and it is rejected, not looked up.
-            # The other two clauses can't change an outcome today, because the table lookup rejects such a string
-            # anyway. They stay as a defence, so the lookup is never the only thing between a placeholder or non-ASCII
-            # text and the table.
+            # The parts clause can't change an outcome for either table: a wildcard or placeholder shows in the plain
+            # text as `*`, `?` or `%`, which no name or number has. It stays as a defence. The `isascii()` clause does
+            # matter for the DNS record types: the Kelvin sign (U+212A) lower-cases to `k`, so without it the Kelvin
+            # sign followed by `EY` would be looked up as `key`. No integrity level name or SID has a `k`, so it can't
+            # change an outcome there.
             is_plain = type(value) is SigmaString and all(isinstance(part, str) for part in value.s) and plain.isascii()
             if is_plain and _PLAIN_NUMBER.fullmatch(plain):
                 number = self._number_of(value)

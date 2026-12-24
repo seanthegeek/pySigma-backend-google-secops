@@ -79,8 +79,11 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             "QueryName": "network.dns.questions.name",
             "QueryResults": "network.dns.answers.data",
             "QueryStatus": "network.dns.response_code",
-            # Sigma's names for DNS logs (#98). Google's UDM field list calls `network.dns.answers.data` "the payload
-            # or response to the DNS question"; an answer's `name` is the name of the record's owner.
+            # Field names that SigmaHQ's DNS rules use (#98): the Sigma taxonomy names no fields for `category: dns`.
+            # `record_type` and `answer` come from the rule in `rules/network/dns`
+            # (`net_dns_susp_txt_exec_strings.yml`), and `answers` from its Zeek DNS rules. Google's UDM field list
+            # calls `network.dns.answers.data` "the payload or response to the DNS question"; an answer's `name` is the
+            # name of the record's owner.
             "record_type": "network.dns.questions.type",
             "answers": "network.dns.answers.data",
             "answer": "network.dns.answers.data",

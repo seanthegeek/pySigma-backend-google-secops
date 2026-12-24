@@ -1,11 +1,12 @@
 """Tests for sigma/pipelines/secops/dns_record_types.json, generated from IANA's registry of DNS record types.
 
 The bundled table is compared with a second source: the names and numbers on Google's Windows DNS parser page, in
-`tests/files/windows_dns_record_types_2026.json`. That page lists 89 names. The file holds the 83 that IANA's registry
-spells the same way. The other six are left out of it:
+`tests/files/windows_dns_record_types_2026.json`. That page lists 90 names. The file holds the 83 that IANA's registry
+spells the same way. The other seven are left out of it:
 
 - `IPSECKE`, `NSEC3PA`, `OPENPGP` and `AMTRELA` are cut-off spellings of IANA's `IPSECKEY` (45), `NSEC3PARAM` (51),
   `OPENPGPKEY` (61) and `AMTRELAY` (260);
+- `NSAP-PT` is a cut-off spelling of `NSAP-PTR` (23), in a row whose markup is irregular on the page;
 - `UNASSIG` is the page's name for 54, which IANA has since given to a temporary registration;
 - `ALL` (255) is written `*` by IANA.
 
@@ -14,6 +15,7 @@ The table is pinned whole, so a regenerated file fails here and its changes are 
 
 import json
 import pathlib
+import tomllib
 
 import pytest
 
@@ -78,3 +80,9 @@ def test_the_pipeline_loads_the_table_with_lower_case_names() -> None:
 def test_the_loaded_table_cannot_be_changed() -> None:
     with pytest.raises(TypeError):
         dns_record_types["x"] = 1  # pyright: ignore[reportIndexIssue]
+
+
+def test_the_table_is_packaged() -> None:
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+    assert "sigma/pipelines/secops/dns_record_types.json" in pyproject["tool"]["poetry"]["include"]

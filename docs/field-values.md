@@ -149,7 +149,9 @@ field from the record type name with the same numbers. Whether parsers for other
 - Names, numbers and strings of plain digits that stand for the same number are written once: `[TXT, 16]` becomes a
   single `= 16`.
 - These are errors: an unknown name, `ANY` and `ALL` (write 255), a wildcard (also from `|contains`, `|startswith` and
-  `|endswith`), and the `cased` modifier on any text but `''`.
+  `|endswith`), the `cased` modifier on any text but `''`, a placeholder, a quoted number with a leading zero or a
+  sign, and non-ASCII text. A number written without quotes is read by YAML first: `020` is `= 16`, `+16` is `= 16`,
+  and `-16` gets the numeric field's own error.
 - The other record type fields, such as `network.dns.answers.type`, take numbers only.
 
 ## Hashes

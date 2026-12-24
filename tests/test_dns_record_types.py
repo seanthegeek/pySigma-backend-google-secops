@@ -179,6 +179,8 @@ def test_log_sources_with_the_network_mappings(category: str) -> None:
         ("record_type: [TXT, NOPE]", "NOPE"),
         ("record_type: '016'", "016"),
         ("record_type: ' TXT'", " TXT"),
+        # The Kelvin sign lower-cases to the ASCII letter k, so only the ASCII check keeps this from being KEY.
+        ("record_type: \u212aEY", "\u212aEY"),
         ("record_type|cased: TXT", "TXT"),
         ("record_type|cased: '16'", "16"),
         (f"{FIELD}: ANY", "ANY"),

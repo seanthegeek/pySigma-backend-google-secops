@@ -30,7 +30,18 @@ KEPT = {"A": 1, "MD": 3, "NSAP-PTR": 23, "ATMA": 34, "UINFO": 100}
 FILLER = {f"FILL{number}": number for number in range(1000, 1000 + generator.MINIMUM_TYPES)}
 FILLER_ROWS = "".join(f"{name},{number},,,,\r\n" for name, number in FILLER.items())
 CSV = HEADER + KINDS + FILLER_ROWS
-XML = "<registry>\n  <updated>2026-12-07</updated>\n  <registry><updated>1997-11</updated></registry>\n</registry>\n"
+
+
+def _xml(top: str, nested: str = "<updated>1997-11-01</updated>", root_id: str = "dns-parameters") -> str:
+    return (
+        "<?xml version='1.0' encoding='UTF-8'?>\n"
+        f'<registry xmlns="http://www.iana.org/assignments" id="{root_id}">\n'
+        f'  <registry id="dns-parameters-4">{nested}</registry>\n  {top}\n</registry>\n'
+    )
+
+
+# The nested registry's date comes first in the text, so reading the first date in the file would give the wrong one.
+XML = _xml("<updated>2026-12-07</updated>")
 
 
 def test_each_kind_of_row() -> None:
@@ -79,10 +90,42 @@ def test_a_different_header(text: str) -> None:
         generator.parse_record_types(text)
 
 
-def test_last_updated_is_the_first_date() -> None:
+def test_last_updated_is_the_top_registrys_own_date() -> None:
     assert generator.parse_last_updated(XML) == "2026-12-07"
-    with pytest.raises(generator.DnsRegistryError, match="^The XML has no <updated> date$"):
-        generator.parse_last_updated("<registry/>")
+
+
+@pytest.mark.parametrize(
+    ("xml", "message"),
+    [
+        (_xml(""), "The registry doesn't have one <updated> date"),
+        (_xml("<updated>2026-12-07</updated><updated>2026-12-07</updated>"), "The registry doesn't have one"),
+        (_xml("<updated/>"), "The registry doesn't have one"),
+        (_xml("<updated>2026-12</updated>"), "The registry doesn't have one"),
+        (_xml("<updated>20261207</updated>"), "The registry doesn't have one"),
+        (_xml("<updated>2026-99-99</updated>"), "The registry's <updated> date '2026-99-99' isn't a real date"),
+        (_xml("<updated>2026-02-30</updated>"), "The registry's <updated> date '2026-02-30' isn't a real date"),
+        (_xml("<updated>2026-12-07</updated>", root_id="other"), "The XML isn't IANA's dns-parameters registry"),
+        ("<registry/>", "The XML isn't IANA's dns-parameters registry"),
+        ("<registry>", "The file isn't valid XML"),
+        ('<!DOCTYPE r [<!ENTITY a "b">]><r>&a;</r>', "The XML has a document type declaration"),
+    ],
+)
+def test_xml_that_looks_wrong(xml: str, message: str) -> None:
+    with pytest.raises(generator.DnsRegistryError, match=f"^{message}"):
+        generator.parse_last_updated(xml)
+
+
+@pytest.mark.parametrize(
+    "meaning",
+    ["Temporary - registered 2026-10-16", "TEMPORARY registration", "temporary", "Something (Expires 2027-10-16)"],
+)
+def test_a_temporary_registration_worded_another_way(tmp_path: pathlib.Path, meaning: str) -> None:
+    text = CSV + f"B,2,{meaning},,,\r\n"
+    with pytest.raises(generator.DnsRegistryError, match="^The B row looks temporary but isn't marked"):
+        generator.parse_record_types(text)
+    output = tmp_path / "out.json"
+    assert generator.main([*_saved_copies(tmp_path, text), "--output", str(output)]) == 1
+    assert not output.exists()
 
 
 def _saved_copies(tmp_path: pathlib.Path, text: str, xml: str = XML) -> list[str]:
@@ -104,7 +147,7 @@ def test_main_writes_the_table_from_saved_copies(tmp_path: pathlib.Path) -> None
     assert output.read_text(encoding="utf-8").endswith("}\n")
 
 
-@pytest.mark.parametrize(("text", "xml"), [(HEADER, XML), (CSV, "<registry/>")])
+@pytest.mark.parametrize(("text", "xml"), [(HEADER, XML), (CSV, _xml("<updated>2026-99-99</updated>"))])
 def test_main_writes_nothing_when_a_copy_looks_wrong(tmp_path: pathlib.Path, text: str, xml: str) -> None:
     output = tmp_path / "out.json"
     output.write_text("old", encoding="utf-8")
@@ -155,7 +198,9 @@ def test_main_downloads_both_copies(tmp_path: pathlib.Path, monkeypatch: pytest.
 
 
 def test_main_writes_nothing_when_a_download_fails(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(generator.requests, "get", lambda url, timeout: _response(url, 503, ""))
+    # The bodies are valid copies, so only the status can stop the table being written.
+    pages = {generator.CSV_URL: CSV, generator.XML_URL: XML}
+    monkeypatch.setattr(generator.requests, "get", lambda url, timeout: _response(url, 503, pages[url]))
     output = tmp_path / "out.json"
     assert generator.main(["--output", str(output)]) == 1
     assert not output.exists()
