@@ -118,18 +118,28 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       correlation rule refers to it (`_backreferences`). `mapped_lists` runs the pipeline on a copy of that copy, with
       the wanted names in `fields`, because pySigma maps `fields` as it maps detection fields. So a step that depends
       on the rule's detection gives a group-by field the name it gives the rule's own fields.
-      - A marker with a random token is put before each name and after the last, and what is between two markers is what
-        became of that name. The result is used only when every marker is there once, in order, with something between
-        each two. Otherwise (a caller's step raised an error for a marker, or sorted, replaced or dropped names) the
-        pipeline runs once for each name in that base rule, alone. The correlation rule's own `fields` count as one
-        name in both cases, because only the whole list is needed. None of this package's steps does any of that, so a
-        rule file can't cause the extra runs by itself; keep it so when adding a step.
+      - Markers with a random token are put around the names, and what is between two markers is what became of the name
+        there. The correlation rule's own `fields` count as one name, because only the whole list is needed. The result
+        is used only when the markers come back as they were put there. Otherwise a step changed the list as a whole
+        (`set_field`, or a step that sorts, drops or repeats names), and the correlation rule is refused with a
+        `SigmaTransformationError` that names the base rule. There is no second way to find the names.
+      - An error a step raises isn't caught. Only a `SigmaError` about a marker, such as a strict field mapping's, is
+        replaced by one that explains the marker, with the original as its cause. So a pipeline that refuses every name
+        it doesn't know can't convert correlation rules. None of this package's steps does any of that; keep it so when
+        adding a step.
       - One difference remains: a step whose condition looks in the rule's `fields` also finds the looked-up names.
+      - The names are looked up in every base rule, so their number is limited: more than `MAX_GROUP_BY` (20) `group-by`
+        entries are refused before any look-up, and only the first `MAX_LOOKED_UP_FIELDS` (100) of the correlation
+        rule's own fields, repeats not counted, are looked up. The rest (`CorrelationInput.other_fields`) follow in the
+        `meta:` `fields` line as the rule names them, without an event variable, and aren't in `outcome:`.
       - `_names_in_rules` stops when the names alone are longer than `MAX_RULE_CHARACTERS`, and `check_group_name`
         refuses a group-by name that is too long before any look-up.
       - The copy of the first conversion is kept when a rule is converted again, for example to YARA-L after the default
-        format. It is replaced after a failed conversion or when the rule has another detection object.
+        format. It is replaced after a failed conversion or when the rule has another detection object. A rule edited in
+        place after a successful conversion isn't noticed.
       - A base rule that was converted before any correlation rule referred to it has no copy and is refused.
+      - pySigma's pipeline pass renames a correlation rule's own fields, so `convert_correlation_rule` marks the rule
+        (`_RENAMED_ATTRIBUTE`) just before it and refuses a marked rule.
     - `grouping_field` and `counted_field` (`correlation.py`) then accept only a field in the UDM schema of a supported
       kind, and refuse a grouped alias, because `$event1.hostname` doesn't compile, `$event1.grouped.hostname` finds no
       events, and a match variable can't be assigned inside an `or` (#55, C1).
@@ -987,8 +997,11 @@ These rules come from bugs that reviews found in this package.
 ### Limits and guards worth knowing
 
 - **No size limits or timeouts:** the package has no limits on rule size or conversion time, apart from rejecting a
-  finished YARA-L rule longer than `MAX_RULE_CHARACTERS`, the length SecOps accepts, and a correlation rule whose field
-  names alone would take more than that, before the rule is written (`_names_in_rules`).
+  finished YARA-L rule longer than `MAX_RULE_CHARACTERS`, the length SecOps accepts, and three limits on a correlation
+  rule, whose fields are looked up in every rule it refers to: it is rejected when it has more than `MAX_GROUP_BY` (20)
+  `group-by` entries, or when its field names alone would take more than `MAX_RULE_CHARACTERS`, before the rule is
+  written (`_names_in_rules`), and only the first `MAX_LOOKED_UP_FIELDS` (100) of its own `fields` are looked up. Each
+  look-up is one pipeline run on a copy of the base rule, one for each reference from a correlation rule.
 - **Regular expressions:** pySigma 2.x compiles every rule regex with the RE2 engine by default (`SigmaPolicy`),
   which rejects syntax RE2 doesn't support, such as lookarounds and backreferences. RE2 doesn't reject patterns that
   would backtrack heavily in other engines; those pass through to the query unchanged. The one place this package

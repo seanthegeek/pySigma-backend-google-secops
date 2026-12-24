@@ -59,6 +59,15 @@ _NUMBER_TYPES = frozenset(
     {SigmaCorrelationType.VALUE_SUM, SigmaCorrelationType.VALUE_AVG, SigmaCorrelationType.VALUE_MEDIAN}
 )
 _GROUPED_PREFIX = "grouped."
+
+MAX_GROUP_BY = 20
+"""The most group-by entries a correlation rule may have. This is the backend's own limit: every entry is looked up in
+every rule the correlation rule refers to."""
+
+MAX_LOOKED_UP_FIELDS = 100
+"""How many of a correlation rule's own fields are looked up in each rule it refers to, for the same reason. The others
+are written in the meta: "fields" line as the rule names them."""
+
 # What each operator of a condition asks of a count.
 _COMPARE: Mapping[SigmaCorrelationConditionOperator, Callable[[int, int], bool]] = MappingProxyType(
     {
@@ -93,10 +102,11 @@ class CorrelationInput:
     """What a correlation rule asks for, copied from it before the pipeline changes it.
 
     - group_by has each entry once, in the rule's order.
-    - aliases maps an alias to the field it stands for in each of rules, in the same order, with None for a rule the
-      alias doesn't mention.
+    - aliases maps an alias to the field it stands for in each of rules, by the rule's position in rules. A rule the
+      alias doesn't mention has none.
     - field is the field whose values a value_* type looks at, or None for event_count.
-    - fields are the correlation rule's own fields, in its order.
+    - fields are the first MAX_LOOKED_UP_FIELDS of the correlation rule's own fields, each once, in its order, and
+      other_fields are the rest.
     - window is the timespan as a YARA-L match window.
     - threshold is the condition of a type that counts events or looks at a field's values. It is None for
       TEMPORAL_TYPES, whose condition is always that every one of rules matches (see _check_every_rule_must_match).
@@ -105,9 +115,10 @@ class CorrelationInput:
     type: SigmaCorrelationType
     rules: tuple[BaseRule, ...]
     group_by: tuple[str, ...]
-    aliases: Mapping[str, tuple[str | None, ...]]
+    aliases: Mapping[str, Mapping[int, str]]
     field: str | None
     fields: tuple[str, ...]
+    other_fields: tuple[str, ...]
     window: str
     threshold: Threshold | None
 
@@ -134,8 +145,9 @@ def checked_correlation(rule: SigmaCorrelationRule) -> CorrelationInput:
     if not isinstance(timespan, SigmaCorrelationTimespan):
         raise SigmaTransformationError(f"The timespan must be a Sigma timespan, not {type(timespan).__name__}")
     window = window_text(timespan.spec, timespan.count, timespan.unit)
-    fields = tuple(YaraLPostprocessingTransformation.checked_fields(rule))
-    return CorrelationInput(correlation_type, rules, group_by, aliases, field, fields, window, threshold)
+    own_fields = tuple(dict.fromkeys(YaraLPostprocessingTransformation.checked_fields(rule)))
+    fields, other_fields = own_fields[:MAX_LOOKED_UP_FIELDS], own_fields[MAX_LOOKED_UP_FIELDS:]
+    return CorrelationInput(correlation_type, rules, group_by, aliases, field, fields, other_fields, window, threshold)
 
 
 def _check_parse_errors(rule: SigmaCorrelationRule) -> None:
@@ -164,6 +176,7 @@ def _checked_rules(references: object) -> tuple[BaseRule, ...]:
     if not isinstance(references, list | tuple) or not references:
         raise SigmaTransformationError("The correlation rule doesn't refer to any rule")
     rules: list[BaseRule] = []
+    seen: set[int] = set()
     for reference in references:
         if not isinstance(reference, SigmaRuleReference) or not isinstance(reference.reference, str):
             raise SigmaTransformationError(
@@ -181,8 +194,9 @@ def _checked_rules(references: object) -> tuple[BaseRule, ...]:
                 f"The rule {label!r} isn't available: convert the correlation rule in one collection with the rules it "
                 "refers to"
             )
-        if any(rule is other.rule for other in rules):
+        if id(rule) in seen:
             raise SigmaFeatureNotSupportedByBackendError(f"The correlation rule refers to the rule {label!r} twice")
+        seen.add(id(rule))
         rules.append(BaseRule(label, rule))
     return tuple(rules)
 
@@ -207,19 +221,19 @@ def _position(positions: Mapping[object, int], reference: str) -> int | None:
         return None
 
 
-def _checked_aliases(aliases: object, rules: tuple[BaseRule, ...]) -> dict[str, tuple[str | None, ...]]:
+def _checked_aliases(aliases: object, rules: tuple[BaseRule, ...]) -> dict[str, dict[int, str]]:
     """Return the field each alias stands for in each rule. A name in an alias that isn't one of rules is ignored."""
     if not isinstance(aliases, SigmaCorrelationFieldAliases) or not isinstance(aliases.aliases, dict):
         raise SigmaTransformationError(f"The aliases must be Sigma field aliases, not {type(aliases).__name__}")
     positions = _rule_positions(rules)
-    checked: dict[str, tuple[str | None, ...]] = {}
+    checked: dict[str, dict[int, str]] = {}
     for alias in aliases.aliases.values():
         if not isinstance(alias, SigmaCorrelationFieldAlias) or not isinstance(alias.mapping, dict):
             raise SigmaTransformationError(f"An alias must be a Sigma field alias, not {type(alias).__name__}")
         name: object = alias.alias
         if not isinstance(name, str):
             raise SigmaTransformationError(f"An alias must be a string, not {type(name).__name__}")
-        fields: list[str | None] = [None] * len(rules)
+        fields: dict[int, str] = {}
         for reference, field in alias.mapping.items():
             if not isinstance(reference, SigmaRuleReference) or not isinstance(reference.reference, str):
                 raise SigmaTransformationError(f"The alias {name!r} has a rule name that isn't a string")
@@ -231,12 +245,11 @@ def _checked_aliases(aliases: object, rules: tuple[BaseRule, ...]) -> dict[str, 
             index = _position(positions, reference.reference)
             if index is None:
                 continue
-            if fields[index] not in (None, field):
+            if fields.setdefault(index, field) != field:
                 raise SigmaTransformationError(
                     f"The alias {name!r} names two fields for the rule {rules[index].label!r}"
                 )
-            fields[index] = field
-        checked[name] = tuple(fields)
+        checked[name] = fields
     return checked
 
 
@@ -249,6 +262,11 @@ def _checked_group_by(group_by: object) -> tuple[str, ...]:
         )
     if not isinstance(group_by, list | tuple):
         raise SigmaTransformationError(f"group-by must be a list of field names, not {type(group_by).__name__}")
+    if len(group_by) > MAX_GROUP_BY:
+        raise SigmaFeatureNotSupportedByBackendError(
+            f"The correlation rule has {len(group_by)} group-by entries, and the SecOps backend accepts at most "
+            f"{MAX_GROUP_BY}"
+        )
     for name in group_by:
         if not isinstance(name, str):
             raise SigmaTransformationError(f"group-by must be a list of field names, but has a {type(name).__name__}")

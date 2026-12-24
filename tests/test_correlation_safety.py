@@ -276,10 +276,13 @@ def test_values_like_variables_and_comments_in_the_second_rule_stay_as_they_are(
         ),
         ("$event1 or $event2", "The condition has a str, which isn't a rule name"),
         (
-            CorrelationConditionAND([SigmaRuleReference("login"), None]),  # type: ignore
+            CorrelationConditionAND([SigmaRuleReference("login"), None]),  # pyright: ignore[reportArgumentType]  # wrong on purpose
             "The condition has a NoneType, which isn't a rule name",
         ),
-        (SigmaRuleReference(5), "The condition has a SigmaRuleReference, which isn't a rule name"),  # type: ignore
+        (
+            SigmaRuleReference(5),  # pyright: ignore[reportArgumentType]  # wrong on purpose
+            "The condition has a SigmaRuleReference, which isn't a rule name",
+        ),
     ],
 )
 def test_a_temporal_condition_changed_after_the_rule_was_read_is_refused(parsed: Any, error: str):
@@ -446,7 +449,7 @@ def test_a_base_rule_whose_fields_were_set_to_none_adds_no_outcome_line():
     rules = collection(LOGIN.replace("detection:", "fields: [target.ip]\ndetection:"), correlation())
     backend = new_backend()
     backend.convert_rule(rules.rules[0], "yara_l")
-    rules.rules[0].fields = None  # type: ignore
+    rules.rules[0].fields = None  # pyright: ignore[reportAttributeAccessIssue]  # a caller could
     assert backend.convert_correlation_rule(correlation_of(rules), "yara_l") == [CORRELATED]
 
 
@@ -614,7 +617,7 @@ class _ChangeCorrelation(PreprocessingTransformation):
             rule.group_by = ["evil"]
             rule.fields = ["evil"]
             rule.timespan.spec = "evil"
-            rule.condition.count = "evil"  # type: ignore
+            rule.condition.count = "evil"  # pyright: ignore[reportAttributeAccessIssue]  # wrong on purpose
             rule.aliases = SigmaCorrelationFieldAliases()
 
 
@@ -643,7 +646,7 @@ def test_an_unusual_level_or_event_type_in_a_base_rule_cant_change_the_structure
             backend.convert_correlation_rule(correlation_of(rules), "yara_l")
         assert str(excinfo.value) == """Invalid UDM event type: 'USER_LOGIN" or "a" = "a'"""
     else:
-        correlation_of(rules).level = "80) or max(90"  # type: ignore
+        correlation_of(rules).level = "80) or max(90"  # pyright: ignore[reportAttributeAccessIssue]  # a caller could
         # Text isn't a SigmaLevel, so there is no risk score, and the text is quoted in meta:.
         assert backend.convert_correlation_rule(correlation_of(rules), "yara_l") == [
             expected_rule(LOGIN_EVENTS, "#event1 >= 10", meta=['severity = "80) or max(90"'])
@@ -745,7 +748,7 @@ def test_a_step_that_isnt_implemented_is_reported_as_unsupported(of_correlation:
         ),
         (lambda: every_event_condition([]), "A YARA-L condition: section needs at least one event variable"),
         (
-            lambda: every_event_condition([1, "2 or $event3"]),  # type: ignore
+            lambda: every_event_condition([1, "2 or $event3"]),  # pyright: ignore[reportArgumentType]  # wrong on purpose
             "A YARA-L event variable number must be a whole number of at least 1: '2 or $event3'",
         ),
         (lambda: event_order_line(0), "A YARA-L event variable number must be a whole number of at least 1: 0"),
@@ -763,11 +766,11 @@ def test_a_step_that_isnt_implemented_is_reported_as_unsupported(of_correlation:
             f"{SigmaCorrelationType.EVENT_COUNT!r} has no YARA-L aggregation",
         ),
         (
-            lambda: aggregate_line("value_sum", 1, "target.port"),  # type: ignore
+            lambda: aggregate_line("value_sum", 1, "target.port"),  # pyright: ignore[reportArgumentType]  # wrong on purpose
             "'value_sum' has no YARA-L aggregation",
         ),
         (
-            lambda: event_count_condition(1, ">=", 1),  # type: ignore
+            lambda: event_count_condition(1, ">=", 1),  # pyright: ignore[reportArgumentType]  # wrong on purpose
             "'>=' isn't a Sigma correlation condition operator",
         ),
         (

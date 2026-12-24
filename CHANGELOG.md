@@ -694,7 +694,8 @@ by AttackIQ as `pysigma-backend-secops`.
   `value_sum`, `value_avg`, `value_median`, and `temporal` and `temporal_ordered` when every referenced rule must
   match. `value_percentile`, temporal conditions with `or`, `not` or "at least N"
   ([#173](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/173)), correlations of correlations,
-  group-by fields that stand for several UDM fields (such as `ComputerName`) and the `default` format are refused.
+  group-by fields that stand for several UDM fields (such as `ComputerName`), more than 20 group-by entries, processing
+  pipelines that rearrange a rule's `fields` or refuse unknown names, and the `default` format are refused.
   See [Correlation rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/correlation-rules.md).
 - YARA-L rules have an `outcome:` section between `events:` and `condition:`
   ([#116](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/116)). It holds `$risk_score`, from

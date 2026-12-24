@@ -487,6 +487,10 @@ class _CorrelationPlan:
     fields: tuple[tuple[int, str], ...]
 
 
+# Name of the plain Python attribute that marks a correlation rule whose fields a conversion has renamed. It is not a
+# custom attribute, because a rule file can set any custom attribute.
+_RENAMED_ATTRIBUTE = "_secops_fields_renamed"
+
 _Step = TypeVar("_Step", bound=ProcessingItemBase)
 _Pipeline = TypeVar("_Pipeline", bound=ProcessingPipeline | None)
 
@@ -779,7 +783,11 @@ class SecOpsBackend(TextQueryBackend):
           sigma/conversion/base.py, pySigma 2.5.0).
         - pySigma's method then runs the pipeline on the rule and calls convert_correlation_rule_from_template, which
           builds the rule's sections from the plan. YaraLPostprocessingTransformation puts them in the rule template.
+
+        That pipeline pass leaves the rule without its own field names, so a rule that has been through it is refused.
+        The result of an earlier conversion is forgotten first, as in convert_rule.
         """
+        rule._conversion_result = None
         try:
             plan = self._planned_correlation(rule, output_format)
         except SigmaError as error:
@@ -791,6 +799,7 @@ class SecOpsBackend(TextQueryBackend):
             raise
         except NotImplementedError as error:
             return self._unsupported(rule, error)
+        setattr(rule, _RENAMED_ATTRIBUTE, True)
         self._correlation_plan = plan
         try:
             return super().convert_correlation_rule(rule, output_format, method, callback)
@@ -820,6 +829,11 @@ class SecOpsBackend(TextQueryBackend):
         if getattr(self, "last_processing_pipeline", None) is None:
             # The rules were converted by another backend object.
             self.init_processing_pipeline(output_format)
+        if getattr(rule, _RENAMED_ATTRIBUTE, False):
+            raise SigmaTransformationError(
+                "The correlation rule has been converted before, which renamed its fields, so it can't be converted "
+                "again: load the rule file again for each conversion"
+            )
         asked = checked_correlation(rule)
         for base in asked.rules:
             self._check_converted(base)
@@ -913,7 +927,8 @@ class SecOpsBackend(TextQueryBackend):
         lists = [[name] for name in needed]
         if asked.fields:
             lists.append(list(asked.fields))
-        mapped = mapped_lists(self.last_processing_pipeline, asked.rules[position].rule, lists)
+        base = asked.rules[position]
+        mapped = mapped_lists(self.last_processing_pipeline, base.rule, base.label, lists)
         for name in (name for names in mapped for name in names):
             if not name.startswith(EVENT_VARIABLE_PREFIX):
                 raise SigmaTransformationError(
@@ -929,7 +944,7 @@ class SecOpsBackend(TextQueryBackend):
         """The field a group-by entry names in one of the rules: the entry itself, or what the alias says."""
         if entry not in asked.aliases:
             return entry
-        name = asked.aliases[entry][position]
+        name = asked.aliases[entry].get(position)
         if name is None:
             raise SigmaTransformationError(
                 f"The alias {entry!r} names no field for the rule {asked.rules[position].label!r}"
@@ -1051,7 +1066,8 @@ class SecOpsBackend(TextQueryBackend):
         text is recorded on the rule, and YaraLPostprocessingTransformation accepts only that text.
 
         rule.fields is set to the names its fields have in the base rules, for the meta: "fields" line, because the
-        pipeline pass has mapped them without a log source.
+        pipeline pass has mapped them without a log source. The fields that weren't looked up (MAX_LOOKED_UP_FIELDS)
+        follow as the rule names them, without an event variable.
         """
         plan = self._correlation_plan
         if plan is None:
@@ -1059,7 +1075,8 @@ class SecOpsBackend(TextQueryBackend):
                 "A correlation rule can be converted only through convert() or convert_correlation_rule()"
             )
         self.check_correlation_referenced_queries_length(rule)
-        rule.fields = [f"{event_variable(number)}.{name}" for number, name in plan.fields]
+        looked_up = [f"{event_variable(number)}.{name}" for number, name in plan.fields]
+        rule.fields = [*looked_up, *plan.asked.other_fields]
         body = self._correlation_sections(plan, rule.level)
         record_correlation_body(rule, body)
         return [body]

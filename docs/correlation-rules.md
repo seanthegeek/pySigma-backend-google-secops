@@ -188,7 +188,9 @@ the condition out, join all the rule names with `and`, or give a number that onl
 
 Each `group-by` entry becomes one variable in the `match:` section, so it must stand for one UDM field. An entry can
 be a Sigma field (mapped as in a base rule), a UDM field such as `principal.hostname`, or a name defined in `aliases`.
-The field must hold text, a whole number or one of a fixed list of names.
+The field must hold text, a whole number or one of a fixed list of names. A rule can have at most 20 entries, and an
+entry's name at most 58 characters, because the variable is named after it (`group_` and the name, 64 characters in
+all). For a field with a longer name, group by a short name defined in `aliases`.
 
 Some Sigma fields map to a [grouped field](grouped-fields.md), a name that stands for several UDM fields, and a
 YARA-L rule has no single field for it. These are refused. Which Sigma fields map to a grouped name depends on the log
@@ -246,7 +248,9 @@ condition's `field`) must be the same UDM field in every base rule.
   `$risk_score` line.
 - **`fields`:** `outcome:` lists the distinct values of the fields named by each base rule and by the correlation
   rule, except the group-by fields, which are in every result. In a rule with several events, a variable's name ends
-  with its event, such as `_event2`. The `meta:` `fields` line lists only the correlation rule's own fields. The
+  with its event, such as `_event2`. The `meta:` `fields` line lists only the correlation rule's own fields. Only the
+  first 100 of them (a repeated name counts once) are mapped to UDM fields. Any others stay at the end of the `meta:`
+  line as the rule names them, without `$event1.`, and aren't in `outcome:`. The
   field kinds that can be written, and the limit of 20 outcome variables, are as for any rule (see
   [Usage](usage.md#yara-l-rule-layout)).
 
@@ -258,7 +262,7 @@ Each of these raises an error that says why:
 - `value_percentile`;
 - a `temporal` or `temporal_ordered` condition with `or`, `not`, or "at least N" of the rules (see
   [issue #173](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/173));
-- no `group-by`;
+- no `group-by`, more than 20 `group-by` entries, or an entry whose name is longer than 58 characters;
 - a correlation of correlations, the same rule listed twice, or an `event_types` key on the correlation rule (set it
   on the base rules);
 - a base rule that failed to convert or has no query, or whose query a conversion callback changed;
@@ -269,7 +273,24 @@ Each of these raises an error that says why:
 - a threshold that is negative or has a fraction, or that no group of events can meet;
 - a `timespan` outside the limits below;
 - a query expression from your own processing pipeline that names a YARA-L variable other than the event it is
-  written for.
+  written for;
+- any correlation rule, when a step of your own processing pipeline rearranges a base rule's `fields` list or refuses
+  names it doesn't know (see [Your own pipeline](#your-own-pipeline));
+- a correlation rule object that was converted before. In Python, load the rules again for each conversion.
+
+## Your own pipeline
+
+To find the UDM field of a `group-by` entry, the condition's `field` and the correlation rule's own `fields`, the
+backend adds these names to the `fields` list of a copy of each base rule and runs the whole processing pipeline on the
+copy. It puts marker names between them, so it can tell what each name became. Field mappings of your own work as they
+do for the base rule. These steps can't be used on the base rules of a correlation rule, and the error names the base
+rule:
+
+- a step that changes the `fields` list as a whole, such as pySigma's `set_field`, or one that sorts the names or drops
+  repeated ones;
+- a step that raises an error for a name it doesn't know, such as a field mapping with `strict: true` for every field.
+  A step of your own that raises something other than a pySigma error, such as a `KeyError`, ends the conversion with
+  that error, which shows a name that starts with `secops_field_lookup_marker`.
 
 ## Limits
 

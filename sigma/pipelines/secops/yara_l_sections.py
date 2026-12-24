@@ -292,7 +292,11 @@ def variable_name(prefix: str, text: str, taken: set[str], what: str = "outcome 
 
 
 def _unique_name(base: str, taken: set[str]) -> str:
-    """base, or base with "_2", "_3" and so on added, whichever comes first that isn't in taken."""
+    """base, or base with "_2", "_3" and so on added, whichever comes first that isn't in taken.
+
+    This tries at most one name more than taken has, which is a few dozen: a rule has at most MAX_OUTCOME_VARIABLES
+    outcome variables, and a correlation rule at most 20 placeholders (MAX_GROUP_BY in the backend's correlation.py).
+    """
     name = base
     number = 1
     while name in taken:
@@ -467,8 +471,10 @@ def match_line(names: Sequence[str], window: str) -> str:
 def whole_number_text(value: object) -> str:
     """Write a condition's threshold in decimal digits.
 
-    Only an int (not a bool, though it is one) from 0 to MAX_THRESHOLD is accepted. On a tenant 500 compiles, and
-    neither 500.5 nor 500.0 does (#55, C5 and T5), and Google documents only non-negative number literals
+    Only an int (not a bool, though it is one) from 0 to MAX_THRESHOLD is accepted. A float is refused even when it is
+    a whole number, such as 500.0. A rule file's 500.0 isn't one by then, because pySigma reads it as the int 500
+    (SigmaCorrelationCondition.from_dict in sigma/correlations.py, pySigma 2.5.0). On a tenant 500 compiles, and the
+    texts 500.5 and 500.0 don't (#55, C5 and T5), and Google documents only non-negative number literals
     (https://docs.cloud.google.com/chronicle/docs/yara-l/expressions). The range is checked before the number is turned
     into text, because Python refuses to write an int of thousands of digits.
     """

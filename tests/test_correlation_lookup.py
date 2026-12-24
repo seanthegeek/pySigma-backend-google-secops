@@ -1,10 +1,11 @@
 """How a correlation rule's field names are looked up in the rules it refers to (#97, field_lookup.py).
 
 The pipeline runs once on a copy of each rule from before its conversion. These tests use pipeline steps that depend on
-the rule's detection, count the runs, and use steps that make a run for all names at once unusable. Except where a
-test is about one field's line, each compares the whole YARA-L rule.
+the rule's detection, count the runs, and use steps after which the run doesn't show what became of each name. Except
+where a test is about one field's line, each compares the whole YARA-L rule.
 """
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -30,6 +31,7 @@ from sigma.processing.transformations import (
     FieldFunctionTransformation,
     FieldMappingTransformation,
     PreprocessingTransformation,
+    SetFieldTransformation,
 )
 from sigma.rule import SigmaRule, SigmaRuleTag
 from tests.correlation_helpers import (
@@ -226,7 +228,7 @@ def test_correlation_rules_that_come_first_or_share_a_rule_get_the_same_answer()
     assert backend.convert(collection(BY_WHO, FAILED, BY_WHO), "yara_l") == [FAILED_BY_WHO, FAILED_BY_WHO]
 
 
-def _state(rule: SigmaRule) -> dict[str, object]:
+def _state(rule: Any) -> dict[str, object]:
     """What a step can see of a rule with one item for the event ID in its first detection."""
     [condition] = rule.detection.parsed_condition
     item: Any = rule.detection.detections["sel"].detection_items[0]
@@ -235,7 +237,7 @@ def _state(rule: SigmaRule) -> dict[str, object]:
         "modifiers": list(item.modifiers),
         "conditions": [*rule.detection.condition, condition.condition],
         # What the condition's own detections say, which is what a step that parses it sees.
-        "value in the condition": condition.parsed.args[0].value.number,  # type: ignore
+        "value in the condition": condition.parsed.args[0].value.number,
         "steps": [*rule.applied_processing_items, *item.applied_processing_items, *condition.applied_processing_items],
         "tags": list(rule.tags),
         "custom": dict(rule.custom_attributes),
@@ -267,7 +269,7 @@ class _LookThenChange(PreprocessingTransformation):
 def test_what_steps_change_in_place_doesnt_change_the_copy():
     step = _LookThenChange()
     rules = collection(FAILED, BY_WHO, BY_WHO)
-    start = _state(rules.rules[0])  # type: ignore
+    start = _state(rules.rules[0])
     assert start == {
         "value": 4625,
         "modifiers": [],
@@ -315,10 +317,11 @@ def test_a_rule_given_another_detection_is_looked_up_with_it():
     backend = _backend(*_who_by_event_id(), collect_errors=True)
     backend.convert(rules)
     backend.errors.clear()
-    rules.rules[0].detection = SigmaRule.from_yaml(FAILED).detection  # type: ignore
+    rule: Any = rules.rules[0]
+    rule.detection = SigmaRule.from_yaml(FAILED).detection
     assert backend.convert(rules, "yara_l") == [FAILED_BY_WHO]
     # The new copy doesn't hold on to the old one.
-    assert "_secops_original" not in vars(rules.rules[0]._secops_original.rule)  # type: ignore
+    assert "_secops_original" not in vars(rule._secops_original.rule)
 
 
 def test_only_a_rule_a_correlation_refers_to_is_copied_and_looked_up():
@@ -359,12 +362,18 @@ MANY_NAMES = [
 ]
 
 
-@pytest.mark.parametrize("names", [MANY_NAMES[:1], MANY_NAMES], ids=["one-name", "many-names"])
+@pytest.mark.parametrize("count", [1, 20])
 @pytest.mark.parametrize("type", ["event_count", "temporal"])
-def test_the_pipeline_runs_once_for_each_rule_whatever_the_number_of_names(names: list[str], type: str):
+def test_the_pipeline_runs_once_for_each_rule_whatever_the_number_of_names(count: int, type: str):
     seen = _Seen()
-    listed = ", ".join(names)
-    rule = correlation(type, "[login, network]", f"[{listed}]", condition="{gte: 2}", extra=f"fields: [{listed}]\n")
+    names = MANY_NAMES[:count]
+    rule = correlation(
+        type,
+        "[login, network]",
+        f"[{', '.join(names)}]",
+        condition="{gte: 2}",
+        extra=f"fields: [{', '.join(MANY_NAMES)}]\n",
+    )
     [converted] = _backend(ProcessingItem(seen)).convert(collection(LOGIN, NETWORK, rule), "yara_l")
     assert seen.names == ["login", "network", "login", "network", None]
     first = [line for line in converted.splitlines() if line.startswith("    $group_") and " = $event1." in line]
@@ -373,8 +382,8 @@ def test_the_pipeline_runs_once_for_each_rule_whatever_the_number_of_names(names
 
 HOSTILE = """
   aliases:
-    a: {login: marker_0_}
-    b: {login: "marker_00000000000000000000000000000000_1_"}
+    a: {login: secops_field_lookup_marker_0_}
+    b: {login: "secops_field_lookup_marker_00000000000000000000000000000000_1_"}
     c: {login: ""}
     d: {login: "$event1.principal.ip"}
     e: {login: ComputerName}
@@ -385,14 +394,17 @@ HOSTILE = """
 
 def test_a_rule_file_cant_make_the_pipeline_run_more_than_once_for_a_rule():
     seen = _Seen()
-    fields = '[a, a, "", marker_0_, "marker_00000000000000000000000000000000_0_", ComputerName, "%x%", "\\u2028"]'
+    fields = (
+        '[a, a, "", secops_field_lookup_marker_0_, "secops_field_lookup_marker_00000000000000000000000000000000_0_", '
+        'ComputerName, "%x%", "\\u2028"]'
+    )
     login = LOGIN.replace("logsource:", f"fields: {fields}\nlogsource:")
     rule = correlation(group_by="[a, b, c, d, e, f, g, a]", more=HOSTILE[1:], extra=f"fields: {fields}\n")
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         _backend(ProcessingItem(seen)).convert(collection(login, rule), "yara_l")
     assert str(excinfo.value) == (
-        "The field 'marker_0_' of the alias 'a' (in the rule 'login') isn't a UDM field, and the pipeline didn't map "
-        "it to one"
+        "The field 'secops_field_lookup_marker_0_' of the alias 'a' (in the rule 'login') isn't a UDM field, and the "
+        "pipeline didn't map it to one"
     )
     assert seen.names == ["login", "login"]
 
@@ -410,25 +422,61 @@ def test_a_group_by_name_that_is_too_long_is_refused_before_any_look_up():
     assert seen.names == ["login"]
 
 
+def test_more_than_20_group_by_entries_are_refused_before_any_look_up():
+    seen = _Seen()
+    names = MANY_NAMES[:21]
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
+        _backend(ProcessingItem(seen)).convert(
+            collection(LOGIN, correlation(group_by=f"[{', '.join(names)}]")), "yara_l"
+        )
+    assert str(excinfo.value) == (
+        "The correlation rule has 21 group-by entries, and the SecOps backend accepts at most 20"
+    )
+    assert seen.names == ["login"]
+
+
+@pytest.mark.parametrize("count", [100, 102])
+def test_only_the_first_100_of_the_correlation_rules_own_fields_are_looked_up(count: int):
+    # The first name is there twice and counts once. The step would map Late, and outcome: would have a line for it and
+    # for target.ip, if they were looked up.
+    names = ["DestinationPort", *(f"x{number}" for number in range(2, 101)), "Late", "target.ip"][:count]
+    looked_up = ["target.port", *names[1:100]]
+    rule = correlation(rules="[network]", extra=f"fields: [DestinationPort, {', '.join(names)}]\n")
+    late = ProcessingItem(FieldMappingTransformation({"Late": "src.ip"}))
+    written = [*(f"$event1.{name}" for name in looked_up), *names[100:]]
+    assert _backend(late).convert(collection(NETWORK, rule), "yara_l") == [
+        expected_rule(
+            [NETWORK_TYPES, NETWORK_QUERY, GROUP_LINE],
+            "#event1 >= 10",
+            meta=[f'fields = "{", ".join(written)}"'],
+            outcome=["$field_target_port = array_distinct($event1.target.port)"],
+        )
+    ]
+
+
 def _numbered(number: int) -> str:
     return LOGIN.replace("name: login", f"name: login{number}")
 
 
 @pytest.mark.parametrize("of_group_by", [True, False], ids=["group-by", "own-fields"])
 def test_a_temporal_rule_with_too_much_text_is_refused_before_every_rule_is_looked_up(of_group_by: bool):
-    # 25,000 names of 12 characters are 300,000 characters for each rule, and "$event1." 200,000 more. So the own
-    # fields of two rules have exactly 1,000,000 characters, which principal.ip makes too many, and the names in
-    # group-by take a third rule.
+    # The names have 500,000 characters for each rule, with "$event1." in front of each. So the own fields of two
+    # rules have exactly 1,000,000 characters, which principal.ip makes too many, and the names in group-by take a
+    # third rule.
     seen = _Seen()
-    names = ", ".join(f"n{number:011}" for number in range(25_000))
     rules = [_numbered(number) for number in range(5)]
-    rule = correlation(
-        "temporal",
-        "[login0, login1, login2, login3, login4]",
-        f"[{names}]" if of_group_by else "[principal.ip]",
-        condition="null",
-        extra="" if of_group_by else f"fields: [{names}]\n",
-    )
+    listed = ", ".join(f"login{number}" for number in range(5))
+    if of_group_by:
+        fields = [f"n{number:02}".ljust(24_992, "x") for number in range(20)]
+        entries = ", ".join(f"g{number}" for number in range(20))
+        aliases = "".join(
+            f"    g{number}: {{{', '.join(f'login{rule}: {name}' for rule in range(5))}}}\n"
+            for number, name in enumerate(fields)
+        )
+        rule = correlation("temporal", f"[{listed}]", f"[{entries}]", condition="null", more=f"  aliases:\n{aliases}")
+    else:
+        fields = [f"n{number:02}".ljust(4_992, "x") for number in range(100)]
+        rule = correlation("temporal", f"[{listed}]", condition="null", extra=f"fields: [{', '.join(fields)}]\n")
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         _backend(ProcessingItem(seen)).convert(collection(*rules, rule), "yara_l")
     assert str(excinfo.value) == (
@@ -439,7 +487,23 @@ def test_a_temporal_rule_with_too_much_text_is_refused_before_every_rule_is_look
     assert seen.names == [f"login{number}" for number in (*range(5), *range(looked_up))]
 
 
-# Steps after which one run for all the names isn't certain
+def test_names_that_rules_sharing_an_event_repeat_are_counted_once():
+    # 500,000 characters of names for each of three rules, written once.
+    names = [f"n{number:02}".ljust(4_992, "x") for number in range(100)]
+    rules = [_numbered(number) for number in range(3)]
+    rule = correlation(rules="[login0, login1, login2]", extra=f"fields: [{', '.join(names)}]\n")
+    one = f"(({LOGIN_TYPES}) AND ({LOGIN_QUERY}))"
+    [converted] = new_backend().convert(collection(*rules, rule), "yara_l")
+    # Not a comparison pytest would explain, which takes long for half a million characters.
+    same = converted == expected_rule(
+        [f"({one} OR {one} OR {one})", GROUP_LINE],
+        "#event1 >= 10",
+        meta=[f'fields = "{", ".join(f"$event1.{name}" for name in names)}"'],
+    )
+    assert same
+
+
+# Steps after which the run doesn't show what became of each name
 
 
 @dataclass
@@ -455,26 +519,33 @@ class _Fields(PreprocessingTransformation):
 KNOWN = {name: name for name in ("metadata.product_event_type", "DestinationPort", "principal.ip", "target.ip")}
 
 
-@pytest.mark.parametrize(
-    ("step", "alone"),
-    [
-        pytest.param(FieldMappingTransformation(KNOWN, strict=True), True, id="unknown-names-are-an-error"),  # type: ignore
-        pytest.param(FieldFunctionTransformation({}, KNOWN.__getitem__), True, id="unknown-names-raise-keyerror"),  # type: ignore
-        pytest.param(FieldFunctionTransformation({}, lambda name: name.swapcase().swapcase()), False, id="function"),  # type: ignore
-        pytest.param(_Fields(sorted), True, id="sorted"),
-        pytest.param(_Fields(lambda names: names[::-1]), True, id="reversed"),
-        pytest.param(_Fields(lambda names: list(dict.fromkeys(names))), False, id="without-repeated-names"),
-        pytest.param(
-            _Fields(lambda names: [name for name in names if not name.startswith("marker")]), True, id="no-markers"
-        ),
-    ],
-)
-def test_each_name_keeps_its_own_field(step: Any, alone: bool):
+def _function(function: Callable[[str], str]) -> FieldFunctionTransformation:
+    """A step that maps every field name with a function."""
+    call: Any = function
+    return FieldFunctionTransformation({}, call)
+
+
+def _strict(**mapping: str) -> FieldMappingTransformation:
+    """A step that raises an error for a name it has no mapping for."""
+    names: Any = {**KNOWN, **mapping}
+    return FieldMappingTransformation(names, strict=True)
+
+
+def _for_base_rules(step: Any) -> ProcessingItem:
+    """The step, only for the base rules: a correlation rule's own names go through the pipeline too."""
+    return ProcessingItem(step, rule_conditions=[RuleAttributeCondition("title", "Correlated", "ne")])
+
+
+SWAPPED = """  aliases:
+    a: {login: principal.ip, network: target.ip}
+    b: {login: target.ip, network: principal.ip}
+"""
+
+
+def test_each_name_keeps_its_own_field():
     seen = _Seen()
     rule = correlation("temporal", "[login, network]", "[a, b]", condition="null", more=SWAPPED)
-    # The steps are only for the base rules: a correlation rule's own names go through them too.
-    only_base = RuleAttributeCondition("title", "Correlated", "ne")
-    backend = _backend(ProcessingItem(seen), ProcessingItem(step, rule_conditions=[only_base]))
+    backend = _backend(ProcessingItem(seen), _for_base_rules(_function(lambda name: name.swapcase().swapcase())))
     assert backend.convert(collection(LOGIN, NETWORK, rule), "yara_l") == [
         expected_rule(
             [
@@ -490,15 +561,66 @@ def test_each_name_keeps_its_own_field(step: Any, alone: bool):
             match="$group_a, $group_b over 5m",
         )
     ]
-    # One run for each rule, and when its result isn't certain one more for each of the two names.
-    runs = 3 if alone else 1
-    assert seen.names == ["login", "network", *["login"] * runs, *["network"] * runs, None]
+    assert seen.names == ["login", "network", "login", "network", None]
 
 
-SWAPPED = """  aliases:
-    a: {login: principal.ip, network: target.ip}
-    b: {login: target.ip, network: principal.ip}
-"""
+@pytest.mark.parametrize("group_by", ["[principal.ip]", "[a, b]"], ids=["one-name", "two-names"])
+@pytest.mark.parametrize(
+    "step",
+    [
+        pytest.param(lambda: SetFieldTransformation(["target.hostname"]), id="set-field"),
+        pytest.param(lambda: SetFieldTransformation([]), id="set-no-field"),
+        pytest.param(lambda: _Fields(sorted), id="sorted"),
+        pytest.param(lambda: _Fields(lambda names: sorted(names, reverse=True)), id="sorted-backwards"),
+        pytest.param(lambda: _Fields(lambda names: sorted(names, key=len)), id="sorted-by-length"),
+        pytest.param(lambda: _Fields(lambda names: names[::-1]), id="reversed"),
+        pytest.param(lambda: _Fields(lambda names: list(dict.fromkeys(names))), id="without-repeated-names"),
+        pytest.param(lambda: _Fields(lambda names: names * 2), id="repeated"),
+        pytest.param(lambda: _Fields(lambda names: names[:-1]), id="without-the-last"),
+        pytest.param(lambda: _Fields(lambda names: [name for name in names if name in KNOWN]), id="only-known-names"),
+    ],
+)
+def test_a_step_that_changes_the_list_of_fields_as_a_whole_is_refused(step: Callable[[], Any], group_by: str):
+    seen = _Seen()
+    rule = correlation("temporal", "[login, network]", group_by, condition="null", more=SWAPPED)
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        _backend(ProcessingItem(seen), _for_base_rules(step())).convert(collection(LOGIN, NETWORK, rule), "yara_l")
+    assert str(excinfo.value) == (
+        "The correlation rule's fields can't be looked up in the rule 'login', because a step of the processing "
+        "pipeline changes the rule's list of fields as a whole (it sorts, drops, replaces or repeats names), so the "
+        "SecOps backend can't tell which name became which field"
+    )
+    assert seen.names == ["login", "network", "login"]
+
+
+def test_a_step_that_refuses_unknown_names_is_refused_with_the_reason():
+    seen = _Seen()
+    backend = _backend(ProcessingItem(seen), _for_base_rules(_strict()), collect_errors=True)
+    assert backend.convert(collection(LOGIN, correlation()), "yara_l") == []
+    [(_, error)] = backend.errors
+    assert type(error) is SigmaTransformationError
+    assert re.sub("[0-9a-f]{32}", "<token>", str(error)) == (
+        "The correlation rule's fields can't be looked up in the rule 'login', because a step of the processing "
+        "pipeline refuses field names it doesn't know. The SecOps backend puts marker names of its own between the "
+        "fields it looks up, and the step refused one: Field 'secops_field_lookup_marker_<token>_end_' does not have "
+        "a mapping in strict mode."
+    )
+    assert seen.names == ["login", "login"]
+
+
+def test_a_steps_own_error_about_a_looked_up_name_isnt_changed():
+    # This step accepts the markers and refuses a name of the rule.
+    step = _strict()
+    item = ProcessingItem(step, field_name_conditions=[IncludeFieldCondition(["Nope"])])
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        _backend(item).convert(collection(LOGIN, correlation(group_by="[Nope]")), "yara_l")
+    assert str(excinfo.value) == "Field 'Nope' does not have a mapping in strict mode."
+
+
+def test_an_error_of_another_kind_isnt_hidden_and_names_the_look_up():
+    backend = _backend(_for_base_rules(_function(KNOWN.__getitem__)), collect_errors=True)
+    with pytest.raises(KeyError, match="secops_field_lookup_marker_[0-9a-f]{32}_end_"):
+        backend.convert(collection(LOGIN, correlation()), "yara_l")
 
 
 @pytest.mark.parametrize(
@@ -510,7 +632,7 @@ SWAPPED = """  aliases:
             "The group-by field 'b' (in the rule 'login') maps to several fields (principal.ip, target.ip), and only "
             "one can be used",
         ),
-        # Two names and two results, but not one each.
+        # Two results for two names, but not one each.
         ("[principal.ip, a, b]", "The group-by field 'a' (in the rule 'login') is removed by the pipeline"),
     ],
 )
@@ -573,3 +695,35 @@ def test_the_backends_pipeline_object_isnt_changed_by_a_look_up():
     backend.processing_pipeline = pipeline
     assert backend.convert(collection(LOGIN, correlation()), "yara_l") == [CORRELATED]
     assert (pipeline.items, pipeline.vars, pipeline.state) == before
+
+
+# Converting a rule again
+
+
+def _again(convert_again: Callable[[Any, SigmaCollection], Any]) -> None:
+    rules = collection(LOGIN, correlation())
+    backend = new_backend()
+    assert backend.convert(rules, "yara_l") == [CORRELATED]
+    rule = correlation_of(rules)
+    assert rule.get_conversion_result() == [CORRELATED]
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        convert_again(backend, rules)
+    assert str(excinfo.value) == (
+        "The correlation rule has been converted before, which renamed its fields, so it can't be converted again: "
+        "load the rule file again for each conversion"
+    )
+    # The earlier result isn't left as if it were this conversion's.
+    assert rule._conversion_result is None
+
+
+def test_a_correlation_rule_converted_again_is_refused():
+    _again(lambda backend, rules: backend.convert_correlation_rule(correlation_of(rules), "yara_l"))
+    _again(lambda _, rules: new_backend().convert_correlation_rule(correlation_of(rules), "yara_l"))
+
+
+def test_a_correlation_rule_refused_before_the_pipeline_ran_can_be_converted_after_a_correction():
+    rules = collection(LOGIN, correlation(group_by="[Nope]"))
+    backend = new_backend(collect_errors=True)
+    assert backend.convert(rules, "yara_l") == []
+    correlation_of(rules).group_by = ["principal.ip"]
+    assert backend.convert_correlation_rule(correlation_of(rules), "yara_l") == [CORRELATED]

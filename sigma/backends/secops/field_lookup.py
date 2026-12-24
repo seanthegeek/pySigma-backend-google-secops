@@ -15,12 +15,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from sigma.exceptions import SigmaError, SigmaTransformationError
 from sigma.processing.pipeline import ProcessingPipeline
 from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaDetections, SigmaRule
 
 # Name of the plain Python attribute of a rule that holds its _Original. It is not a custom attribute, because a rule
 # file can set any custom attribute.
 _ORIGINAL_ATTRIBUTE = "_secops_original"
+# What the marker names of mapped_lists() start with. A step that raises something other than a SigmaError for a marker,
+# such as a KeyError, shows this name.
+_MARKER = "secops_field_lookup_marker"
 
 
 @dataclass(frozen=True)
@@ -41,6 +45,8 @@ def keep_original(rule: SigmaRule) -> None:
     pipeline, so the first copy stays. A new one is made when the last conversion failed, or when the rule has another
     detection object by now, because the rule may have been corrected since. Call this before forgetting the result of
     the last conversion.
+
+    A rule edited in place after a successful conversion isn't noticed: the first copy, from before the edit, stays.
     """
     if not rule._backreferences:
         return
@@ -55,70 +61,68 @@ def has_original(rule: SigmaRule) -> bool:
     return isinstance(getattr(rule, _ORIGINAL_ATTRIBUTE, None), _Original)
 
 
-def mapped_lists(pipeline: ProcessingPipeline, rule: SigmaRule, lists: Sequence[Sequence[str]]) -> list[list[str]]:
-    """Return what the pipeline makes of each list of field names in the rule.
+def mapped_lists(
+    pipeline: ProcessingPipeline, rule: SigmaRule, label: str, lists: Sequence[Sequence[str]]
+) -> list[list[str]]:
+    """Return what the pipeline makes of each list of field names in the rule, with one run of the pipeline, or raise
+    when that run doesn't show it. label is what an error message calls the rule.
 
-    The lists must not be empty, and the rule must have been kept by keep_original(). The pipeline runs once for all
-    the lists (_mapped_together). Only when that run can't tell which result belongs to which list, it runs once for
-    each list, alone. None of this package's steps drops, reorders or refuses a name in fields, so a rule file can't
-    cause that by itself.
+    There must be at least one list, and the rule must have been kept by keep_original(). This resets the pipeline's
+    state, which pySigma's next conversion resets anyway.
 
-    This resets the pipeline's state, which pySigma's next conversion resets anyway.
-    """
-    original: _Original = getattr(rule, _ORIGINAL_ATTRIBUTE)
-    together = _mapped_together(pipeline, original.rule, lists)
-    if together is not None:
-        return together
-    return [_run(pipeline, original.rule, list(names)) for names in lists]
-
-
-def _mapped_together(
-    pipeline: ProcessingPipeline, original: SigmaRule, lists: Sequence[Sequence[str]]
-) -> list[list[str]] | None:
-    """Map all the lists in one run of the pipeline, or return None when the result isn't certain.
-
-    A marker is put before each list and after the last one: marker 0, a list, marker 1, a list, marker 2. pySigma
-    maps the names one by one and keeps their order, so what is between two markers afterwards is what became of the
-    list between them. A marker is recognized by a random token, which a rule file can't know. The result is used only
-    if every marker is there once, in order, with something between each two. A step that sorts the names, drops
-    repeated ones or replaces them all breaks that, and so does one that drops a field.
+    Markers are put around the lists, two after the last one, and the first marker again at the end. For two lists:
+    end, list 0, 1, list 1, 2, 3, end. pySigma maps the names one by one and keeps their order, so what is between two
+    markers afterwards is what became of the list between them. A marker is recognized by a random token, which a rule
+    file can't know. The run is used only if the markers come back as they were put there. They don't when a step
+    changes the list as a whole: a step that replaces the names, drops all names it doesn't know or repeats the list
+    loses or repeats markers, one that drops repeated names loses the second end marker, and one that sorts or reverses
+    the names changes the order of the markers.
 
     The rule's own fields come first, so a step whose condition looks for one of them still finds it. What a step adds
     at the end comes after the last marker, and is ignored.
 
     One difference from the rule's own conversion remains: a step whose condition looks in the rule's fields also finds
     the looked-up names there.
+
+    An error a step raises isn't caught, except that a SigmaError about a marker is replaced by one that explains it. A
+    step that refuses every name it doesn't know refuses the first marker, whatever the names after it are.
     """
-    token = f"marker_{secrets.token_hex(16)}"
-    fields = list(original.fields or ())
-    for number, names in enumerate(lists):
-        fields += [f"{token}_{number}_", *names]
-    fields.append(f"{token}_{len(lists)}_")
+    token = f"{_MARKER}_{secrets.token_hex(16)}"
+    end = f"{token}_end_"
+    markers = [end, *(f"{token}_{number}_" for number in range(1, len(lists) + 2)), end]
+    original: _Original = getattr(rule, _ORIGINAL_ATTRIBUTE)
+    probe = _copied_rule(original.rule)
+    probe.fields = list(probe.fields or ())
+    for marker, names in zip(markers, lists, strict=False):
+        probe.fields += [marker, *names]
+    probe.fields += markers[len(lists) :]
     try:
-        mapped = _run(pipeline, original, fields)
-    except Exception:  # noqa: BLE001
-        # A caller's step can raise anything for a marker, such as a KeyError from a table of all known fields. The
-        # runs without markers raise again if the rule itself is the reason.
-        return None
+        pipeline.apply(probe)
+    except SigmaError as error:
+        if token not in str(error):
+            raise
+        raise SigmaTransformationError(
+            f"The correlation rule's fields can't be looked up in the rule {label!r}, because a step of the processing "
+            "pipeline refuses field names it doesn't know. The SecOps backend puts marker names of its own between the "
+            f"fields it looks up, and the step refused one: {error}"
+        ) from error
+    found: list[str] = []
     parts: list[list[str]] = [[]]
-    for name in mapped:
-        if token not in name:
-            parts[-1].append(name)
-        elif f"{token}_{len(parts) - 1}_" in name:
+    for name in probe.fields:
+        if token in name:
+            found.append(name)
             parts.append([])
         else:
-            return None
-    # The first part is the rule's own fields, and the last is what comes after the last marker.
-    found = parts[1:-1]
-    return found if len(found) == len(lists) and all(found) else None
-
-
-def _run(pipeline: ProcessingPipeline, original: SigmaRule, fields: list[str]) -> list[str]:
-    """Run the pipeline on a copy of the original rule that has these fields, and return what they became."""
-    probe = _copied_rule(original)
-    probe.fields = fields
-    pipeline.apply(probe)
-    return probe.fields
+            parts[-1].append(name)
+    # A step may have added to a marker, as the yara_l pipeline does with the event variable.
+    if len(found) != len(markers) or any(marker not in name for marker, name in zip(markers, found, strict=True)):
+        raise SigmaTransformationError(
+            f"The correlation rule's fields can't be looked up in the rule {label!r}, because a step of the processing "
+            "pipeline changes the rule's list of fields as a whole (it sorts, drops, replaces or repeats names), so "
+            "the SecOps backend can't tell which name became which field"
+        )
+    # The first part is the rule's own fields, and what comes after the last list isn't needed.
+    return parts[1 : len(lists) + 1]
 
 
 def _copied_rule(rule: SigmaRule) -> SigmaRule:
