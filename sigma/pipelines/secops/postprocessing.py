@@ -164,16 +164,21 @@ def record_correlation_body(rule: SigmaCorrelationRule, body: str) -> None:
 
 
 def outcome_field_lines(
-    fields: Iterable[tuple[int, str]], room: int, taken: set[str], left_out: Iterable[tuple[int, str]] = ()
+    fields: Iterable[tuple[int, str]],
+    room: int,
+    taken: set[str],
+    left_out: Iterable[tuple[int, str]] = (),
+    several_events: bool = False,
 ) -> list[str]:
     """Return the outcome: lines that list the values of fields, each given as its event's number and its name without
     the event variable (#116).
 
-    Each becomes $field_<name> = array_distinct($event<n>.<field>), in the order given. Outcome field kinds:
+    Each becomes $field_<name> = array_distinct($event<n>.<field>), in the order given, or $field_<name>_event<n> in a
+    rule with several_events. Outcome field kinds:
     written for string, number and enum fields; left out for bool, message, grouped, other and unmapped
     fields ("other" includes timestamps; "grouped" is a name such as "ip"; "unmapped" is a name the schema
     doesn't have). A tenant check (#55) compiled array_distinct on the enum field network.ip_protocol and rejected it
-    on the bool field network.is_proxy. A field whose variable name, with any "_2" suffix it would need, would be
+    on the bool field network.is_proxy. A field whose variable name, with any suffix it would need, would be
     longer than MAX_VARIABLE_NAME_LENGTH is left out too, and so is a field listed again or named in left_out.
     grouped.<alias> (such as grouped.hash) counts as the grouped field <alias> and is left out too (#148).
 
@@ -192,10 +197,10 @@ def outcome_field_lines(
             # The secops_udm pipeline renames it to <alias> (#148), a grouped field; without that pipeline it is
             # left out here as a grouped field is.
             continue
-        if not field_variable_fits(name, taken):
+        if not field_variable_fits(name, taken, event, several_events):
             continue
         seen.add((event, name))
-        lines.append(field_values_line(event, name, taken))
+        lines.append(field_values_line(event, name, taken, several_events))
     return lines
 
 

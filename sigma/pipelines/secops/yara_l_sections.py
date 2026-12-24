@@ -22,8 +22,9 @@ A correlation rule (#97) also uses these:
   give a field's value to a match variable;
 - window_text() reads a Sigma timespan as a match window, and match_line() writes the match: line;
 - aggregate_line() writes the outcome line that counts or adds up a field's values, from the fixed table AGGREGATES;
+- event_order_line() writes the events: line that puts two events in order;
 - event_count_condition() and aggregate_condition() write the condition: line, with the operators in COMPARISONS and
-  a threshold from whole_number_text().
+  a threshold from whole_number_text(), and every_event_condition() writes one that needs all of several events.
 
 This module imports nothing from the backend, so the pipeline modules can use it without a circular import.
 """
@@ -317,9 +318,10 @@ def risk_score_line(level: SigmaLevel, aggregated: bool = False) -> str:
     return f"$risk_score = max({score})" if aggregated else f"$risk_score = {score}"
 
 
-def field_values_line(n: int, field: str, taken: set[str]) -> str:
+def field_values_line(n: int, field: str, taken: set[str], several_events: bool = False) -> str:
     """Write an outcome line that lists the distinct values of a field of the n-th event:
-    $field_<name> = array_distinct($event<n>.<field>).
+    $field_<name> = array_distinct($event<n>.<field>). In a rule with several_events the variable is
+    $field_<name>_event<n>, so that its name says which event the values come from.
 
     The variable is named by variable_name from the prefix "field_" and the field name, and added to taken; a name
     too long for it raises, so callers check field_variable_fits first.
@@ -329,13 +331,20 @@ def field_values_line(n: int, field: str, taken: set[str]) -> str:
     rule (https://docs.cloud.google.com/chronicle/docs/yara-l/outcome-syntax).
     """
     value = event_field(n, field)
-    return f"${variable_name(_FIELD_PREFIX, field, taken)} = array_distinct({value})"
+    name = variable_name(_FIELD_PREFIX, _field_variable_text(n, field, several_events), taken)
+    return f"${name} = array_distinct({value})"
 
 
-def field_variable_fits(field: str, taken: set[str]) -> bool:
+def field_variable_fits(field: str, taken: set[str], n: int = 1, several_events: bool = False) -> bool:
     """Whether the variable name field_values_line() would build for field, given the names already in taken and so
     including any "_2" suffix it would need, is at most MAX_VARIABLE_NAME_LENGTH characters long."""
-    return len(_unique_name(_base_name(_FIELD_PREFIX, field), taken)) <= MAX_VARIABLE_NAME_LENGTH
+    base = _base_name(_FIELD_PREFIX, _field_variable_text(n, field, several_events))
+    return len(_unique_name(base, taken)) <= MAX_VARIABLE_NAME_LENGTH
+
+
+def _field_variable_text(n: int, field: str, several_events: bool) -> str:
+    """What the variable of a field's outcome line is named after."""
+    return f"{field}_{event_variable(n)[1:]}" if several_events else field
 
 
 def placeholder_name(text: str, taken: set[str]) -> str:
@@ -363,6 +372,18 @@ def _checked_variable(name: str) -> str:
 def placeholder_line(name: str, n: int, field: str) -> str:
     """Write the events: line that gives a field of the n-th event to a placeholder, $<name> = $event<n>.<field>."""
     return f"{_checked_variable(name)} = {event_field(n, field)}"
+
+
+def event_order_line(n: int) -> str:
+    """Write the events: line that says the n-th event didn't happen after the next one:
+    $event<n>.metadata.event_timestamp.seconds <= $event<n+1>.metadata.event_timestamp.seconds.
+
+    This is how Google's examples order events
+    (https://docs.cloud.google.com/chronicle/docs/yara-l/yara-l-2-0-examples). Two events in the same second match in
+    either order.
+    """
+    field = "metadata.event_timestamp.seconds"
+    return f"{event_field(n, field)} <= {event_field(n + 1, field)}"
 
 
 def field_is_set_line(n: int, field: str, number: bool) -> str:
@@ -472,6 +493,16 @@ def event_count_condition(n: int, op: SigmaCorrelationConditionOperator, count: 
         op is SigmaCorrelationConditionOperator.GTE and number != "0"
     )
     return comparison if bounded else f"{event_variable(n)} and {comparison}"
+
+
+def every_event_condition(events: Sequence[int]) -> str:
+    """Write the condition: line that needs at least one of each of the numbered events: $event1 and $event2.
+
+    "$var // equivalent to #var > 0" is a bounded condition on Google's condition page (see event_count_condition).
+    """
+    if not events:
+        raise SigmaTransformationError("A YARA-L condition: section needs at least one event variable")
+    return " and ".join(event_variable(n) for n in events)
 
 
 def _aggregate(correlation_type: SigmaCorrelationType) -> tuple[str, str]:

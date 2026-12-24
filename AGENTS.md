@@ -85,8 +85,23 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     returns no queries. `convert_correlation_rule` does the same for a correlation rule, and it also locates and
     collects the errors it raises itself before it calls pySigma's method. Nothing else is caught (see "Errors" under
     "Python coding standards").
-  - Correlation rules (#97), in YARA-L only: the types `event_count`, `value_count`, `value_sum`, `value_avg` and
-    `value_median`. All the rules a correlation rule refers to share the event variable `$event1`.
+  - Correlation rules (#97), in YARA-L only: every type but `value_percentile`. For `event_count`, `value_count`,
+    `value_sum`, `value_avg` and `value_median`, all the rules a correlation rule refers to share the event variable
+    `$event1`. For the temporal types (`TEMPORAL_TYPES`), each rule has its own (`_Slot`), numbered in the order of
+    `rules`, or of the names in the condition when the rule has no `rules`.
+    - A temporal rule is converted only when its condition means that every rule must match
+      (`_check_every_rule_must_match` in `correlation.py`): no condition, a number that only the count of all the rules
+      meets (the count is from 1 to the number of rules, because YARA-L reports only on events), or the names of all
+      the rules joined with `and`. `or`, `not` and "at least k of N" are refused. `CorrelationInput.threshold` is `None`
+      for these types, and `every_event_condition` writes `$event1 and $event2`. One rule alone gives `$event1`.
+    - The slots of a temporal rule give their group-by fields to the same placeholders, which joins their events. A
+      group-by field may be another UDM field in each slot, but `check_comparable` refuses fields that can't be equal:
+      they must all be strings, all whole numbers, or all of one enumerated type. For the other types `_same_field`
+      requires one UDM field for all the rules.
+    - `temporal_ordered` also gets an `event_order_line` for each two neighboring slots, which compares
+      `metadata.event_timestamp.seconds` with `<=`, so two events in the same second match in either order.
+    - In a rule with several event variables, a field's outcome variable ends with its event
+      (`$field_target_ip_event2`).
     - `convert_correlation_rule` first makes a `_CorrelationPlan` (`_planned_correlation`), before pySigma's pipeline
       pass renames the rule's fields without a log source. `checked_correlation` (`correlation.py`) checks every value
       of the rule and copies it into an immutable `CorrelationInput`; nothing after that reads the rule's correlation
@@ -106,10 +121,16 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     - `_slot_queries` writes a base rule's conditions again from its condition tree for `$event<n>`, inside
       `_writing_event`, which sets the event number and always resets it. `_field_text` is the only place that puts that
       number into a field name in a query. Both paths that write a field name go through it: `escape_and_quote_field`
-      and the `|cidr` template. In an ordinary conversion it returns the name unchanged.
+      and the `|cidr` template. In an ordinary conversion it returns the name unchanged. A query expression from the
+      operator's pipeline is text that `_field_text` can't change, so `_checked_expression` refuses one that names any
+      variable but the event being written.
     - `convert_correlation_rule_from_template`, which all of pySigma's methods for the types call, lays out the
       sections (`_correlation_sections`) and records the text on the rule. `YaraLPostprocessingTransformation` writes
       only that exact text, so a callback or postprocessing step that changes it is an error.
+    - Tests: `tests/yara_l_checker.py` reads a whole rule without the backend's code and lists what is wrong with its
+      form (section order, undeclared or repeated variables, an event that isn't joined or isn't in `condition:`, and
+      so on). The backend that `new_backend` in `tests/correlation_helpers.py` returns checks every YARA-L rule it
+      writes this way, so use it for new correlation tests.
   - Condition writers: one recursive writer, `_written`, writes the whole condition tree, with `_and_written`,
     `_or_written`, `_field_written` and `_negation_of`. Each returns a `_Written`: the text, the operator at its
     top level, which tells the caller where to add parentheses, and `bare_or`, whether the text has an OR outside
@@ -288,8 +309,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   for it (#145). This is how the backend writes an alias, not a mapping choice, and the default format keeps the
   alias.
 - `sigma/backends/secops/correlation.py`: reads and checks a correlation rule for the backend (`checked_correlation`,
-  `check_reachable`, `grouping_field` and `counted_field`), and holds the messages for what can't be converted. It
-  imports nothing from `secops.py`.
+  `check_reachable`, `grouping_field`, `check_comparable` and `counted_field`), and holds the messages for what can't
+  be converted. It imports nothing from `secops.py`.
 - `sigma/pipelines/secops/secops.py`: `secops_udm_pipeline(prepend_metadata=True)`. In order, it:
   1. removes the empty text parts earlier steps left in string values (`DropEmptyTextTransformation`, #164, #165):
      pySigma's `map_str_parts` keeps a part whose new text is `""`, and this package reads a value's parts expecting
@@ -403,9 +424,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     informational 1) and of a field's outcome line (`field_values_line`). For a correlation rule it is also the only
     writer of the `events:` line for several alternative queries (`alternatives_line`), of the group variables
     (`placeholder_name`, `placeholder_line`), of the `match:` line (`match_line`, with the window from `window_text`,
-    1 minute to 48 hours), of the counted value (`aggregate_line`, from the fixed table `AGGREGATES`) and of the
-    `condition:` line (`event_count_condition`, `aggregate_condition`, with the fixed operators in `COMPARISONS` and a
-    whole number from `whole_number_text`). A line of `events:` is put in parentheses
+    1 minute to 48 hours), of the counted value (`aggregate_line`, from the fixed table `AGGREGATES`), of the line that
+    puts two events in order (`event_order_line`) and of the `condition:` line (`event_count_condition`,
+    `aggregate_condition`, with the fixed operators in `COMPARISONS` and a whole number from `whole_number_text`, and
+    `every_event_condition`). A line of `events:` is put in parentheses
     unless it can't have an OR outside them (#40, #102): the event-type line has none when it is a single event type
     and keeps them for several; the query has none only when its exact text is recorded by the backend
     (`grouping.py`), so a query that a callback, a query template or another postprocessing step changed keeps them,
@@ -944,10 +966,10 @@ These rules come from bugs that reviews found in this package.
   pattern is matched against the schema's enum names (and the empty string) with pySigma's `RE2RegexEngine`, not
   Python's `re`. A pattern that engine can't compile, or that can't be encoded as UTF-8 (a lone surrogate), raises
   `SigmaFeatureNotSupportedByBackendError`. Elsewhere the package's own regexes have fixed patterns:
-  `FIELD_NAME_PATTERN` in `sigma/backends/secops/secops.py`, `_EVENT_TYPE_NAME`, `_RULE_NAME_OTHER_CHARS` and
-  `_ATTACK_TECHNIQUE` in `sigma/pipelines/secops/postprocessing.py`, `_EVENT_VARIABLE`, `_FIELD_NAME`,
-  `_VARIABLE_NAME`, `_VARIABLE_NAME_OTHER_CHARS`, `_TIMESPAN`, the match window that `match_line` checks and the
-  event-type condition that `is_event_type_condition` builds from an event variable in
+  `FIELD_NAME_PATTERN` and `_VARIABLE` in `sigma/backends/secops/secops.py`, `_EVENT_TYPE_NAME`,
+  `_RULE_NAME_OTHER_CHARS` and `_ATTACK_TECHNIQUE` in `sigma/pipelines/secops/postprocessing.py`, `_EVENT_VARIABLE`,
+  `_FIELD_NAME`, `_VARIABLE_NAME`, `_VARIABLE_NAME_OTHER_CHARS`, `_TIMESPAN`, the match window that `match_line`
+  checks and the event-type condition that `is_event_type_condition` builds from an event variable in
   `sigma/pipelines/secops/yara_l_sections.py`, `_PLAIN_NUMBER` and `_HASH_PREFIX` in
   `sigma/pipelines/secops/transformations.py`, and `_INTEGER_TEXT` and `_DECIMAL_TEXT` in
   `sigma/backends/secops/secops.py`.

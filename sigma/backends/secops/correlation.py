@@ -4,18 +4,23 @@ pySigma keeps much of a correlation rule as the rule file gave it, and its pipel
 and condition fields of the rule object as if the correlation rule had events of its own. So the backend reads the rule
 once, before that pass, with checked_correlation(), and builds the YARA-L rule only from the result, an immutable
 CorrelationInput. Everything the backend can't write is refused here or, when it depends on the fields' UDM names, by
-grouping_field() and counted_field().
+grouping_field(), check_comparable() and counted_field().
 
 The specification quoted in the comments is
 https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-correlation-rules-specification.md.
 """
 
+import operator
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 from sigma.correlations import (
+    CorrelationConditionAND,
+    CorrelationConditionItem,
+    CorrelationConditionNOT,
     SigmaCorrelationCondition,
     SigmaCorrelationConditionOperator,
     SigmaCorrelationFieldAlias,
@@ -23,6 +28,7 @@ from sigma.correlations import (
     SigmaCorrelationRule,
     SigmaCorrelationTimespan,
     SigmaCorrelationType,
+    SigmaExtendedCorrelationCondition,
     SigmaRuleReference,
 )
 from sigma.exceptions import (
@@ -35,13 +41,35 @@ from sigma.pipelines.secops.postprocessing import YaraLPostprocessingTransformat
 from sigma.pipelines.secops.yara_l_sections import AGGREGATES, whole_number_text, window_text
 from sigma.rule import SigmaRule
 
-# The correlation types the backend writes, all with one event variable for every rule they refer to.
-_CONVERTED_TYPES = frozenset({SigmaCorrelationType.EVENT_COUNT, *AGGREGATES})
+TEMPORAL_TYPES = frozenset({SigmaCorrelationType.TEMPORAL, SigmaCorrelationType.TEMPORAL_ORDERED})
+"""The correlation types that need an event of each rule, so each rule gets an event variable of its own. The other
+types look at the events of all their rules together, in one event variable."""
+
+# The correlation types the backend writes, and why it can't write another one.
+_CONVERTED_TYPES = frozenset({SigmaCorrelationType.EVENT_COUNT, *AGGREGATES, *TEMPORAL_TYPES})
+_REFUSAL_REASONS: Mapping[object, str] = MappingProxyType(
+    {
+        SigmaCorrelationType.VALUE_PERCENTILE: (
+            ": YARA-L has no percentile function. value_median is the 50th percentile"
+        )
+    }
+)
 # The types that need a number to add up.
 _NUMBER_TYPES = frozenset(
     {SigmaCorrelationType.VALUE_SUM, SigmaCorrelationType.VALUE_AVG, SigmaCorrelationType.VALUE_MEDIAN}
 )
 _GROUPED_PREFIX = "grouped."
+# What each operator of a condition asks of a count.
+_COMPARE: Mapping[SigmaCorrelationConditionOperator, Callable[[int, int], bool]] = MappingProxyType(
+    {
+        SigmaCorrelationConditionOperator.LT: operator.lt,
+        SigmaCorrelationConditionOperator.LTE: operator.le,
+        SigmaCorrelationConditionOperator.GT: operator.gt,
+        SigmaCorrelationConditionOperator.GTE: operator.ge,
+        SigmaCorrelationConditionOperator.EQ: operator.eq,
+        SigmaCorrelationConditionOperator.NEQ: operator.ne,
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -53,6 +81,14 @@ class BaseRule:
 
 
 @dataclass(frozen=True)
+class Threshold:
+    """A condition that compares a number: the operator and the whole number to compare with."""
+
+    op: SigmaCorrelationConditionOperator
+    count: int
+
+
+@dataclass(frozen=True)
 class CorrelationInput:
     """What a correlation rule asks for, copied from it before the pipeline changes it.
 
@@ -61,6 +97,8 @@ class CorrelationInput:
       alias doesn't mention.
     - field is the field whose values a value_* type looks at, or None for event_count.
     - window is the timespan as a YARA-L match window.
+    - threshold is the condition of a type that counts events or looks at a field's values. It is None for
+      TEMPORAL_TYPES, whose condition is always that every one of rules matches (see _check_every_rule_must_match).
     """
 
     type: SigmaCorrelationType
@@ -70,8 +108,7 @@ class CorrelationInput:
     field: str | None
     fields: tuple[str, ...]
     window: str
-    op: SigmaCorrelationConditionOperator
-    count: int
+    threshold: Threshold | None
 
 
 def checked_correlation(rule: SigmaCorrelationRule) -> CorrelationInput:
@@ -86,14 +123,19 @@ def checked_correlation(rule: SigmaCorrelationRule) -> CorrelationInput:
         )
     aliases = _checked_aliases(rule.aliases, rules)
     group_by = _checked_group_by(rule.group_by)
-    op, count, field = _checked_condition(rule.condition, correlation_type, aliases)
+    threshold: Threshold | None = None
+    field: str | None = None
+    if correlation_type in TEMPORAL_TYPES:
+        _check_every_rule_must_match(rule.condition, correlation_type, rules)
+    else:
+        threshold, field = _checked_condition(rule.condition, correlation_type, aliases)
     timespan = rule.timespan
     if not isinstance(timespan, SigmaCorrelationTimespan):
         raise SigmaTransformationError(f"The timespan must be a Sigma timespan, not {type(timespan).__name__}")
     window = window_text(timespan.spec, timespan.count, timespan.unit)
     YaraLPostprocessingTransformation.check_fields_before_pipeline(rule)
     return CorrelationInput(
-        correlation_type, rules, group_by, aliases, field, tuple(rule.fields or ()), window, op, count
+        correlation_type, rules, group_by, aliases, field, tuple(rule.fields or ()), window, threshold
     )
 
 
@@ -112,14 +154,9 @@ def _check_parse_errors(rule: SigmaCorrelationRule) -> None:
 def _checked_type(correlation_type: object) -> SigmaCorrelationType:
     if not isinstance(correlation_type, SigmaCorrelationType):
         raise SigmaTransformationError(f"{correlation_type!r} isn't a Sigma correlation type")
-    if correlation_type is SigmaCorrelationType.VALUE_PERCENTILE:
-        raise SigmaFeatureNotSupportedByBackendError(
-            "The correlation type value_percentile can't be converted: YARA-L has no percentile function. value_median "
-            "is the 50th percentile"
-        )
     if correlation_type not in _CONVERTED_TYPES:
         raise SigmaFeatureNotSupportedByBackendError(
-            f"The correlation type {correlation_type} isn't supported by the SecOps backend"
+            f"The correlation type {correlation_type} can't be converted{_REFUSAL_REASONS.get(correlation_type, '')}"
         )
     return correlation_type
 
@@ -208,7 +245,7 @@ def _checked_group_by(group_by: object) -> tuple[str, ...]:
     if group_by is None or group_by == []:
         # "Use: mandatory" in the specification's section on group-by, and a match: section needs a variable.
         raise SigmaFeatureNotSupportedByBackendError(
-            "The correlation rule has no group-by, and a YARA-L rule that counts events over time must group them by "
+            "The correlation rule has no group-by, and a YARA-L rule that looks at events over time must group them by "
             "at least one field"
         )
     if not isinstance(group_by, list | tuple):
@@ -219,9 +256,11 @@ def _checked_group_by(group_by: object) -> tuple[str, ...]:
     return tuple(dict.fromkeys(group_by))
 
 
-def _checked_condition(
-    condition: object, correlation_type: SigmaCorrelationType, aliases: Mapping[str, object]
-) -> tuple[SigmaCorrelationConditionOperator, int, str | None]:
+def _checked_threshold(
+    condition: object, correlation_type: SigmaCorrelationType
+) -> tuple[Threshold, SigmaCorrelationCondition]:
+    """The number a condition compares, and the condition itself, now known to be one, for the caller to check its
+    field."""
     if not isinstance(condition, SigmaCorrelationCondition):
         raise SigmaTransformationError(f"The condition must compare a number, not be a {type(condition).__name__}")
     if not isinstance(condition.op, SigmaCorrelationConditionOperator):
@@ -232,6 +271,74 @@ def _checked_condition(
         raise SigmaTransformationError(
             f"The condition has a percentile, which only value_percentile uses, not {correlation_type}"
         )
+    return Threshold(condition.op, count), condition
+
+
+def _check_every_rule_must_match(
+    condition: object, correlation_type: SigmaCorrelationType, rules: tuple[BaseRule, ...]
+) -> None:
+    """Refuse a condition of a temporal type unless it holds exactly when every one of rules matches.
+
+    An expression (pySigma's extended condition) must be the names of all the rules joined with "and".
+
+    A number is compared with "the count of different event types (Sigma rules matching)", as the specification's
+    section on the condition says. In a group with at least one event, which is all YARA-L reports on, that count is
+    from 1 to the number of rules. So the condition is accepted when only the number of rules meets it: gte: N, gt: N-1
+    and eq: N for N rules, and also neq: 1 for two rules, and lte: 1 or lt: 2 for one. Without a condition, pySigma
+    gives gte: N ("All events defined by the rules referred by the rule field must occur", the section on temporal).
+    """
+    if isinstance(condition, SigmaExtendedCorrelationCondition):
+        _check_joins_every_rule(condition, rules)
+        return
+    threshold, condition = _checked_threshold(condition, correlation_type)
+    if condition.fieldref is not None:
+        raise SigmaTransformationError(
+            f"The condition of a {correlation_type} correlation has a field, but it counts the rules that match, not a "
+            "field's values: remove the field"
+        )
+    compare = _COMPARE[threshold.op]
+    met = [matching for matching in range(1, len(rules) + 1) if compare(matching, threshold.count)]
+    if met == [len(rules)]:
+        return
+    written = f"{threshold.op.name.lower()}: {threshold.count}"
+    if not met:
+        raise SigmaFeatureNotSupportedByBackendError(
+            f"The condition {written} can't be met: it compares how many of the correlation rule's rules match, which "
+            f"is from 1 to {len(rules)}"
+        )
+    raise SigmaFeatureNotSupportedByBackendError(
+        f"The condition {written} can be met when only some of the correlation rule's {len(rules)} rules match, and "
+        f"the SecOps backend can only write that all of them must match: use gte: {len(rules)}, or leave out the "
+        "condition"
+    )
+
+
+def _check_joins_every_rule(condition: SigmaExtendedCorrelationCondition, rules: tuple[BaseRule, ...]) -> None:
+    """Refuse an expression that isn't the names of all the rules joined with "and", in any nesting."""
+    named: set[str] = set()
+    remaining: list[object] = [condition.parsed]
+    while remaining:
+        part = remaining.pop()
+        if isinstance(part, SigmaRuleReference) and isinstance(part.reference, str):
+            named.add(part.reference)
+        elif isinstance(part, CorrelationConditionAND):
+            remaining.extend(part.args)
+        elif isinstance(part, CorrelationConditionItem):
+            word = "not" if isinstance(part, CorrelationConditionNOT) else "or"
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"The condition uses {word!r}, and the SecOps backend can only write that all the rules of a temporal "
+                "correlation must match: join their names with 'and', or leave out the condition"
+            )
+        else:
+            raise SigmaTransformationError(f"The condition has a {type(part).__name__}, which isn't a rule name")
+    if named != {base.label for base in rules}:
+        raise SigmaTransformationError("The condition doesn't name the same rules as the correlation rule's rules")
+
+
+def _checked_condition(
+    condition: object, correlation_type: SigmaCorrelationType, aliases: Mapping[str, object]
+) -> tuple[Threshold, str | None]:
+    threshold, condition = _checked_threshold(condition, correlation_type)
     fieldref: object = condition.fieldref
     if correlation_type not in AGGREGATES:
         if fieldref is not None:
@@ -239,7 +346,7 @@ def _checked_condition(
                 "The condition of an event_count correlation has a field, but event_count counts events, not a field's "
                 "values: use value_count, or remove the field"
             )
-        return condition.op, count, None
+        return threshold, None
     names = fieldref if isinstance(fieldref, list | tuple) else [fieldref]
     if len(names) > 1:
         raise SigmaFeatureNotSupportedByBackendError(
@@ -254,14 +361,11 @@ def _checked_condition(
             f"The condition's field {field!r} is an alias, and aliases can be used only in group-by: write the field's "
             "own name"
         )
-    return condition.op, count, field
+    return threshold, field
 
 
 def check_reachable(
-    correlation_type: SigmaCorrelationType,
-    op: SigmaCorrelationConditionOperator,
-    count: int,
-    field_type: UDMFieldType | None,
+    correlation_type: SigmaCorrelationType, threshold: Threshold, field_type: UDMFieldType | None
 ) -> None:
     """Refuse a condition that no group of at least one event can meet, because YARA-L reports only on events.
 
@@ -273,6 +377,7 @@ def check_reachable(
     if correlation_type in _NUMBER_TYPES and not unsigned:
         return
     lowest = 1
+    op, count = threshold.op, threshold.count
     operators = SigmaCorrelationConditionOperator
     unreachable = (op is operators.LT and count <= lowest) or (op in (operators.LTE, operators.EQ) and count < lowest)
     if unreachable:
@@ -321,16 +426,38 @@ def _checked_udm_field(use: FieldUse, names: Sequence[str], udm_schema: dict[str
     return field_type
 
 
-def grouping_field(use: FieldUse, names: Sequence[str], udm_schema: dict[str, Any]) -> str:
-    """The one UDM field a group-by field maps to, or raise. Strings, whole numbers and enums compile as match
-    variables on a tenant (#55, C4)."""
+def grouping_field(use: FieldUse, names: Sequence[str], udm_schema: dict[str, Any]) -> tuple[str, UDMFieldType]:
+    """The one UDM field a group-by field maps to, and its type, or raise. Strings, whole numbers and enums compile as
+    match variables on a tenant (#55, C4)."""
     field_type = _checked_udm_field(use, names, udm_schema, "in group-by, or in aliases")
     if field_type.kind in ("string", "enum") or field_type.schema_type in INTEGER_MAXIMUMS:
-        return names[0]
+        return names[0], field_type
     raise SigmaFeatureNotSupportedByBackendError(
         f"{use.described} is the UDM field {names[0]!r} of type {field_type.schema_type}, and the SecOps backend "
         "groups only by fields that hold text, a whole number or one of a fixed list of names"
     )
+
+
+def check_comparable(entry: str, found: Sequence[tuple[str, str, UDMFieldType]]) -> None:
+    """Refuse a group-by entry whose fields in different events can't hold the same value.
+
+    found has, for each event of a temporal correlation, the rule's name and the field the entry stands for there, with
+    its type. The rule gives all of them to one placeholder, which means that they are equal. Text and whole numbers
+    are never equal, and the same name in two enumerated types needn't mean the same. Google's functions page has one
+    type for all whole numbers (INT, https://docs.cloud.google.com/chronicle/docs/yara-l/functions), so an int32 field
+    can be compared with a uint64 field.
+    """
+    first_label, first_field, first_type = found[0]
+    for label, field, field_type in found[1:]:
+        if field_type.kind != first_type.kind or (
+            field_type.kind == "enum" and field_type.schema_type != first_type.schema_type
+        ):
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"The group-by field {entry!r} stands for fields that can't be compared: {first_field} of type "
+                f"{first_type.schema_type} in the rule {first_label!r}, and {field} of type {field_type.schema_type} "
+                f"in the rule {label!r}. The fields must all hold text, all hold whole numbers, or all have the same "
+                "fixed list of names"
+            )
 
 
 def counted_field(

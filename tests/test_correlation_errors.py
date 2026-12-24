@@ -13,16 +13,24 @@ from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaError, SigmaFeatureNotSupportedByBackendError, SigmaTransformationError
 from sigma.processing.conditions import IncludeFieldCondition
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
-from sigma.processing.transformations import DropDetectionItemTransformation, FieldMappingTransformation
+from sigma.processing.transformations import (
+    DropDetectionItemTransformation,
+    FieldMappingTransformation,
+    QueryExpressionPlaceholderTransformation,
+)
 from tests.correlation_helpers import (
+    GROUP_LINE,
     LOGIN,
     LOGIN_EVENTS,
     NETWORK,
+    NETWORK_QUERY,
+    NETWORK_TYPES,
     PROCESS,
     collection,
     correlation,
     correlation_of,
     expected_rule,
+    for_event,
     new_backend,
 )
 
@@ -56,16 +64,6 @@ def test_the_default_format_is_refused():
     with pytest.raises(SigmaError) as excinfo:
         backend.convert_correlation_rule(correlation_of(rules))
     _check(excinfo.value, UNSUPPORTED, message)
-
-
-@pytest.mark.parametrize("type", ["temporal", "temporal_ordered"])
-def test_temporal_types_are_refused(type: str):
-    rule = correlation(type, "[login, network]", condition="{gte: 2}")
-    _check(
-        _error(LOGIN, NETWORK, rule),
-        UNSUPPORTED,
-        f"The correlation type {type} isn't supported by the SecOps backend",
-    )
 
 
 def test_value_percentile_is_refused():
@@ -135,7 +133,7 @@ def test_a_rule_without_group_by_is_refused(group_by: str | None):
     _check(
         _error(LOGIN, correlation(group_by=group_by)),
         UNSUPPORTED,
-        "The correlation rule has no group-by, and a YARA-L rule that counts events over time must group them by at "
+        "The correlation rule has no group-by, and a YARA-L rule that looks at events over time must group them by at "
         "least one field",
     )
 
@@ -244,16 +242,16 @@ def test_a_field_that_differs_between_the_base_rules_is_refused():
         _error(PROCESS, NETWORK, correlation(rules="[process, network]", group_by="[User]")),
         UNSUPPORTED,
         "The group-by field 'User' is a different UDM field in different rules (target.user.userid in 'process' and "
-        "principal.user.userid in 'network'), and this correlation type counts the events of all its rules together, "
-        "so it needs one field",
+        "principal.user.userid in 'network'), and event_count looks at the events of all its rules together, so it "
+        "needs one field",
     )
     rule = correlation("value_count", "[process, network]", condition="{gte: 2, field: User}")
     _check(
         _error(PROCESS, NETWORK, rule),
         UNSUPPORTED,
         "The condition's field 'User' is a different UDM field in different rules (target.user.userid in 'process' "
-        "and principal.user.userid in 'network'), and this correlation type counts the events of all its rules "
-        "together, so it needs one field",
+        "and principal.user.userid in 'network'), and value_count looks at the events of all its rules together, so "
+        "it needs one field",
     )
 
 
@@ -382,6 +380,205 @@ def test_counted_fields_of_other_kinds_are_refused(type: str, field: str, schema
         f"The condition's field '{field}' (in the rule 'login') is the UDM field '{field}' of type {schema_type}, and "
         f"{type} needs a field that holds {needs}",
     )
+
+
+# Temporal types
+
+
+@pytest.mark.parametrize(
+    ("condition", "met_by_some"),
+    [
+        ("gte: 0", True),
+        ("gte: 1", True),
+        ("gte: 3", False),
+        ("gt: 0", True),
+        ("gt: 2", False),
+        ("eq: 0", False),
+        ("eq: 1", True),
+        ("eq: 3", False),
+        ("lt: 1", False),
+        ("lt: 2", True),
+        ("lt: 3", True),
+        ("lte: 0", False),
+        ("lte: 2", True),
+        ("neq: 0", True),
+        ("neq: 2", True),
+        ("neq: 3", True),
+    ],
+)
+@pytest.mark.parametrize("type", ["temporal", "temporal_ordered"])
+def test_a_number_of_rules_other_than_all_is_refused(type: str, condition: str, met_by_some: bool):
+    _check(
+        _error(LOGIN, NETWORK, correlation(type, "[login, network]", condition=f"{{{condition}}}")),
+        UNSUPPORTED,
+        f"The condition {condition} can be met when only some of the correlation rule's 2 rules match, and the SecOps "
+        "backend can only write that all of them must match: use gte: 2, or leave out the condition"
+        if met_by_some
+        else f"The condition {condition} can't be met: it compares how many of the correlation rule's rules match, "
+        "which is from 1 to 2",
+    )
+
+
+@pytest.mark.parametrize("number_of_rules", [2, 3])
+def test_only_these_numbers_mean_every_rule(number_of_rules: int):
+    names = ["login", "network", "process"][:number_of_rules]
+    accepted: list[str] = []
+    for operator in ("gte", "gt", "eq", "neq", "lte", "lt"):
+        for count in range(6):
+            rule = correlation("temporal", f"[{', '.join(names)}]", condition=f"{{{operator}: {count}}}")
+            try:
+                new_backend().convert(collection(LOGIN, NETWORK, PROCESS, rule), "yara_l")
+            except SigmaFeatureNotSupportedByBackendError:
+                continue
+            accepted.append(f"{operator}: {count}")
+    # YARA-L reports only on events that happened, so with two rules "not 1" leaves only 2.
+    assert (
+        accepted
+        == {
+            2: ["gte: 2", "gt: 1", "eq: 2", "neq: 1"],
+            3: ["gte: 3", "gt: 2", "eq: 3"],
+        }[number_of_rules]
+    )
+
+
+@pytest.mark.parametrize(
+    ("condition", "word"),
+    [
+        ("login or network", "or"),
+        ("login and not network", "not"),
+        ("login and (network or login)", "or"),
+        ("not (login and network)", "not"),
+        ("not (not login) and network", "not"),
+    ],
+)
+@pytest.mark.parametrize("rules", ["[login, network]", "null"])
+def test_a_temporal_condition_with_or_or_not_is_refused(condition: str, word: str, rules: str):
+    _check(
+        _error(LOGIN, NETWORK, correlation("temporal", rules, condition=condition)),
+        UNSUPPORTED,
+        f"The condition uses '{word}', and the SecOps backend can only write that all the rules of a temporal "
+        "correlation must match: join their names with 'and', or leave out the condition",
+    )
+
+
+def test_a_temporal_condition_with_a_field_a_percentile_or_a_fraction_is_refused():
+    def error(condition: str) -> SigmaError:
+        return _error(LOGIN, NETWORK, correlation("temporal_ordered", "[login, network]", condition=condition))
+
+    _check(
+        error("{gte: 2, field: target.ip}"),
+        WRONG,
+        "The condition of a temporal_ordered correlation has a field, but it counts the rules that match, not a "
+        "field's values: remove the field",
+    )
+    _check(
+        error("{gte: 2, percentile: 50}"),
+        WRONG,
+        "The condition has a percentile, which only value_percentile uses, not temporal_ordered",
+    )
+    _check(
+        error("{gt: 1.5}"),
+        UNSUPPORTED,
+        "The condition's threshold 1.5 isn't a whole number, and a YARA-L condition accepts only a whole number",
+    )
+
+
+TWO_FIELDS = "  aliases:\n    both: {{login: {}, network: {}}}\n"
+
+
+@pytest.mark.parametrize(
+    ("first", "first_type", "second", "second_type"),
+    [
+        ("target.user.userid", "string", "target.port", "int32"),
+        ("network.sent_bytes", "uint64", "target.ip", "string"),
+        ("network.ip_protocol", "@enum:network.ip_protocol", "target.application", "string"),
+        ("network.ip_protocol", "@enum:network.ip_protocol", "target.port", "int32"),
+        ("network.ip_protocol", "@enum:network.ip_protocol", "network.direction", "@enum:network.direction"),
+    ],
+)
+def test_group_by_fields_that_cant_be_equal_are_refused(first: str, first_type: str, second: str, second_type: str):
+    more = TWO_FIELDS.format(first, second)
+    _check(
+        _error(LOGIN, NETWORK, correlation("temporal", "[login, network]", "[both]", condition="{gte: 2}", more=more)),
+        UNSUPPORTED,
+        f"The group-by field 'both' stands for fields that can't be compared: {first} of type {first_type} in the "
+        f"rule 'login', and {second} of type {second_type} in the rule 'network'. The fields must all hold text, all "
+        "hold whole numbers, or all have the same fixed list of names",
+    )
+
+
+def test_a_grouped_name_in_the_second_rule_is_refused():
+    # User is one field for the network rule, and the grouped name user for the login rule.
+    message = str(_error(LOGIN, NETWORK, correlation("temporal", "[network, login]", "[User]", condition="{gte: 2}")))
+    assert message.startswith(
+        "The group-by field 'User' (in the rule 'login') maps to 'user', which covers several UDM"
+    )
+
+
+def test_an_alias_that_leaves_out_a_rule_of_a_temporal_type_is_refused():
+    aliases = "  aliases:\n    who: {login: target.ip}\n"
+    _check(
+        _error(LOGIN, NETWORK, correlation("temporal", "[login, network]", "[who]", condition="null", more=aliases)),
+        WRONG,
+        "The alias 'who' names no field for the rule 'network'",
+    )
+
+
+def test_a_temporal_type_with_the_same_rule_twice_is_refused():
+    _check(
+        _error(LOGIN, correlation("temporal", "[login, login]", condition="null")),
+        UNSUPPORTED,
+        "The correlation rule refers to the rule 'login' twice",
+    )
+
+
+@pytest.mark.parametrize(
+    ("expression", "variable"),
+    [
+        # Written in the second rule, this would compare the first rule's event.
+        ('{field} = "x" or $event1.target.ip = "10.0.0.1"', "$event1"),
+        # A placeholder the queries of two rules share would join their events.
+        ("{field} = $host", "$host"),
+        ('{field} = "x" or $event3.target.ip = "10.0.0.1"', "$event3"),
+    ],
+)
+def test_a_query_expression_with_a_variable_of_its_own_is_refused(expression: str, variable: str):
+    lookup = LOGIN.replace("{metadata.product_event_type: '4625'}", "{principal.hostname|expand: '%admins%'}")
+    pipeline = ProcessingPipeline([ProcessingItem(QueryExpressionPlaceholderTransformation(expression=expression))])
+    rule = correlation("temporal", "[network, login]", condition="{gte: 2}")
+    _check(
+        _error(lookup, NETWORK, rule, backend=new_backend(pipeline)),
+        UNSUPPORTED,
+        f"A query expression from the pipeline names the variable {variable}, so it can't be used in a correlation "
+        "rule, where the rule's event can have another variable. Use {field} for the field, or write a condition on "
+        "another field as a separate detection item",
+    )
+
+
+def test_a_failure_in_the_second_rules_query_doesnt_affect_the_next_conversion():
+    # The expression fits the first event, so the rule converts alone and fails when it is written for $event2.
+    lookup = LOGIN.replace("{metadata.product_event_type: '4625'}", "{principal.hostname|expand: '%admins%'}")
+    lookup = lookup.replace("name: login", "name: lookup")
+    expression = '{field} = "x" and $event1.target.ip = "10.0.0.1"'
+    pipeline = ProcessingPipeline([ProcessingItem(QueryExpressionPlaceholderTransformation(expression=expression))])
+    backend = new_backend(pipeline, collect_errors=True)
+    bad = correlation("temporal", "[login, lookup]", condition="null")
+    good = correlation("temporal", "[login, network]", condition="null")
+    expected = expected_rule(
+        [*LOGIN_EVENTS, *for_event(2, NETWORK_TYPES, NETWORK_QUERY, GROUP_LINE)], "$event1 and $event2"
+    )
+    for _ in range(2):
+        assert backend.convert(collection(LOGIN, NETWORK, lookup, bad, good, correlation()), "yara_l") == [
+            expected,
+            CORRELATED,
+        ]
+        [(_, error)] = backend.errors
+        assert str(error).startswith("A query expression from the pipeline names the variable $event1,")
+        backend.errors.clear()
+        assert (backend._event_number, backend._correlation_plan) == (None, None)
+        assert backend.convert(collection(LOGIN)) == [
+            'metadata.event_type = "USER_LOGIN" AND metadata.product_event_type = "4625" nocase'
+        ]
 
 
 # The timespan

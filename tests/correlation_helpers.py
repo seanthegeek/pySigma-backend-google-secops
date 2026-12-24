@@ -7,6 +7,7 @@ from sigma.collection import SigmaCollection
 from sigma.correlations import SigmaCorrelationRule
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.processing.pipeline import ProcessingPipeline
+from tests.yara_l_checker import rule_problems
 
 # Rules a correlation rule can refer to. User is target.user.userid for a process and principal.user.userid for a
 # network connection, so a test can tell whose log source a field was looked up with.
@@ -71,12 +72,31 @@ def correlation_of(rules: SigmaCollection) -> SigmaCorrelationRule:
     return rule
 
 
+class CheckedBackend(SecOpsBackend):
+    """The backend, checking the form of every YARA-L rule it returns with tests/yara_l_checker.py."""
+
+    def convert_rule(self, rule: Any, output_format: str | None = None, callback: Any = None) -> list[Any]:
+        rules = super().convert_rule(rule, output_format, callback)
+        return self._checked(rules) if output_format == "yara_l" else rules
+
+    def convert_correlation_rule(
+        self, rule: Any, output_format: str | None = None, method: str | None = None, callback: Any = None
+    ) -> list[Any]:
+        return self._checked(super().convert_correlation_rule(rule, output_format, method, callback))
+
+    @staticmethod
+    def _checked(rules: list[Any]) -> list[Any]:
+        for rule in rules:
+            assert rule_problems(rule) == [], rule
+        return rules
+
+
 def new_backend(*extra: ProcessingPipeline, collect_errors: bool = False, prepend_metadata: bool = True) -> Any:
-    """A backend with the SecOps pipeline, then any other pipelines."""
+    """A backend with the SecOps pipeline, then any other pipelines. Every rule it returns is checked."""
     pipeline = secops_udm_pipeline(prepend_metadata=prepend_metadata)
     for item in extra:
         pipeline += item
-    backend = SecOpsBackend(pipeline)
+    backend = CheckedBackend(pipeline)
     backend.collect_errors = collect_errors
     return backend
 
@@ -110,3 +130,14 @@ def expected_rule(
 
 GROUP_LINE = "$group_principal_ip = $event1.principal.ip"
 LOGIN_EVENTS = [LOGIN_TYPES, LOGIN_QUERY, GROUP_LINE]
+
+
+def for_event(number: int, *lines: str) -> list[str]:
+    """Lines written for $event1, for another event."""
+    return [line.replace("$event1.", f"$event{number}.") for line in lines]
+
+
+def in_order(first: int) -> str:
+    """The line that says an event didn't happen after the next one."""
+    seconds = "metadata.event_timestamp.seconds"
+    return f"$event{first}.{seconds} <= $event{first + 1}.{seconds}"

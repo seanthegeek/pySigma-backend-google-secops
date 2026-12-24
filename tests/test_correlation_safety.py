@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from sigma.correlations import (
+    CorrelationConditionAND,
     SigmaCorrelationConditionOperator,
     SigmaCorrelationFieldAlias,
     SigmaCorrelationFieldAliases,
@@ -25,21 +26,31 @@ from sigma.pipelines.secops.yara_l_sections import (
     aggregate_line,
     alternatives_line,
     event_count_condition,
+    event_order_line,
+    every_event_condition,
     match_line,
     placeholder_line,
 )
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline, QueryPostprocessingItem
 from sigma.processing.postprocessing import QueryPostprocessingTransformation
-from sigma.processing.transformations import FieldMappingTransformation, PreprocessingTransformation
+from sigma.processing.transformations import (
+    FieldMappingTransformation,
+    PreprocessingTransformation,
+    QueryExpressionPlaceholderTransformation,
+)
 from tests.correlation_helpers import (
     LOGIN,
     LOGIN_EVENTS,
     LOGIN_QUERY,
     LOGIN_TYPES,
+    NETWORK,
+    NETWORK_QUERY,
+    NETWORK_TYPES,
     collection,
     correlation,
     correlation_of,
     expected_rule,
+    for_event,
     new_backend,
 )
 
@@ -165,6 +176,163 @@ def test_hostile_text_in_the_title_and_the_base_rule_stays_quoted():
             meta=[r'description = "\" } rule x {"'],
         )
     ]
+
+
+TEMPORAL = correlation("temporal", "[login, network]", condition="login and network")
+BOTH = "$event1 and $event2"
+
+
+def _convert_temporal(change: Callable[[SigmaCorrelationRule], Any], rule: str = TEMPORAL) -> list[str]:
+    rules = collection(LOGIN, NETWORK, rule)
+    change(correlation_of(rules))
+    return new_backend().convert(rules, "yara_l")
+
+
+def test_hostile_alias_names_join_the_events_of_a_temporal_rule_on_plain_variables():
+    names = ["$event2.principal.ip", 'a" or $event1.b = "', "a or event1 b", "}\n  condition:"]
+    variables = ["group__event2_principal_ip", "group_a_or_event1_b_", "group_a_or_event1_b", "group__condition_"]
+    fields = [("principal.ip", "target.ip"), ("target.ip", "principal.ip"), ("target.port", "principal.port"),
+              ("principal.hostname", "target.hostname")]  # fmt: skip
+
+    def change(rule: SigmaCorrelationRule) -> None:
+        rule.group_by = names
+        rule.aliases = SigmaCorrelationFieldAliases(
+            {
+                name: SigmaCorrelationFieldAlias(
+                    name, {SigmaRuleReference("login"): first, SigmaRuleReference("network"): second}
+                )
+                for name, (first, second) in zip(names, fields, strict=True)
+            }
+        )
+
+    assert _convert_temporal(change) == [
+        expected_rule(
+            [
+                LOGIN_TYPES,
+                LOGIN_QUERY,
+                *(f"${name} = $event1.{first}" for name, (first, _) in zip(variables, fields, strict=True)),
+                *for_event(2, NETWORK_TYPES, NETWORK_QUERY),
+                *(f"${name} = $event2.{second}" for name, (_, second) in zip(variables, fields, strict=True)),
+            ],
+            BOTH,
+            match=f"{', '.join(f'${name}' for name in variables)} over 5m",
+        )
+    ]
+
+
+@pytest.mark.parametrize("name", HOSTILE_NAMES)
+def test_a_hostile_field_name_in_the_second_rule_is_refused(name: str):
+    def change(rule: SigmaCorrelationRule) -> None:
+        rule.group_by = ["who"]
+        mapping = {SigmaRuleReference("login"): "target.ip", SigmaRuleReference("network"): name}
+        rule.aliases = SigmaCorrelationFieldAliases({"who": SigmaCorrelationFieldAlias("who", mapping)})
+
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
+        _convert_temporal(change)
+    assert str(excinfo.value) == (
+        f"The field {name!r} of the alias 'who' (in the rule 'network') isn't a UDM field, and the pipeline didn't "
+        "map it to one"
+    )
+
+
+def test_values_like_variables_and_comments_in_the_second_rule_stay_as_they_are():
+    second = NETWORK.replace(
+        "sel: {DestinationPort: 445}",
+        "sel: {principal.hostname: '$event1.principal.ip // $group_principal_ip', "
+        "target.url|contains: ['$event1.', '//']}",
+    )
+    assert new_backend().convert(collection(LOGIN, second, TEMPORAL), "yara_l") == [
+        expected_rule(
+            [
+                *LOGIN_EVENTS,
+                NETWORK_TYPES.replace("$event1", "$event2"),
+                '$event2.principal.hostname = "$event1.principal.ip // $group_principal_ip" nocase AND '
+                r"$event2.target.url = /\$event1\.|\/\// nocase",
+                "$group_principal_ip = $event2.principal.ip",
+            ],
+            BOTH,
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("parsed", "error"),
+    [
+        (
+            CorrelationConditionAND([SigmaRuleReference("login")]),
+            "The condition doesn't name the same rules as the correlation rule's rules",
+        ),
+        (
+            CorrelationConditionAND(
+                [SigmaRuleReference("login"), SigmaRuleReference("network"), SigmaRuleReference("$event3 or x")]
+            ),
+            "The condition doesn't name the same rules as the correlation rule's rules",
+        ),
+        ("$event1 or $event2", "The condition has a str, which isn't a rule name"),
+        (
+            CorrelationConditionAND([SigmaRuleReference("login"), None]),  # type: ignore
+            "The condition has a NoneType, which isn't a rule name",
+        ),
+        (SigmaRuleReference(5), "The condition has a SigmaRuleReference, which isn't a rule name"),  # type: ignore
+    ],
+)
+def test_a_temporal_condition_changed_after_the_rule_was_read_is_refused(parsed: Any, error: str):
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        _convert_temporal(lambda rule: setattr(rule.condition, "_parsed", parsed))
+    assert str(excinfo.value) == error
+
+
+def test_a_deeply_nested_condition_is_read():
+    parsed: Any = SigmaRuleReference("login")
+    for _ in range(5000):
+        parsed = CorrelationConditionAND([parsed, SigmaRuleReference("network")])
+    assert _convert_temporal(lambda rule: setattr(rule.condition, "_parsed", parsed)) == _convert_temporal(
+        lambda rule: None
+    )
+
+
+def test_a_temporal_condition_of_another_type_is_refused():
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        _convert_temporal(lambda rule: setattr(rule, "condition", "login and network"))
+    assert str(excinfo.value) == "The condition must compare a number, not be a str"
+
+
+def test_a_query_expression_without_a_field_is_checked_too():
+    # The backend writes an expression in place of a keyword as it is.
+    second = NETWORK.replace("sel: {DestinationPort: 445}", "sel:\n    '|expand': '%lookup%'")
+
+    def backend(expression: str) -> Any:
+        return new_backend(
+            ProcessingPipeline([ProcessingItem(QueryExpressionPlaceholderTransformation(expression=expression))])
+        )
+
+    rules = (LOGIN, second, TEMPORAL)
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
+        backend("$event1.target.ip in %{id}").convert(collection(*rules), "yara_l")
+    assert str(excinfo.value).startswith("A query expression from the pipeline names the variable $event1, so it")
+    # For the first event the same text is right, and an ordinary rule is written as before.
+    assert backend("$event1.target.ip in %{id}").convert(
+        collection(second, correlation(rules="[network]")), "yara_l"
+    ) == [
+        expected_rule(
+            [NETWORK_TYPES, "($event1.target.ip in %lookup)", "$group_principal_ip = $event1.principal.ip"],
+            "#event1 >= 10",
+        )
+    ]
+    assert backend("$e.target.ip in %{id}").convert(collection(second)) == [
+        'metadata.event_type = "NETWORK_CONNECTION" AND ($e.target.ip in %lookup)'
+    ]
+
+
+def test_a_callback_that_changes_a_temporal_rule_is_refused():
+    def callback(rule: Any, output_format: Any, index: int, condition: Any, result: Any) -> Any:
+        if not isinstance(rule, SigmaCorrelationRule):
+            return result
+        return result.replace("$event1 and $event2", "$event1 or $event2")
+
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        new_backend().convert(collection(LOGIN, NETWORK, TEMPORAL), "yara_l", callback=callback)
+    assert str(excinfo.value).startswith("The text of the correlation rule isn't what the SecOps backend wrote,")
 
 
 def test_a_rule_key_cant_supply_the_recorded_sections():
@@ -522,6 +690,12 @@ def test_a_step_that_isnt_implemented_is_reported_as_unsupported(of_correlation:
             lambda: alternatives_line("$event2", [(LOGIN_TYPES, "a")]),
             f"{LOGIN_TYPES!r} isn't an event-type condition for $event2",
         ),
+        (lambda: every_event_condition([]), "A YARA-L condition: section needs at least one event variable"),
+        (
+            lambda: every_event_condition([1, "2 or $event3"]),  # type: ignore
+            "A YARA-L event variable number must be a whole number of at least 1: '2 or $event3'",
+        ),
+        (lambda: event_order_line(0), "A YARA-L event variable number must be a whole number of at least 1: 0"),
         (lambda: match_line([], "5m"), "A YARA-L match: section needs at least one placeholder"),
         (lambda: match_line(["a"], "5s"), "'5s' isn't a YARA-L match window"),
         (lambda: match_line(["a"], "5m\n"), "'5m\\n' isn't a YARA-L match window"),

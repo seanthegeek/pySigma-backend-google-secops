@@ -1,6 +1,8 @@
-"""Sigma correlation rules converted to YARA-L (#97): the types that count events or look at a field's values.
+"""Sigma correlation rules converted to YARA-L (#97).
 
-Every test compares the whole rule, written out from the lines of its sections. The Sigma side is
+Every test compares the whole rule, written out from the lines of its sections, and the backend of
+tests/correlation_helpers.py also checks the form of each rule. The queries of temporal rules are evaluated on sample
+events too, against the condition of the base rule. The Sigma side is
 https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-correlation-rules-specification.md, and
 the YARA-L side is Google's pages on the match, outcome and condition sections
 (https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax and its neighbors).
@@ -12,7 +14,7 @@ from typing import Any
 import pytest
 
 from sigma.pipelines.secops.grouping import RECORDED_QUERIES_ATTRIBUTE
-from sigma.pipelines.secops.yara_l_sections import MAX_OUTCOME_VARIABLES
+from sigma.pipelines.secops.yara_l_sections import MAX_OUTCOME_VARIABLES, MAX_VARIABLE_NAME_LENGTH
 from sigma.processing.conditions import IncludeFieldCondition, LogsourceCondition, RuleProcessingItemAppliedCondition
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import (
@@ -21,6 +23,7 @@ from sigma.processing.transformations import (
     FieldMappingTransformation,
     QueryExpressionPlaceholderTransformation,
 )
+from sigma.rule import SigmaRule
 from tests.correlation_helpers import (
     GROUP_LINE,
     LOGIN,
@@ -38,8 +41,12 @@ from tests.correlation_helpers import (
     correlation,
     correlation_of,
     expected_rule,
+    for_event,
+    in_order,
     new_backend,
 )
+from tests.query_oracle import UnsupportedQuery, compile_query, sample_events, sigma_matches
+from tests.yara_l_checker import event_query
 
 # Types and operators
 
@@ -591,7 +598,408 @@ def test_converting_without_convert():
     assert backend.convert_correlation_rule(correlation_of(rules), "yara_l") == [CORRELATED]
 
 
-# The queries for another event variable, which the temporal types will use
+# Temporal types
+
+BOTH = "$event1 and $event2"
+ALL_THREE = "$event1 and $event2 and $event3"
+NETWORK_EVENTS = [NETWORK_TYPES, NETWORK_QUERY, GROUP_LINE]
+PROCESS_EVENTS = [PROCESS_TYPES, PROCESS_QUERY, GROUP_LINE]
+
+
+def test_a_temporal_rule():
+    rule = correlation("temporal", "[process, network]", "[User]", condition="null", extra="level: high\n")
+    assert convert(PROCESS, NETWORK, rule) == [
+        """rule sigma_correlated {
+  meta:
+    rule_name = "Correlated"
+    severity = "High"
+
+  events:
+    $event1.metadata.event_type = "PROCESS_LAUNCH"
+    $event1.target.process.command_line = "whoami" nocase
+    $group_user = $event1.target.user.userid
+    $event2.metadata.event_type = "NETWORK_CONNECTION"
+    $event2.target.port = 445
+    $group_user = $event2.principal.user.userid
+
+  match:
+    $group_user over 5m
+
+  outcome:
+    $risk_score = max(80)
+
+  condition:
+    $event1 and $event2
+}"""
+    ]
+
+
+def test_a_temporal_ordered_rule_with_three_rules():
+    rule = correlation("temporal_ordered", "[login, process, network]", timespan="1h", condition="null")
+    assert convert(LOGIN, PROCESS, NETWORK, rule) == [
+        """rule sigma_correlated {
+  meta:
+    rule_name = "Correlated"
+
+  events:
+    $event1.metadata.event_type = "USER_LOGIN"
+    $event1.metadata.product_event_type = "4625" nocase
+    $group_principal_ip = $event1.principal.ip
+    $event2.metadata.event_type = "PROCESS_LAUNCH"
+    $event2.target.process.command_line = "whoami" nocase
+    $group_principal_ip = $event2.principal.ip
+    $event3.metadata.event_type = "NETWORK_CONNECTION"
+    $event3.target.port = 445
+    $group_principal_ip = $event3.principal.ip
+    $event1.metadata.event_timestamp.seconds <= $event2.metadata.event_timestamp.seconds
+    $event2.metadata.event_timestamp.seconds <= $event3.metadata.event_timestamp.seconds
+
+  match:
+    $group_principal_ip over 1h
+
+  condition:
+    $event1 and $event2 and $event3
+}"""
+    ]
+
+
+@pytest.mark.parametrize("type", ["temporal", "temporal_ordered"])
+@pytest.mark.parametrize(
+    "condition",
+    ["null", "{gte: 2}", "{gt: 1}", "{eq: 2}", "{neq: 1}", "login and network", "network and login",
+     "(login and network)", "login and (network and login)"],
+)  # fmt: skip
+def test_conditions_that_need_both_rules(type: str, condition: str):
+    # The order is the one of rules, whatever the order of the condition: "the events appear in the order provided in
+    # the rule attribute", the specification's section on temporal_ordered.
+    events = [*LOGIN_EVENTS, *for_event(2, *NETWORK_EVENTS)]
+    if type == "temporal_ordered":
+        events.append(in_order(1))
+    assert convert(LOGIN, NETWORK, correlation(type, "[login, network]", condition=condition)) == [
+        expected_rule(events, BOTH)
+    ]
+
+
+@pytest.mark.parametrize("condition", ["{gte: 3}", "{gt: 2}", "{eq: 3}", "network and (login and process)"])
+def test_conditions_that_need_three_rules(condition: str):
+    rule = correlation("temporal", "[process, login, network]", condition=condition)
+    assert convert(LOGIN, NETWORK, PROCESS, rule) == [
+        expected_rule([*PROCESS_EVENTS, *for_event(2, *LOGIN_EVENTS), *for_event(3, *NETWORK_EVENTS)], ALL_THREE)
+    ]
+
+
+def test_without_rules_the_order_is_the_one_of_the_condition():
+    rule = correlation("temporal_ordered", condition="network and (login and network)").replace(
+        "  rules: [login]\n", ""
+    )
+    assert "rules:" not in rule
+    assert convert(LOGIN, NETWORK, rule) == [
+        expected_rule([*NETWORK_EVENTS, *for_event(2, *LOGIN_EVENTS), in_order(1)], BOTH)
+    ]
+
+
+@pytest.mark.parametrize("type", ["temporal", "temporal_ordered"])
+@pytest.mark.parametrize("condition", ["null", "{gte: 1}", "{gte: 0}", "{gt: 0}", "{eq: 1}", "{lte: 1}", "{lt: 2}",
+                                       "{neq: 0}", "login"])  # fmt: skip
+def test_a_temporal_rule_with_one_rule_needs_one_event(type: str, condition: str):
+    # All of one rule: any event it matches, once for each group and window. There is no order to check.
+    login = LOGIN.replace("detection:", "fields: [target.ip]\ndetection:")
+    assert convert(login, correlation(type, "[login]", condition=condition)) == [
+        expected_rule(LOGIN_EVENTS, "$event1", outcome=["$field_target_ip = array_distinct($event1.target.ip)"])
+    ]
+
+
+def test_group_by_fields_can_differ_between_the_events():
+    # User is another field in each rule, the alias peer names one for each, and principal.ip is the same in both.
+    aliases = "  aliases:\n    peer: {process: principal.hostname, network: target.hostname}\n"
+    rule = correlation("temporal", "[network, process]", "[User, peer, principal.ip]", condition="null", more=aliases)
+    assert convert(PROCESS, NETWORK, rule) == [
+        expected_rule(
+            [
+                NETWORK_TYPES,
+                NETWORK_QUERY,
+                "$group_user = $event1.principal.user.userid",
+                "$group_peer = $event1.target.hostname",
+                GROUP_LINE,
+                *for_event(2, PROCESS_TYPES, PROCESS_QUERY),
+                "$group_user = $event2.target.user.userid",
+                "$group_peer = $event2.principal.hostname",
+                *for_event(2, GROUP_LINE),
+            ],
+            BOTH,
+            match="$group_user, $group_peer, $group_principal_ip over 5m",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        # Whole numbers of different sizes, and the same list of names in two places.
+        ("principal.port", "network.sent_bytes"),
+        ("principal.platform", "target.platform"),
+    ],
+)
+def test_fields_of_one_kind_can_be_joined(first: str, second: str):
+    aliases = f"  aliases:\n    both: {{login: {first}, network: {second}}}\n"
+    assert convert(
+        LOGIN, NETWORK, correlation("temporal", "[login, network]", "[both]", condition="null", more=aliases)
+    ) == [
+        expected_rule(
+            [
+                LOGIN_TYPES,
+                LOGIN_QUERY,
+                f"$group_both = $event1.{first}",
+                *for_event(2, NETWORK_TYPES, NETWORK_QUERY),
+                f"$group_both = $event2.{second}",
+            ],
+            BOTH,
+            match="$group_both over 5m",
+        )
+    ]
+
+
+def test_entries_that_are_one_field_in_only_one_event_are_kept_apart():
+    # In the process rule User and target.user.userid are one field, and in the network rule two.
+    rule = correlation("temporal", "[process, network]", "[User, target.user.userid]", condition="null")
+    assert convert(PROCESS, NETWORK, rule) == [
+        expected_rule(
+            [
+                PROCESS_TYPES,
+                PROCESS_QUERY,
+                "$group_user = $event1.target.user.userid",
+                "$group_target_user_userid = $event1.target.user.userid",
+                *for_event(2, NETWORK_TYPES, NETWORK_QUERY),
+                "$group_user = $event2.principal.user.userid",
+                "$group_target_user_userid = $event2.target.user.userid",
+            ],
+            BOTH,
+            match="$group_user, $group_target_user_userid over 5m",
+        )
+    ]
+
+
+def test_outcome_lists_each_events_fields_with_the_event_in_the_name():
+    process = PROCESS.replace("detection:", "fields: [CommandLine, User, target.ip]\ndetection:")
+    network = NETWORK.replace("detection:", "fields: [DestinationPort, target.user.userid, User]\ndetection:")
+    rule = correlation(
+        "temporal", "[process, network]", "[User]", condition="null", extra="fields: [target.ip, User, Nope]\n"
+    )
+    # User is a group-by field, so it is left out of both events: target.user.userid in the first and
+    # principal.user.userid in the second. target.user.userid in the second event is another value.
+    assert convert(process, network, rule) == [
+        expected_rule(
+            [
+                PROCESS_TYPES,
+                PROCESS_QUERY,
+                "$group_user = $event1.target.user.userid",
+                *for_event(2, NETWORK_TYPES, NETWORK_QUERY),
+                "$group_user = $event2.principal.user.userid",
+            ],
+            BOTH,
+            match="$group_user over 5m",
+            meta=[
+                'fields = "$event1.target.ip, $event1.target.user.userid, $event1.Nope, $event2.target.ip, '
+                '$event2.principal.user.userid, $event2.Nope"'
+            ],
+            outcome=[
+                "$field_target_process_command_line_event1 = array_distinct($event1.target.process.command_line)",
+                "$field_target_ip_event1 = array_distinct($event1.target.ip)",
+                "$field_target_port_event2 = array_distinct($event2.target.port)",
+                "$field_target_user_userid_event2 = array_distinct($event2.target.user.userid)",
+                "$field_target_ip_event2 = array_distinct($event2.target.ip)",
+            ],
+        )
+    ]
+
+
+def test_the_limit_of_20_outcome_variables_covers_all_events():
+    names = ["hostname", "port", "mac", "url", "namespace", "application", "administrative_domain", "asset_id",
+             "email", "resource.name", "file.full_path"]  # fmt: skip
+    fields = [f"target.{name}" for name in names]
+    listed = f"fields: [{', '.join(fields)}]\ndetection:"
+    rule = correlation("temporal", "[login, network]", condition="null", extra="level: low\n")
+    outcome = ["$risk_score = max(20)"]
+    outcome += [f"$field_{name.replace('.', '_')}_event1 = array_distinct($event1.{name})" for name in fields]
+    outcome += [f"$field_{name.replace('.', '_')}_event2 = array_distinct($event2.{name})" for name in fields[:8]]
+    assert len(outcome) == MAX_OUTCOME_VARIABLES
+    assert convert(LOGIN.replace("detection:", listed), NETWORK.replace("detection:", listed), rule) == [
+        expected_rule([*LOGIN_EVENTS, *for_event(2, *NETWORK_EVENTS)], BOTH, meta=['severity = "Low"'], outcome=outcome)
+    ]
+
+
+def test_a_field_whose_name_is_too_long_with_the_event_is_left_out():
+    # With field_ in front the name has 61 characters, and with _event1 it would have 68.
+    long = "principal.process.parent_process.file.exif_info.product"
+    variable = f"field_{long.replace('.', '_')}"
+    assert len(variable) + len("_event1") > MAX_VARIABLE_NAME_LENGTH >= len(variable)
+    login = LOGIN.replace("detection:", f"fields: [{long}, target.ip]\ndetection:")
+    assert convert(login, NETWORK, correlation("temporal", "[login, network]", condition="null")) == [
+        expected_rule(
+            [*LOGIN_EVENTS, *for_event(2, *NETWORK_EVENTS)],
+            BOTH,
+            outcome=["$field_target_ip_event1 = array_distinct($event1.target.ip)"],
+        )
+    ]
+    # With one event the name fits.
+    assert convert(login, correlation()) == [
+        expected_rule(
+            LOGIN_EVENTS,
+            "#event1 >= 10",
+            outcome=[
+                f"${variable} = array_distinct($event1.{long})",
+                "$field_target_ip = array_distinct($event1.target.ip)",
+            ],
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("detection", "types", "lines"),
+    [
+        pytest.param(
+            "{a: {principal.ip|cidr: 10.0.0.0/8}, condition: not a}",
+            "USER_LOGIN",
+            [LOGIN_TYPES, '(NOT net.ip_in_range_cidr($event1.principal.ip, "10.0.0.0/8"))'],
+            id="cidr",
+        ),
+        pytest.param(
+            "{a: {principal.ip|cidr: 10.0.0.0/8}, b: {target.port|gt: 5}, condition: a or b}",
+            "USER_LOGIN",
+            [LOGIN_TYPES, '(net.ip_in_range_cidr($event1.principal.ip, "10.0.0.0/8") OR $event1.target.port > 5)'],
+            id="or",
+        ),
+        pytest.param(
+            "{a: {target.port: 1}, b: {target.port: 2}, condition: [a, b]}",
+            "USER_LOGIN",
+            [f"((({LOGIN_TYPES}) AND ($event1.target.port = 1)) OR (({LOGIN_TYPES}) AND ($event1.target.port = 2)))"],
+            id="several-conditions",
+        ),
+        pytest.param(
+            "{a: {target.port: 1}, condition: a}",
+            "[USER_LOGIN, USER_LOGOUT]",
+            [
+                '($event1.metadata.event_type = "USER_LOGIN" OR $event1.metadata.event_type = "USER_LOGOUT")',
+                "$event1.target.port = 1",
+            ],
+            id="several-event-types",
+        ),
+        pytest.param(
+            "{a: {namespace: x}, condition: a}",
+            None,
+            [
+                '($event1.principal.namespace = "x" nocase OR $event1.src.namespace = "x" nocase OR '
+                '$event1.target.namespace = "x" nocase)'
+            ],
+            id="grouped-alias-and-no-event-type",
+        ),
+    ],
+)
+def test_the_second_rules_query_is_about_the_second_event(detection: str, types: str | None, lines: list[str]):
+    event_types = "" if types is None else f"event_types: {types}\n"
+    second = f"title: Second\nname: second\nlogsource: {{category: x}}\n{event_types}detection: {detection}\n"
+    assert convert(LOGIN, second, correlation("temporal", "[login, second]", condition="null")) == [
+        expected_rule([*LOGIN_EVENTS, *for_event(2, *lines, GROUP_LINE)], BOTH)
+    ]
+
+
+def test_a_query_expression_on_a_field_in_the_second_rule():
+    second = LOGIN.replace("{metadata.product_event_type: '4625'}", "{principal.hostname|expand: '%admins%'}")
+    pipeline = ProcessingPipeline(
+        [ProcessingItem(QueryExpressionPlaceholderTransformation(expression="{field} in %{id}"))]
+    )
+    rule = correlation("temporal", "[network, login]", condition="null")
+    assert new_backend(pipeline).convert(collection(second, NETWORK, rule), "yara_l") == [
+        expected_rule(
+            [*NETWORK_EVENTS, *for_event(2, LOGIN_TYPES, "($event1.principal.hostname in %admins)", GROUP_LINE)], BOTH
+        )
+    ]
+
+
+def test_without_the_metadata_prefix_a_temporal_rule_has_no_event_types():
+    backend = new_backend(prepend_metadata=False)
+    rule = correlation("temporal", "[login, network]", condition="null")
+    assert backend.convert(collection(LOGIN, NETWORK, rule), "yara_l") == [
+        expected_rule([LOGIN_QUERY, GROUP_LINE, *for_event(2, NETWORK_QUERY, GROUP_LINE)], BOTH)
+    ]
+
+
+# The conditions of the second rule whose queries are evaluated, with fields and values that sample_events() has.
+SECOND_DETECTIONS = [
+    "{a: {target.ip|cidr: 192.168.0.0/16}, b: {target.port|gte: 0}, condition: not a and b}",
+    "{a: {target.port: [80, 443]}, b: {principal.user.userid: Alice}, condition: a or b}",
+    "{a: {principal.process.file.full_path|contains: [abc, xx], target.port|lt: 1024}, condition: not a}",
+    "{a: {network.ip_protocol: [tcp, UDP]}, b: {principal.user.userid|re: '^.o'}, condition: 'a and not b'}",
+    "{a: {principal.process.file.full_path|windash|contains: '-c'}, b: {target.port: 80}, condition: [a, b, a or b]}",
+    "{a: {principal.process.file.full_path: null}, b: {target.ip: 8.8.8.8}, condition: 1 of them}",
+]
+
+
+@pytest.mark.parametrize("detection", SECOND_DETECTIONS)
+def test_each_events_query_means_what_its_rule_means(detection: str):
+    first = (
+        "title: First\nname: first\nlogsource: {category: x}\nevent_types: NETWORK_CONNECTION\n"
+        "detection: {a: {target.port|gt: 1000}, condition: a}\n"
+    )
+    second = (
+        "title: Second\nname: second\nlogsource: {category: x}\nevent_types: [USER_LOGIN, USER_LOGOUT]\n"
+        f"detection: {detection}\n"
+    )
+    aliases = "  aliases:\n    who: {first: principal.user.userid, second: target.user.userid}\n"
+    rules = collection(
+        first, second, correlation("temporal_ordered", "[first, second]", "[who]", condition="null", more=aliases)
+    )
+    base_rules = [reference.rule for reference in correlation_of(rules).rules or []]
+    [rule] = new_backend().convert(rules, "yara_l")
+    types = [{"NETWORK_CONNECTION"}, {"USER_LOGIN", "USER_LOGOUT"}]
+    # Every fifth event has every value of every field, because no field has a multiple of five values.
+    events = sample_events()[::5]
+    for number, (base, event_types) in enumerate(zip(base_rules, types, strict=True), start=1):
+        assert isinstance(base, SigmaRule)
+        query = event_query(rule, number)
+        evaluate = compile_query(query, f"$event{number}.")
+        with pytest.raises(UnsupportedQuery):
+            compile_query(query, f"$event{3 - number}.")
+        trees = [condition.parsed for condition in base.detection.parsed_condition]
+        results = set()
+        for event_type in ("NETWORK_CONNECTION", "USER_LOGIN", "USER_LOGOUT"):
+            for event in events:
+                sample = {**event, "metadata.event_type": event_type}
+                expected = event_type in event_types and any(sigma_matches(tree, sample) for tree in trees)
+                assert evaluate(sample) is expected, (query, sample)
+                results.add(expected)
+        # The samples have events that match and events that don't.
+        assert results == {True, False}
+
+
+@pytest.mark.parametrize("generate", [True, False])
+def test_generate_writes_the_rules_of_a_temporal_rule_too(generate: bool):
+    network = (
+        'rule sigma_network {\n  meta:\n    rule_name = "Network"\n    name = "network"\n\n  events:\n'
+        f"    {NETWORK_TYPES}\n    {NETWORK_QUERY}\n\n  condition:\n    $event1\n}}"
+    )
+    rule = correlation("temporal", "[login, network]", condition="null", more=f"  generate: {str(generate).lower()}\n")
+    correlated = expected_rule([*LOGIN_EVENTS, *for_event(2, *NETWORK_EVENTS)], BOTH)
+    assert convert(LOGIN, NETWORK, rule) == ([LOGIN_RULE, network, correlated] if generate else [correlated])
+
+
+def test_a_backend_can_convert_rules_with_different_numbers_of_events():
+    backend = new_backend()
+    three = correlation("temporal", "[process, login, network]", condition="null")
+    two = correlation("temporal_ordered", "[network, login]", condition="null")
+    for _ in range(2):
+        assert backend.convert(collection(LOGIN, NETWORK, PROCESS, three, two, correlation()), "yara_l") == [
+            expected_rule([*PROCESS_EVENTS, *for_event(2, *LOGIN_EVENTS), *for_event(3, *NETWORK_EVENTS)], ALL_THREE),
+            expected_rule([*NETWORK_EVENTS, *for_event(2, *LOGIN_EVENTS), in_order(1)], BOTH),
+            CORRELATED,
+        ]
+        assert backend.convert(collection(LOGIN), "yara_l") == [LOGIN_RULE]
+        assert backend.convert(collection(NETWORK)) == [
+            'metadata.event_type = "NETWORK_CONNECTION" AND target.port = 445'
+        ]
+
+
+# The queries for another event variable, written directly
 
 
 def _slot_two(base: str, *pipelines: ProcessingPipeline) -> list[tuple[str, bool]]:

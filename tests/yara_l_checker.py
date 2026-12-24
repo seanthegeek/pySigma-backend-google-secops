@@ -1,0 +1,234 @@
+"""Check that a YARA-L rule is put together correctly, by reading its text.
+
+rule_problems() reads a whole rule without the backend's code and returns what is wrong with it, one line of text for
+each problem. The checks come from Google's pages on the sections of a rule
+(https://docs.cloud.google.com/chronicle/docs/yara-l/events-syntax and its neighbors) and from what compiled on a
+tenant (#55):
+
+- the sections are meta:, events:, match:, outcome: and condition:, in that order, and each of them has lines. match:
+  and outcome: may be missing;
+- every variable is declared before it is used: an event variable by a field of it in events:, a placeholder by a line
+  of events: that gives it a field, and an outcome variable by its own line of outcome:;
+- no outcome variable is declared twice, or has the name of a placeholder or of an event variable;
+- every match variable is given a field of every event variable, once, on a line of its own, so never inside an OR
+  ("All event variables used in a rule must be joined with every other event variable", events page; #55, C1);
+- a line of events: is about one event, unless it compares the times of two;
+- every event variable is named in condition:;
+- there are at most 20 outcome variables, and in a rule with a match: section each is an aggregation;
+- numbers in outcome: and condition: are whole (#55, T5 and C5).
+
+A string or a regular expression in a query can hold any text, such as "$event1." or "//", so the rule is split into
+tokens first and only the tokens are looked at. Text that isn't a token the backend writes raises UnreadableRule.
+"""
+
+import re
+from dataclasses import dataclass
+
+MAX_OUTCOME_VARIABLES = 20
+SECTIONS = ("meta", "events", "match", "outcome", "condition")
+AGGREGATIONS = frozenset(
+    {"max", "min", "sum", "count", "count_distinct", "array", "array_distinct", "window.avg", "window.median"}
+)
+
+
+class UnreadableRule(ValueError):
+    """The rule has text this checker doesn't know."""
+
+
+# A comment is listed so that it is refused: the backend writes none, and "//" would hide the rest of its line.
+_TOKEN = re.compile(
+    r"""(?P<string>"(?:[^"\\]|\\.)*")
+    |(?P<comment>//|/\*)
+    |(?P<regex>/(?:[^/\\]|\\.)*/)
+    |(?P<variable>[$\#][A-Za-z_][A-Za-z0-9_]*)(?P<path>(?:\.[A-Za-z_][A-Za-z0-9_]*)*)
+    |(?P<window>[0-9]+[mhd]\b)
+    |(?P<number>[0-9]+(?:\.[0-9]+)?\b)
+    |(?P<list>%[A-Za-z0-9_.]+)
+    |(?P<word>[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)
+    |(?P<mark>!=|<=|>=|[=<>(){},:])""",
+    re.X,
+)
+
+
+@dataclass(frozen=True)
+class Token:
+    """A piece of the rule. For a variable, text is its name with the "$" or "#", and path is its field, if any."""
+
+    kind: str
+    text: str
+    path: str = ""
+
+
+@dataclass(frozen=True)
+class Line:
+    text: str
+    tokens: tuple[Token, ...]
+
+    @property
+    def variables(self) -> list[Token]:
+        return [token for token in self.tokens if token.kind == "variable"]
+
+
+def _line(text: str) -> Line:
+    """Split one line of a rule into tokens."""
+    tokens: list[Token] = []
+    position = 0
+    text = text.strip(" ")
+    while position < len(text):
+        if text[position] == " ":
+            position += 1
+            continue
+        match = _TOKEN.match(text, position)
+        if match is None or match["comment"]:
+            raise UnreadableRule(f"Can't read {text[position : position + 40]!r}")
+        if match["variable"]:
+            tokens.append(Token("variable", match["variable"], match["path"].removeprefix(".")))
+        else:
+            tokens.append(Token(match.lastgroup or "", match[0]))
+        position = match.end()
+    return Line(text, tuple(tokens))
+
+
+def _is(token: Token, text: str) -> bool:
+    return token.kind == "mark" and token.text == text
+
+
+def sections_of(rule: str) -> list[tuple[str, list[Line]]]:
+    """The name and the lines of each section of a rule, in the order they are written."""
+    lines = [_line(text) for text in rule.split("\n")]
+    head, last = lines[0], lines[-1]
+    if not re.fullmatch(r"rule [a-z_][a-z0-9_]* \{", head.text) or last.text != "}" or len(lines) < 2:
+        raise UnreadableRule(f"The rule doesn't start with 'rule <name> {{' and end with '}}': {head.text!r}")
+    sections: list[tuple[str, list[Line]]] = []
+    for line in lines[1:-1]:
+        if not line.tokens:
+            continue
+        if len(line.tokens) == 2 and line.tokens[0].kind == "word" and _is(line.tokens[1], ":"):
+            sections.append((line.tokens[0].text, []))
+        elif sections:
+            sections[-1][1].append(line)
+        else:
+            raise UnreadableRule(f"A line before the first section: {line.text!r}")
+    return sections
+
+
+def _assigned(line: Line) -> tuple[str, str] | None:
+    """The placeholder and the event variable of a line that is only $placeholder = $event.field, or None."""
+    if len(line.tokens) != 3 or not _is(line.tokens[1], "=") or len(line.variables) != 2:
+        return None
+    placeholder, field = line.variables
+    return None if placeholder.path or not field.path else (placeholder.text, field.text)
+
+
+def _is_order(line: Line) -> bool:
+    """Whether a line only compares the times of two events."""
+    return (
+        len(line.tokens) == 3
+        and _is(line.tokens[1], "<=")
+        and [token.path for token in line.variables] == ["metadata.event_timestamp.seconds"] * 2
+    )
+
+
+def _parentheses_match(line: Line) -> bool:
+    depth = 0
+    for token in line.tokens:
+        depth += _is(token, "(") - _is(token, ")")
+        if depth < 0:
+            return False
+    return depth == 0
+
+
+def _events_problems(events: list[Line], matched: list[str]) -> tuple[list[str], list[str], set[str]]:
+    """The problems of events:, the event variables it declares, and the placeholders it declares."""
+    problems: list[str] = []
+    event_variables = list(dict.fromkeys(token.text for line in events for token in line.variables if token.path))
+    assignments: list[tuple[str, str]] = []
+    for line in events:
+        assigned = _assigned(line)
+        if assigned is not None:
+            assignments.append(assigned)
+            continue
+        inside_or = any(token.kind == "word" and token.text.lower() == "or" for token in line.tokens)
+        for token in line.variables:
+            if not token.path:
+                problems.append(f"{token.text} is used {'inside an OR' if inside_or else 'in a longer line'}")
+        if len({token.text for token in line.variables if token.path}) > 1 and not _is_order(line):
+            problems.append(f"a line is about several events: {line.text}")
+    for name in matched:
+        for event in event_variables:
+            times = assignments.count((name, event))
+            if times != 1:
+                problems.append(f"{name} is given a field of {event} {times} times")
+    return problems, event_variables, {name for name, _ in assignments}
+
+
+def _outcome_problems(
+    outcome: list[Line], event_variables: list[str], placeholders: set[str], has_match: bool
+) -> tuple[list[str], set[str]]:
+    """The problems of outcome:, and the variables it declares."""
+    problems: list[str] = []
+    names: set[str] = set()
+    for line in outcome:
+        if len(line.tokens) < 3 or line.tokens[0].kind != "variable" or not _is(line.tokens[1], "="):
+            problems.append(f"a line of outcome: declares nothing: {line.text}")
+            continue
+        name, value = line.tokens[0].text, line.tokens[2:]
+        if name in names:
+            problems.append(f"{name} is declared twice in outcome:")
+        if name in placeholders or name in event_variables:
+            problems.append(f"{name} is declared in events: and in outcome:")
+        for token in line.variables[1:]:
+            if token.text not in {*event_variables, *placeholders, *names}:
+                problems.append(f"{token.text} is used in outcome: but not declared before")
+        aggregated = value[0].text in AGGREGATIONS and len(value) > 1 and _is(value[1], "(") and _is(value[-1], ")")
+        if has_match and not aggregated:
+            problems.append(f"{name} isn't an aggregation in a rule with a match: section")
+        names.add(name)
+    if len(outcome) > MAX_OUTCOME_VARIABLES:
+        problems.append(f"outcome: has {len(outcome)} variables, more than {MAX_OUTCOME_VARIABLES}")
+    return problems, names
+
+
+def rule_problems(rule: str) -> list[str]:
+    """What is wrong with a rule, or an empty list. See the module's description for the checks."""
+    written = sections_of(rule)
+    order = [name for name, _ in written]
+    if order != [name for name in SECTIONS if name in order] or not {"meta", "events", "condition"} <= set(order):
+        # The other checks need to know which section is which.
+        return [f"the sections are {', '.join(order)}"]
+    empty = [f"{name}: has no lines" for name, lines in written if not lines]
+    if empty:
+        return empty
+    sections = dict(written)
+    outcome, condition = sections.get("outcome", []), sections["condition"]
+
+    matched = [token.text for line in sections.get("match", []) for token in line.variables]
+    problems = [f"{name} is matched twice" for name in sorted(set(matched)) if matched.count(name) > 1]
+    more, event_variables, placeholders = _events_problems(sections["events"], matched)
+    problems += more
+    more, outcome_names = _outcome_problems(outcome, event_variables, placeholders, "match" in sections)
+    problems += more
+
+    in_condition = {token.text.replace("#", "$") for line in condition for token in line.variables}
+    for name in sorted(in_condition - {*event_variables, *placeholders, *outcome_names}):
+        problems.append(f"{name} is used in condition: but not declared")
+    problems += [f"{name} isn't named in condition:" for name in event_variables if name not in in_condition]
+    for line in [*outcome, *condition]:
+        numbers = [token.text for token in line.tokens if token.kind == "number"]
+        problems += [f"{number} isn't a whole number" for number in numbers if not number.isdigit()]
+    for line in [*sections["events"], *outcome, *condition]:
+        if not _parentheses_match(line):
+            problems.append(f"the parentheses don't match: {line.text}")
+    return problems
+
+
+def event_query(rule: str, event: int) -> str:
+    """The query of one event variable, $event<event>, as one text for tests/query_oracle.py.
+
+    It joins the lines of events: about that event with AND, which is what separate lines mean ("predicates are joined
+    using the and operator", https://docs.cloud.google.com/chronicle/docs/yara-l/expressions). The lines that give a
+    field to a placeholder or compare the times of two events are left out.
+    """
+    lines = [line for line in dict(sections_of(rule))["events"] if _assigned(line) is None and not _is_order(line)]
+    about = [line.text for line in lines if any(token.text == f"$event{event}" for token in line.variables)]
+    return " AND ".join(f"({text})" for text in about)
