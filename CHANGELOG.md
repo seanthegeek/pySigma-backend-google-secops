@@ -225,7 +225,7 @@ by AttackIQ as `pysigma-backend-secops`.
   its opposite. A keyword (a value without a field name) of any value type other than a query expression, including
   one with `|windash`, `|lt`, `|fieldref` or `null`, raises `SigmaFeatureNotSupportedByBackendError` with one message,
   negated or not. Every feature the backend can't express (keywords, field references, a negated query expression,
-  a negated `EventType`, correlation rules and the like) is reported as a `SigmaFeatureNotSupportedByBackendError`
+  a negated `EventType`, some correlation rules and the like) is reported as a `SigmaFeatureNotSupportedByBackendError`
   with the rule's file named once in the message, so sigma-cli's `-s` option skips the rule and converts the rest
   ([#136](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/136),
   [#151](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/151)).
@@ -689,6 +689,13 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Added
 
+- Sigma correlation rules convert to YARA-L rules with a `match:` section
+  ([#97](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/97)): `event_count`, `value_count`,
+  `value_sum`, `value_avg`, `value_median`, and `temporal` and `temporal_ordered` when every referenced rule must
+  match. `value_percentile`, temporal conditions with `or`, `not` or "at least N"
+  ([#173](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/173)), correlations of correlations,
+  group-by fields that stand for several UDM fields (such as `ComputerName`) and the `default` format are refused.
+  See [Correlation rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/correlation-rules.md).
 - YARA-L rules have an `outcome:` section between `events:` and `condition:`
   ([#116](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/116)). It holds `$risk_score`, from
   the rule's `level` (critical 90, high 80, medium 50, low 20, informational 1: the lowest score of the range Google

@@ -1,0 +1,304 @@
+# Correlation rules
+
+A [Sigma correlation rule](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-correlation-rules-specification.md)
+looks at several events over time, for example "10 failed logons from one address in 5 minutes". The backend converts
+one to a single YARA-L rule that groups events with a `match:` section. It converts correlation rules only to YARA-L:
+the `default` format refuses them.
+
+## Converting a correlation rule
+
+The correlation rule and the rules it refers to (its base rules) must be converted together. Put them in one file as
+separate YAML documents, or give sigma-cli every file in one command. Choose the `yara_l` format:
+
+```bash
+sigma convert -t secops -p secops_udm -f yara_l brute_force.yml
+```
+
+`brute_force.yml`:
+
+```yaml
+title: Failed logon
+name: failed_logon
+logsource:
+    product: windows
+    service: security
+detection:
+    selection:
+        EventID: 4625
+    condition: selection
+fields:
+    - TargetUserName
+---
+title: Many failed logons from one address
+correlation:
+    type: event_count
+    rules:
+        - failed_logon
+    group-by:
+        - principal.ip
+    timespan: 5m
+    condition:
+        gte: 10
+level: high
+```
+
+The output:
+
+```text
+rule many_failed_logons_from_one_address {
+  meta:
+    rule_name = "Many failed logons from one address"
+    severity = "High"
+
+  events:
+    $event1.metadata.event_type = "USER_LOGIN"
+    $event1.metadata.product_event_type = "4625" nocase
+    $group_principal_ip = $event1.principal.ip
+
+  match:
+    $group_principal_ip over 5m
+
+  outcome:
+    $risk_score = max(80)
+    $field_target_user_userid = array_distinct($event1.target.user.userid)
+
+  condition:
+    #event1 >= 10
+}
+```
+
+In Python, pass the whole collection to `convert()`:
+
+```python
+from sigma.backends.secops import SecOpsBackend
+from sigma.collection import SigmaCollection
+from sigma.pipelines.secops import secops_udm_pipeline
+
+# The correlation rule and the rules it refers to, in one collection
+with open("brute_force.yml") as file:
+    rules = SigmaCollection.from_yaml(file.read())
+
+backend = SecOpsBackend(processing_pipeline=secops_udm_pipeline())
+for yara_l_rule in backend.convert(rules, output_format="yara_l"):
+    print(yara_l_rule)
+```
+
+With sigma-cli's `-s` option, a correlation rule that can't be converted is skipped and listed, like any other rule.
+
+## What each type becomes
+
+Every correlation rule gets the same kind of `match:` section: one variable for each `group-by` entry, over the
+rule's `timespan`. The types differ in what `condition:` checks.
+
+| Sigma type | What the YARA-L rule writes |
+| --- | --- |
+| `event_count` | `#event1 >= 10` for `gte`, `#event1 > 10` for `gt`; `$event1 and #event1 < 10` and so on for `lt`, `lte`, `eq` and `neq` |
+| `value_count` | `$value_count = count_distinct($event1.<field>)` in `outcome:`, and `$event1 and $value_count >= 100` |
+| `value_sum` | `$value_sum = sum($event1.<field>)`, compared in the same way |
+| `value_avg` | `$value_avg = window.avg($event1.<field>, true)`, compared in the same way |
+| `value_median` | `$value_median = window.median($event1.<field>, true)`, compared in the same way |
+| `temporal` | one event variable for each base rule, joined by the group variables, and `$event1 and $event2` |
+| `temporal_ordered` | as `temporal`, plus a line that compares the times of each two neighboring events |
+
+`value_percentile` can't be converted, because YARA-L has no percentile function. `value_median` is the 50th
+percentile.
+
+The four types that look at a field's values also add a line to `events:` that leaves out events without the field,
+`$event1.<field> != ""` for text and `!= 0` for a number (see [Limits](#limits)).
+
+## Temporal correlations
+
+This rule finds a logon followed within 10 minutes by a `whoami` command of the same user. The Windows logon event
+and the process event name the user with different Sigma fields, so `aliases` gives one group name to both:
+
+```yaml
+title: Logon
+name: logon
+logsource:
+    product: windows
+    service: security
+detection:
+    selection:
+        EventID: 4624
+    condition: selection
+---
+title: Whoami
+name: whoami
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection:
+        CommandLine|contains: whoami
+    condition: selection
+fields:
+    - CommandLine
+---
+title: Logon followed by whoami
+correlation:
+    type: temporal_ordered
+    rules:
+        - logon
+        - whoami
+    group-by:
+        - account
+    aliases:
+        account:
+            logon: TargetUserName
+            whoami: User
+    timespan: 10m
+level: medium
+```
+
+The output:
+
+```text
+rule logon_followed_by_whoami {
+  meta:
+    rule_name = "Logon followed by whoami"
+    severity = "Medium"
+
+  events:
+    $event1.metadata.event_type = "USER_LOGIN"
+    $event1.metadata.product_event_type = "4624" nocase
+    $group_account = $event1.target.user.userid
+    $event2.metadata.event_type = "PROCESS_LAUNCH"
+    $event2.target.process.command_line = /whoami/ nocase
+    $group_account = $event2.target.user.userid
+    $event1.metadata.event_timestamp.seconds <= $event2.metadata.event_timestamp.seconds
+
+  match:
+    $group_account over 10m
+
+  outcome:
+    $risk_score = max(50)
+    $field_target_process_command_line_event2 = array_distinct($event2.target.process.command_line)
+
+  condition:
+    $event1 and $event2
+}
+```
+
+The order of `temporal_ordered` is the order of `rules`. If a rule has no `rules`, it is the order of the names in its
+condition. A temporal correlation is converted only when its condition means that every base rule must match: leave
+the condition out, join all the rule names with `and`, or give a number that only all the rules together meet (such as
+`gte: 2` for two rules).
+
+## Group-by fields
+
+Each `group-by` entry becomes one variable in the `match:` section, so it must stand for one UDM field. An entry can
+be a Sigma field (mapped as in a base rule), a UDM field such as `principal.hostname`, or a name defined in `aliases`.
+The field must hold text, a whole number or one of a fixed list of names.
+
+Some Sigma fields map to a [grouped field](grouped-fields.md), a name that stands for several UDM fields, and a
+YARA-L rule has no single field for it. These are refused. Which Sigma fields map to a grouped name depends on the log
+source (see [Field mappings](field-mappings.md)): `ComputerName` and `Hostname` usually do, and so do `User` and
+`IpAddress` for some log sources. The Windows security rule above accepts `principal.ip` or `IpAddress`, and grouping
+it by `ComputerName` gives this error:
+
+```text
+The group-by field 'ComputerName' (in the rule 'failed_logon') maps to 'hostname', which covers several UDM fields
+(intermediary.hostname, observer.hostname, principal.asset.hostname, principal.hostname, src.asset.hostname,
+src.hostname, target.asset.hostname, target.hostname), and a YARA-L rule needs one field here. Use one of them in
+group-by, or in aliases, such as principal.hostname
+```
+
+Fix it by writing the UDM field you mean:
+
+```yaml
+    group-by:
+        - principal.hostname
+```
+
+or by naming a field for each base rule in `aliases`:
+
+```yaml
+    group-by:
+        - host
+    aliases:
+        host:
+            failed_logon: principal.hostname
+```
+
+Several examples in the Sigma specification group by `ComputerName` or `User`, and its
+[failed-logins example](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-correlation-rules-specification.md#failed-logins-followed-by-successful-login)
+also nests one correlation inside another. With this backend's field mappings, those group-by entries are refused for
+most log sources, and nested correlations are always refused.
+
+In a `temporal` or `temporal_ordered` rule, one entry can stand for a different UDM field in each base rule, as
+`account` does above, but the fields must be of a kind that can be equal: all text, all whole numbers, or all with the
+same list of names. The other types look at all their base rules' events together, so there an entry (and the
+condition's `field`) must be the same UDM field in every base rule.
+
+## Several base rules, meta and outcome
+
+- **Several base rules in a count or value type** share `$event1`. Their queries are joined with `OR` on one
+  `events:` line, each with its own event type:
+
+  ```text
+  ((($event1.metadata.event_type = "USER_LOGIN") AND ($event1.metadata.product_event_type = "4625" nocase)) OR (($event1.metadata.event_type = "USER_LOGIN") AND ($event1.metadata.product_event_type = "4771" nocase)))
+  ```
+
+- **`generate`:** by default only the correlation rule is written. With `generate: true` in the `correlation` section,
+  each base rule is also written as its own YARA-L rule.
+- **`meta:` and `level`** come from the correlation rule only. Its `level` gives `$risk_score`, written as
+  `max(<score>)`, with the scores in [Risk scores](usage.md#risk-scores). Without a `level` there is no
+  `$risk_score` line.
+- **`fields`:** `outcome:` lists the distinct values of the fields named by each base rule and by the correlation
+  rule, except the group-by fields, which are in every result. In a rule with several events, a variable's name ends
+  with its event, such as `_event2`. The `meta:` `fields` line lists only the correlation rule's own fields. The
+  field kinds that can be written, and the limit of 20 outcome variables, are as for any rule (see
+  [Usage](usage.md#yara-l-rule-layout)).
+
+## What is refused
+
+Each of these raises an error that says why:
+
+- the `default` output format;
+- `value_percentile`;
+- a `temporal` or `temporal_ordered` condition with `or`, `not`, or "at least N" of the rules (see
+  [issue #173](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/173));
+- no `group-by`;
+- a correlation of correlations, the same rule listed twice, or an `event_types` key on the correlation rule (set it
+  on the base rules);
+- a base rule that failed to convert or has no query, or whose query a conversion callback changed;
+- a group-by or condition field that isn't a UDM field, is a grouped name, maps to several fields, or has a kind that
+  can't be used (a group-by field that holds true or false, a decimal number, a time or other fields; a counted field
+  that isn't text or a number, or for a sum, average or median, not a number);
+- an alias used as the condition's `field`, or a condition that names more than one field;
+- a threshold that is negative or has a fraction, or that no group of events can meet;
+- a `timespan` outside the limits below;
+- a query expression from your own processing pipeline that names a YARA-L variable other than the event it is
+  written for.
+
+## Limits
+
+- **Thresholds are whole numbers.** `0.5` is refused. A SecOps tenant compiled `> 500` and rejected `> 500.5` and
+  `> 500.0` ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), checks T5 and C5). A rule
+  that says `500.0` still converts, because pySigma reads it as 500.
+- **Windows overlap.** Google's
+  [windowing page](https://docs.cloud.google.com/chronicle/docs/yara-l/windowing-logic) says queries with a `match:`
+  section "use hop windows to correlate multiple events over time", which are fixed, overlapping time intervals.
+- **Windows are whole minutes, from 1 minute to 48 hours.** A `timespan` in seconds must be a multiple of 60. Google's
+  [match section page](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax) gives "Min: `1m` / Max:
+  `48h`".
+- **`lt`, `lte` and `eq` need at least one event.** YARA-L reports only on events that happened, so a condition only
+  zero events could meet, such as `lt: 1`, is refused. Google's
+  [condition section page](https://docs.cloud.google.com/chronicle/docs/yara-l/condition-syntax) requires that "at
+  least one UDM event must exist".
+- **Events without the field are skipped.** `value_count`, `value_sum`, `value_avg` and `value_median` leave out
+  events where the field is missing or empty, or 0 for a number, because SecOps can't tell a missing number from 0.
+  A field that really holds 0 is left out too.
+- **Events with no group value are not counted.** Google's
+  [match section page](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax) says SecOps "implicitly
+  filters out zero values for all placeholders that are used in the match section", which are `""`, 0 and an enum's
+  first value.
+- **Events in the same second** match `temporal_ordered` in either order.
+- **One event can satisfy both sides.** No line requires `$event1` and `$event2` to be different events, so an event
+  that matches two base rules can satisfy both.
+- **A pipeline step of your own that maps a field only when the base rule has a certain detection field** may map a
+  group-by or condition field differently, because the backend looks up the field name without the rule's detection.
+- **Compiling isn't detecting.** Tenant checks so far show that these forms compile
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), the T and C checks), not that they
+  find the right events. Some forms, such as three joined events, haven't been compiled yet. Test a converted rule on
+  your own data.

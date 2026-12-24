@@ -595,9 +595,12 @@ third. Read the detail page, not only an overview, because overviews leave out e
     case-sensitivity toggle applies to a `/regex/` literal (#55), whether SecOps accepts the eight `meta:` keys
     added in #101 (`related`, `name`, `taxonomy`, `status`, `license`, `modified`, `fields`, `scope`), whether SecOps's
     1,000,000 rule limit counts characters or UTF-8 bytes (M7 in #55; the backend counts characters, so a rule with
-    non-ASCII text could pass it and be rejected by SecOps if SecOps counts bytes), and whether
+    non-ASCII text could pass it and be rejected by SecOps if SecOps counts bytes), whether
     an unparenthesised query line, with no `OR` outside parentheses, under an unparenthesised event-type line
-    compiles and gives the same results as the parenthesised form (#102; all tracked in #55).
+    compiles and gives the same results as the parenthesised form (#102), whether three events joined by one group
+    variable compile (C7), whether a group variable can hold an `int32` field in one event and a `uint64` field in
+    another, whether an enum group variable can be shared by two events (C8), and whether events join when their group
+    values differ only in letter case (C9; all tracked in #55).
   - Settled on a SecOps tenant (#55): `!=` with a `/regex/` literal works in UDM search and YARA-L; an unanchored
     regular expression matches anywhere in the value (a substring match); `\/` inside a `/regex/` literal is read as
     a plain `/`; `//` inside a double-quoted string doesn't start a comment; and rule names made of lower-case ASCII
@@ -616,6 +619,11 @@ third. Read the detail page, not only an overview, because overviews leave out e
     a rule, an OR of all 13 hash members compiles and runs (M1), `!=` with `nocase` on a member field works (G10),
     and a rule over 1,000,000 characters is rejected ("provided string is too long: 2908030, max rule characters:
     1000000", M3).
+  - Settled on a SecOps tenant for correlation rules (#55; all compile checks): a group variable assigned inside an
+    `or` doesn't compile (C1); a `strings.coalesce` assignment to a group variable compiles (C3; the backend doesn't
+    use it); IP address, port and enum group variables compile (C4); a fractional threshold doesn't compile (T5, C5);
+    `or` and `and !` between events compile in a rule with two events, and `or` and N OF don't compile with three
+    (C6); and two events joined by a group variable compile, with and without the line comparing their timestamps (T6).
   - Confirmed by the maintainer: a YARA-L `meta:` key can't repeat, so the backend writes one line per key and joins
     several values in that line with a comma and a space (`", "`).
 - **Sigma** (the input format): the [Sigma specification](https://github.com/SigmaHQ/sigma-specification) is the
