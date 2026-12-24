@@ -117,6 +117,43 @@ Unverified, until a SecOps tenant confirms them
 - Whether event 4688 events ever fill `integrity_level_rid`.
 - Whether `integrity_level_rid = 0` finds events that have no level. Only `target.port` was checked on a tenant.
 
+## record_type
+
+Sigma's DNS rules name the record type a query asks for (`record_type: TXT`), and UDM stores its number (16) in
+`network.dns.questions.type`, a `uint32` field. For the log sources that get the `network` field mappings (see
+[Field mappings](field-mappings.md)), the pipeline maps `record_type` to that field, and `answers` and `answer` to
+`network.dns.answers.data`. On `network.dns.questions.type`, also when a rule writes that name directly, it turns a
+record type name into its number:
+
+| Rule | Query (`prepend_metadata=False`) |
+| --- | --- |
+| `record_type: TXT` | `network.dns.questions.type = 16` |
+| `record_type: [txt, AAAA]` | `(network.dns.questions.type = 16 OR network.dns.questions.type = 28)` |
+| `record_type: 'NULL'` | `network.dns.questions.type = 10` |
+| `record_type: NULL` | `network.dns.questions.type = 0` |
+| `record_type: 255` | `network.dns.questions.type = 255` |
+
+**Quote `'NULL'`.** Without quotes, YAML reads `NULL` as "no value", so the rule asks for events whose record type
+isn't set, which is written `= 0`.
+
+The names and numbers are those of IANA's
+[Resource Record (RR) TYPEs](https://www.iana.org/assignments/dns-parameters/dns-parameters.xhtml) registry, as last
+updated on 2026-12-07. Its temporary registrations are left out, because their numbers can be given to another type
+when they expire. Google's
+[Windows DNS parser](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-dns) page sets the
+field from the record type name with the same numbers. Whether parsers for other DNS logs do the same is unverified
+([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)).
+
+- Case doesn't matter, as everywhere in Sigma.
+- A number, quoted or not, is written as on any [numeric field](numeric-and-boolean-fields.md).
+- Names, numbers and strings of plain digits that stand for the same number are written once: `[TXT, 16]` becomes a
+  single `= 16`.
+- These are errors: an unknown name, `ANY` and `ALL` (write 255), a wildcard (also from `|contains`, `|startswith` and
+  `|endswith`), the `cased` modifier on any text but `''`, a placeholder, a quoted number with a leading zero or a
+  sign, and non-ASCII text. A number written without quotes is read by YAML first: `020` is `= 16`, `+16` is `= 16`,
+  and `-16` gets the numeric field's own error.
+- The other record type fields, such as `network.dns.answers.type`, take numbers only.
+
 ## Hashes
 
 Sigma rules write Sysmon's `Hashes` values as `ALGO=value` (`MD5=09D2...`, `IMPHASH=AAAA`), and some as `ALGO|value`.

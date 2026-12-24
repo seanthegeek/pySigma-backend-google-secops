@@ -1,5 +1,7 @@
+import json
 from collections.abc import Mapping
 from functools import lru_cache
+from importlib import resources
 from types import MappingProxyType
 
 from .hashes import IMPORT_HASH_FIELD
@@ -77,6 +79,14 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             "QueryName": "network.dns.questions.name",
             "QueryResults": "network.dns.answers.data",
             "QueryStatus": "network.dns.response_code",
+            # Field names that SigmaHQ's DNS rules use (#98): the Sigma taxonomy names no fields for `category: dns`.
+            # `record_type` and `answer` come from the rule in `rules/network/dns`
+            # (`net_dns_susp_txt_exec_strings.yml`), and `answers` from its Zeek DNS rules. Google's UDM field list
+            # calls `network.dns.answers.data` "the payload or response to the DNS question"; an answer's `name` is the
+            # name of the record's owner.
+            "record_type": "network.dns.questions.type",
+            "answers": "network.dns.answers.data",
+            "answer": "network.dns.answers.data",
         },
         "file": {
             "TargetFilename": "target.file.names",
@@ -107,13 +117,6 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             "ObjectName": "target.registry.registry_key",
             "ObjectValueName": "target.registry.registry_value_name",
             "NewName": "target.registry.registry_key",
-        },
-        "dns": {
-            "QueryName": "network.dns.questions.name",
-            "QueryResults": "network.dns.answers.data",
-            "QueryStatus": "network.dns.response_code",
-            "record_type": "network.dns.questions.type",
-            "answers": "network.dns.answers.name",
         },
     }
 
@@ -211,3 +214,23 @@ integrity_level_rids: Mapping[str, int] = MappingProxyType(
         "s-1-16-20480": 20480,
     }
 )
+
+
+def _load_dns_record_types() -> Mapping[str, int]:
+    """Read `dns_record_types.json` into record type name (lower case) -> number."""
+    data = json.loads(
+        resources.files("sigma.pipelines.secops").joinpath("dns_record_types.json").read_text(encoding="utf-8")
+    )
+    return MappingProxyType({name.lower(): number for name, number in data["types"].items()})
+
+
+# The DNS record type names a rule may write on `network.dns.questions.type`, and the number each one stands for.
+# `ConvertDnsRecordTypeTransformation` (`transformations.py`) uses it. The pairs are IANA's "Resource Record (RR)
+# TYPEs" registry, written to `dns_record_types.json` by `utils/get_dns_record_types.py`, which says what it leaves
+# out. Google's Windows DNS parser page
+# (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-dns, last updated 2026-12-21) sets
+# `network.dns.question.type` (its spelling) from the record type name, with IANA's numbers.
+#
+# UNVERIFIED: that Google's parsers for other DNS logs store the same numbers. The source above covers the Windows DNS
+# parser only (#55).
+dns_record_types: Mapping[str, int] = _load_dns_record_types()

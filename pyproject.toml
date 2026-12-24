@@ -33,6 +33,7 @@ packages = [
 include = [
     "sigma/pipelines/secops/udm_field_schema.json",
     "sigma/pipelines/secops/winevtlog_event_types.json",
+    "sigma/pipelines/secops/dns_record_types.json",
 ]
 
 # Poetry needs an upper Python bound to lock, but the published metadata
