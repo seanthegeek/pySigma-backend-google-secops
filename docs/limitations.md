@@ -41,5 +41,7 @@ around them.
   `and !` in `condition:`, and one with three events compiled neither `or` nor `2 of`
   ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), check C6). So the backend writes
   rules that a temporal correlation joins with `or` as one event, which has no such limit, and refuses the
-  [conditions](correlation-rules.md#conditions) that need `or` or "N of" between events. It doesn't write `and !` yet
-  ([#173](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/173)).
+  [conditions](correlation-rules.md#conditions) that need `or` or "N of" between events.
+- **A missing event is looked for on one side of another event.** A YARA-L window can start or end at an event, so the
+  backend converts a [rule that must not match](correlation-rules.md#rules-that-must-not-match) only in
+  `temporal_ordered`, where the order of the rules says which side.

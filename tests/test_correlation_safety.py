@@ -14,6 +14,7 @@ import pytest
 
 from sigma.correlations import (
     CorrelationConditionAND,
+    CorrelationConditionNOT,
     CorrelationConditionOR,
     SigmaCorrelationConditionOperator,
     SigmaCorrelationFieldAlias,
@@ -300,6 +301,29 @@ def test_values_like_variables_and_comments_in_the_second_rule_stay_as_they_are(
                 [SigmaRuleReference("login"), SigmaRuleReference("network"), CorrelationConditionOR([])]
             ),
             "The condition has an 'or' that joins no rules",
+        ),
+        *(
+            (
+                CorrelationConditionAND(
+                    [SigmaRuleReference("login"), CorrelationConditionNOT([SigmaRuleReference("network"), *more])]
+                ),
+                "The condition has a 'not' that isn't about one part",
+            )
+            for more in ([SigmaRuleReference("$event2")], [SigmaRuleReference("network")])
+        ),
+        (
+            CorrelationConditionAND([SigmaRuleReference("login"), CorrelationConditionNOT([])]),
+            "The condition has a 'not' that isn't about one part",
+        ),
+        (
+            CorrelationConditionAND(
+                [SigmaRuleReference("login"), CorrelationConditionNOT([SigmaRuleReference("$event1 or network")])]
+            ),
+            "The condition doesn't name the same rules as the correlation rule's rules",
+        ),
+        (
+            CorrelationConditionAND([SigmaRuleReference("login"), CorrelationConditionNOT([cast(Any, "$event2")])]),
+            "The condition has a str, which isn't a rule name",
         ),
         (CorrelationConditionAND([]), "The condition doesn't name the same rules as the correlation rule's rules"),
     ],
@@ -780,6 +804,23 @@ def test_a_step_that_isnt_implemented_is_reported_as_unsupported(of_correlation:
             lambda: every_event_condition([1, "2 or $event3"]),  # pyright: ignore[reportArgumentType]  # wrong on purpose
             "A YARA-L event variable number must be a whole number of at least 1: '2 or $event3'",
         ),
+        (
+            lambda: every_event_condition([], [1]),
+            "A YARA-L condition: section needs at least one event variable",
+        ),
+        (
+            lambda: every_event_condition([1], ["2 or $event3"]),  # pyright: ignore[reportArgumentType]  # on purpose
+            "A YARA-L event variable number must be a whole number of at least 1: '2 or $event3'",
+        ),
+        (
+            lambda: every_event_condition([1, 2], [2]),
+            "A YARA-L condition: section can't need an event and need it to be absent",
+        ),
+        (
+            lambda: match_line(["a"], "5m", "1, $b"),  # pyright: ignore[reportArgumentType]  # wrong on purpose
+            "A YARA-L event variable number must be a whole number of at least 1: '1, $b'",
+        ),
+        (lambda: match_line(["a"], "5m", 0), "A YARA-L event variable number must be a whole number of at least 1: 0"),
         (lambda: event_order_line(0), "A YARA-L event variable number must be a whole number of at least 1: 0"),
         (lambda: match_line([], "5m"), "A YARA-L match: section needs at least one placeholder"),
         (lambda: match_line(["a"], "5s"), "'5s' isn't a YARA-L match window"),

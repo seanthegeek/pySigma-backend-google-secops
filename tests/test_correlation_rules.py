@@ -827,6 +827,106 @@ def test_every_condition_of_a_rule_in_an_or_group_is_an_alternative():
     ]
 
 
+@pytest.mark.parametrize(
+    ("rules", "window"), [("[login, network]", "after $event1"), ("[network, login]", "before $event1")]
+)
+@pytest.mark.parametrize(
+    "condition", ["login and not network", "not network and login", "login and not network and login"]
+)
+def test_a_rule_that_must_not_match(rules: str, window: str, condition: str):
+    # The event that must exist is the first, whatever the order, and the window starts or ends at it. Only its fields
+    # are listed, though both rules and the correlation rule name some. DestinationPort is a UDM field only for the
+    # network rule, so it stays as it is, as any field without a mapping does.
+    login = LOGIN.replace("detection:", "fields: [target.ip, principal.ip]\ndetection:")
+    network = NETWORK.replace("detection:", "fields: [DestinationPort, target.ip]\ndetection:")
+    rule = correlation(
+        "temporal_ordered", rules, condition=condition, extra="level: medium\nfields: [target.url, DestinationPort]\n"
+    )
+    assert convert(login, network, rule) == [
+        f"""rule sigma_correlated {{
+  meta:
+    rule_name = "Correlated"
+    severity = "Medium"
+    fields = "$event1.target.url, $event1.DestinationPort"
+
+  events:
+    $event1.metadata.event_type = "USER_LOGIN"
+    $event1.metadata.product_event_type = "4625" nocase
+    $group_principal_ip = $event1.principal.ip
+    $event2.metadata.event_type = "NETWORK_CONNECTION"
+    $event2.target.port = 445
+    $group_principal_ip = $event2.principal.ip
+
+  match:
+    $group_principal_ip over 5m {window}
+
+  outcome:
+    $risk_score = max(50)
+    $field_target_ip_event1 = array_distinct($event1.target.ip)
+    $field_target_url_event1 = array_distinct($event1.target.url)
+
+  condition:
+    $event1 and !$event2
+}}"""
+    ]
+
+
+NOTHING = "$event1 and !$event2"
+
+
+@pytest.mark.parametrize(
+    "condition", ["login and not (process or network)", "login and not network and not process",
+                  "not process and (login and not (network))"]
+)  # fmt: skip
+def test_several_rules_that_must_not_match_share_an_event(condition: str):
+    aliases = "  aliases:\n    host: {login: principal.hostname, process: target.hostname, network: target.hostname}\n"
+    rule = correlation(
+        "temporal_ordered", "[login, process, network]", "[host]", "48h", condition=condition, more=aliases
+    )
+    assert convert(LOGIN, PROCESS, NETWORK, rule) == [
+        expected_rule(
+            [
+                LOGIN_TYPES,
+                LOGIN_QUERY,
+                "$group_host = $event1.principal.hostname",
+                *for_event(2, PROCESS_OR_NETWORK, "$group_host = $event1.target.hostname"),
+            ],
+            NOTHING,
+            match="$group_host over 48h after $event1",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("rules", "window"),
+    [("[process, network, login]", "after $event1"), ("[login, process, network]", "before $event1")],
+)
+def test_an_or_group_and_a_rule_that_must_not_match(rules: str, window: str):
+    rule = correlation("temporal_ordered", rules, condition="(process or network) and not login")
+    assert convert(LOGIN, PROCESS, NETWORK, rule) == [
+        expected_rule(
+            [PROCESS_OR_NETWORK, GROUP_LINE, *for_event(2, *LOGIN_EVENTS)],
+            NOTHING,
+            match=f"$group_principal_ip over 5m {window}",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("condition", "window"), [("login and not network", "after"), ("not network and login", "before")]
+)
+def test_without_rules_a_not_covers_the_side_the_condition_names_it_on(condition: str, window: str):
+    rule = correlation("temporal_ordered", condition=condition).replace("  rules: [login]\n", "")
+    assert "rules:" not in rule
+    assert convert(LOGIN, NETWORK, rule) == [
+        expected_rule(
+            [*LOGIN_EVENTS, *for_event(2, *NETWORK_EVENTS)],
+            NOTHING,
+            match=f"$group_principal_ip over 5m {window} $event1",
+        )
+    ]
+
+
 def test_group_by_fields_can_differ_between_the_events():
     # User is another field in each rule, the alias peer names one for each, and principal.ip is the same in both.
     aliases = "  aliases:\n    peer: {process: principal.hostname, network: target.hostname}\n"

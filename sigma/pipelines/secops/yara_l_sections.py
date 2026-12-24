@@ -20,11 +20,13 @@ A correlation rule (#97) also uses these:
 - alternatives_line() writes one events: line that matches any one of several queries;
 - field_is_set_line() and placeholder_line() write the events: lines that require a field to have a value and that
   give a field's value to a match variable;
-- window_text() reads a Sigma timespan as a match window, and match_line() writes the match: line;
+- window_text() reads a Sigma timespan as a match window, and match_line() writes the match: line, which can tie the
+  window to one event;
 - aggregate_line() writes the outcome line that counts or adds up a field's values, from the fixed table AGGREGATES;
 - event_order_line() writes the events: line that puts two events in order;
 - event_count_condition() and aggregate_condition() write the condition: line, with the operators in COMPARISONS and
-  a threshold from whole_number_text(), and every_event_condition() writes one that needs all of several events.
+  a threshold from whole_number_text(), and every_event_condition() writes one that needs all of several events, and
+  none of others.
 
 This module imports nothing from the backend, so the pipeline modules can use it without a circular import.
 """
@@ -459,13 +461,22 @@ def window_text(spec: object, count: object, unit: object) -> str:
     return f"{seconds // 60}m"
 
 
-def match_line(names: Sequence[str], window: str) -> str:
-    """Write the match: line, $<name>, $<name> over <window>, from placeholder names and a window_text() result."""
+def match_line(names: Sequence[str], window: str, pivot: int | None = None, before: bool = False) -> str:
+    """Write the match: line, $<name>, $<name> over <window>, from placeholder names and a window_text() result.
+
+    With pivot, the number of an event, "after $event<pivot>" follows, or "before $event<pivot>" when before is true: a
+    sliding window, which "is anchored to a specific pivot event and looks either forward (after) or backward (before)"
+    (https://docs.cloud.google.com/chronicle/docs/yara-l/windowing-logic). Without it the windows are hop windows, whose
+    start SecOps chooses.
+    """
     if not names:
         raise SigmaTransformationError("A YARA-L match: section needs at least one placeholder")
     if not re.fullmatch(r"[1-9][0-9]*[mhd]", window):
         raise SigmaTransformationError(f"{window!r} isn't a YARA-L match window")
-    return f"{', '.join(_checked_variable(name) for name in names)} over {window}"
+    line = f"{', '.join(_checked_variable(name) for name in names)} over {window}"
+    if pivot is None:
+        return line
+    return f"{line} {'before' if before else 'after'} {event_variable(pivot)}"
 
 
 def whole_number_text(value: object) -> str:
@@ -518,14 +529,19 @@ def event_count_condition(n: int, op: SigmaCorrelationConditionOperator, count: 
     return comparison if bounded else f"{event_variable(n)} and {comparison}"
 
 
-def every_event_condition(events: Sequence[int]) -> str:
-    """Write the condition: line that needs at least one of each of the numbered events: $event1 and $event2.
+def every_event_condition(events: Sequence[int], absent: Sequence[int] = ()) -> str:
+    """Write the condition: line that needs at least one of each of the numbered events, and none of the events in
+    absent: $event1 and $event2, or $event1 and !$event2.
 
-    "$var // equivalent to #var > 0" is a bounded condition on Google's condition page (see event_count_condition).
+    "$var // equivalent to #var > 0" is a bounded condition on Google's condition page (see event_count_condition), and
+    "!$var // equivalent to #var = 0" is one that allows the event not to exist. "At least one UDM event must have a
+    bounded condition", so events can't be empty.
     """
     if not events:
         raise SigmaTransformationError("A YARA-L condition: section needs at least one event variable")
-    return " and ".join(event_variable(n) for n in events)
+    if set(events) & set(absent):
+        raise SigmaTransformationError("A YARA-L condition: section can't need an event and need it to be absent")
+    return " and ".join([*(event_variable(n) for n in events), *(f"!{event_variable(n)}" for n in absent)])
 
 
 def _aggregate(correlation_type: SigmaCorrelationType) -> tuple[str, str]:

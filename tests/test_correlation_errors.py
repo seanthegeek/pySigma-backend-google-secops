@@ -426,7 +426,8 @@ def test_a_number_that_needs_a_rule_not_to_match_is_refused(type: str, condition
         _error(LOGIN, NETWORK, PROCESS, rule),
         UNSUPPORTED,
         f"The condition {condition} needs some of the correlation rule's {number_of_rules} rules not to match, and "
-        f"the SecOps backend can't write that from a number: {ALL.format(number_of_rules)}{ANY[type]}",
+        f"the SecOps backend can't write that from a number: {ALL.format(number_of_rules)}{ANY[type]}. To "
+        "name a rule that must not match, use temporal_ordered and a condition such as 'a and not b'",
     )
 
 
@@ -472,13 +473,107 @@ def test_or_between_anything_but_rules_is_refused(type: str, condition: str, rul
     )
 
 
-@pytest.mark.parametrize("condition", ["login and not network", "not (login and network)", "not not login and network"])
-def test_not_is_refused(condition: str):
+@pytest.mark.parametrize("condition", ["login and not network", "not network and login"])
+@pytest.mark.parametrize("rules", ["[login, network]", "null"])
+def test_not_without_an_order_is_refused(condition: str, rules: str):
     _check(
-        _error(LOGIN, NETWORK, correlation("temporal", "[login, network]", condition=condition)),
+        _error(LOGIN, NETWORK, correlation("temporal", rules, condition=condition)),
         UNSUPPORTED,
-        "The condition uses 'not', and the SecOps backend can only write which rules must match: join parts with "
-        "'and', where each part is a rule or several rules joined with 'or'",
+        "The condition uses 'not', and a temporal correlation has no order that says when the missing event would "
+        "come: use temporal_ordered, and list the rules after 'not' after the rule that must match, or before it",
+    )
+
+
+@pytest.mark.parametrize("type", ["temporal", "temporal_ordered"])
+@pytest.mark.parametrize("condition", ["login and not (network and process)", "login and not not network and process",
+                                       "login and not (network or (not process))",
+                                       "not (login or (network and process))"])  # fmt: skip
+def test_not_before_anything_but_rules_is_refused(type: str, condition: str):
+    _check(
+        _error(LOGIN, NETWORK, PROCESS, correlation(type, "[login, network, process]", condition=condition)),
+        UNSUPPORTED,
+        "The condition has a 'not' that isn't in front of a rule or of several rules joined with 'or': write it as "
+        "'not a' or 'not (a or b)'",
+    )
+
+
+@pytest.mark.parametrize("type", ["temporal", "temporal_ordered"])
+@pytest.mark.parametrize("condition", ["not (login or network)", "not login and not network"])
+def test_a_condition_that_needs_no_rule_is_refused(type: str, condition: str):
+    _check(
+        _error(LOGIN, NETWORK, correlation(type, "[login, network]", condition=condition)),
+        UNSUPPORTED,
+        "The condition needs no rule to match, and YARA-L reports only on events that happened: name at least one rule "
+        "without 'not'",
+    )
+
+
+def test_not_with_a_single_rule_is_refused():
+    error = _error(LOGIN, correlation("temporal_ordered", "[login]", condition="not login"))
+    assert str(error).startswith("The condition needs no rule to match,")
+
+
+@pytest.mark.parametrize("type", ["temporal", "temporal_ordered"])
+@pytest.mark.parametrize("condition", ["login and network and not process", "not process and (network and login)"])
+def test_not_with_several_parts_that_must_match_is_refused(type: str, condition: str):
+    _check(
+        _error(LOGIN, NETWORK, PROCESS, correlation(type, "[login, network, process]", condition=condition)),
+        UNSUPPORTED,
+        "The condition has 'not' and 2 parts that must match, and the SecOps backend converts 'not' only with one part "
+        "that must match, a rule or several rules joined with 'or': leave out the other parts, or the parts with 'not'",
+    )
+
+
+@pytest.mark.parametrize(
+    ("rules", "condition"),
+    [
+        # On both sides, between the rules of a group, and both between them and after them.
+        ("[network, login, process]", "login and not (network or process)"),
+        ("[network, login, process]", "login and not network and not process"),
+        ("[login, network, process]", "(login or process) and not network"),
+        ("[login, network, process, fourth]", "(login or process) and not (network or fourth)"),
+    ],
+)
+def test_absent_rules_that_arent_on_one_side_are_refused(rules: str, condition: str):
+    fourth = NETWORK.replace("name: network", "name: fourth")
+    _check(
+        _error(LOGIN, NETWORK, PROCESS, fourth, correlation("temporal_ordered", rules, condition=condition)),
+        UNSUPPORTED,
+        "The rules after 'not' must all come after the rules that must match in the correlation rule's rules, or all "
+        "before them, because a YARA-L window covers the time on one side of an event only: list them all on one side",
+    )
+
+
+def test_absent_rules_need_one_group_by_field():
+    aliases = "  aliases:\n    who: {login: target.user.userid, process: User, network: User}\n"
+    condition = "login and not process and not network"
+    rule = correlation("temporal_ordered", "[login, process, network]", "[who]", condition=condition, more=aliases)
+    _check(
+        _error(LOGIN, PROCESS, NETWORK, rule),
+        UNSUPPORTED,
+        "The group-by field 'who' is a different UDM field in different rules (target.user.userid in 'process' and "
+        "principal.user.userid in 'network'), and the rules after 'not' share one event variable, so they need one "
+        "field: name the same field for them in aliases",
+    )
+
+
+def test_an_absent_rule_is_checked_as_the_others_are():
+    def error(group_by: str, more: str = "", network: str = NETWORK) -> str:
+        rule = correlation(
+            "temporal_ordered", "[login, network]", group_by, condition="login and not network", more=more
+        )
+        return str(_error(LOGIN, network, rule))
+
+    # It needs a field for every group-by entry, of a kind that can be equal to the first event's.
+    assert error("[who]", "  aliases:\n    who: {login: target.ip}\n") == (
+        "The alias 'who' names no field for the rule 'network'"
+    )
+    assert error("[both]", TWO_FIELDS.format("target.ip", "target.port")).startswith(
+        "The group-by field 'both' stands for fields that can't be compared: target.ip of type string in the rule "
+        "'login', and target.port of type int32 in the rule 'network'."
+    )
+    assert error(f"[{', '.join(f'f{number}' for number in range(21))}]") == (
+        "The correlation rule has 21 group-by entries, and the SecOps backend accepts at most 20"
     )
 
 

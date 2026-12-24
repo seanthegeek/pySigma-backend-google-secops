@@ -13,7 +13,12 @@ tenant (#55):
 - every match variable is given a field of every event variable, once, on a line of its own, so never inside an OR
   ("All event variables used in a rule must be joined with every other event variable", events page; #55, C1);
 - a line of events: is about one event, unless it compares the times of two;
-- every event variable is named in condition:;
+- every event variable is named in condition:, and "or" isn't, because the backend never needs it there and SecOps
+  accepts it for two events only (#55, C6);
+- "!" is written only in condition:, right before an event variable: that event must not exist. Then another event must
+  exist, match: ties its window to one event, which is declared and must exist ("the pivot event variable must be
+  involved in at least one bounded condition", condition page), and no line of outcome: and no comparison of times reads
+  the event that must not exist, whose fields are all zero values;
 - there are at most 20 outcome variables, and in a rule with a match: section each is an aggregation;
 - numbers in outcome: and condition: are whole (#55, T5 and C5).
 
@@ -45,7 +50,7 @@ _TOKEN = re.compile(
     |(?P<number>[0-9]+(?:\.[0-9]+)?\b)
     |(?P<list>%[A-Za-z0-9_.]+)
     |(?P<word>[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)
-    |(?P<mark>!=|<=|>=|[=<>(){},:])""",
+    |(?P<mark>!=|<=|>=|[!=<>(){},:])""",
     re.X,
 )
 
@@ -129,6 +134,59 @@ def _is_order(line: Line) -> bool:
     )
 
 
+def _match_variables(match: list[Line]) -> tuple[list[str], list[str]]:
+    """The variables that lines of match: group by, and the events their windows are tied to (over 5m after $event)."""
+    grouped: list[str] = []
+    pivots: list[str] = []
+    for line in match:
+        *_, word, last = [Token("", ""), *line.tokens]
+        tied = word.kind == "word" and word.text in ("after", "before") and last.kind == "variable"
+        names = [token.text for token in line.variables]
+        if tied:
+            pivots.append(names.pop())
+        grouped += names
+    return grouped, pivots
+
+
+def _absence_problems(sections: dict[str, list[Line]], event_variables: list[str], pivots: list[str]) -> list[str]:
+    """The problems of events that must not exist ("!$event2"), and of windows tied to one event."""
+    problems: list[str] = []
+    present: set[str] = set()
+    absent: set[str] = set()
+    for name in ("events", "match", "outcome", "condition"):
+        for line in sections.get(name, []):
+            before = [Token("", ""), *line.tokens]
+            for previous, token in zip(before, [*line.tokens, Token("", "")], strict=True):
+                is_event = token.kind == "variable" and token.text in event_variables and not token.path
+                if _is(previous, "!") and not (name == "condition" and is_event):
+                    problems.append(f"'!' isn't before an event variable of condition:: {line.text}")
+                elif name == "condition" and token.kind == "variable":
+                    event = token.text.replace("#", "$")
+                    if event in event_variables:
+                        (absent if _is(previous, "!") else present).add(event)
+    if any(
+        token.kind == "word" and token.text.lower() == "or" for line in sections["condition"] for token in line.tokens
+    ):
+        problems.append("condition: uses 'or'")
+    if not present:
+        problems.append("condition: needs no event to exist")
+    problems += [f"{event} must exist and must not exist" for event in sorted(present & absent)]
+    problems += [
+        f"the window is tied to {event}, which isn't an event" for event in pivots if event not in event_variables
+    ]
+    problems += [f"the window is tied to {event}, which must not exist" for event in pivots if event in absent]
+    if absent and not pivots:
+        problems.append("an event must not exist, but the window isn't tied to an event")
+    reading = [*sections.get("outcome", []), *(line for line in sections["events"] if _is_order(line))]
+    for line in reading:
+        problems += [
+            f"a line reads {token.text}, which must not exist: {line.text}"
+            for token in line.variables
+            if token.text in absent
+        ]
+    return problems
+
+
 def _parentheses_match(line: Line) -> bool:
     depth = 0
     for token in line.tokens:
@@ -202,7 +260,7 @@ def rule_problems(rule: str) -> list[str]:
     sections = dict(written)
     outcome, condition = sections.get("outcome", []), sections["condition"]
 
-    matched = [token.text for line in sections.get("match", []) for token in line.variables]
+    matched, pivots = _match_variables(sections.get("match", []))
     problems = [f"{name} is matched twice" for name in sorted(set(matched)) if matched.count(name) > 1]
     more, event_variables, placeholders = _events_problems(sections["events"], matched)
     problems += more
@@ -213,6 +271,7 @@ def rule_problems(rule: str) -> list[str]:
     for name in sorted(in_condition - {*event_variables, *placeholders, *outcome_names}):
         problems.append(f"{name} is used in condition: but not declared")
     problems += [f"{name} isn't named in condition:" for name in event_variables if name not in in_condition]
+    problems += _absence_problems(sections, event_variables, pivots)
     for line in [*outcome, *condition]:
         numbers = [token.text for token in line.tokens if token.kind == "number"]
         problems += [f"{number} isn't a whole number" for number in numbers if not number.isdigit()]

@@ -113,11 +113,20 @@ class Threshold:
 class TemporalCondition:
     """Which rules must match for a correlation rule of a temporal type to match, by their positions in its rules.
 
-    required has groups of rules, and each group needs an event that any one of its rules matches. No rule is in two
-    groups, and the groups and the positions in each are in the order of the rules.
+    - required has groups of rules, at least one, and each group needs an event that any one of its rules matches.
+    - absent has the rules that must not match, in the timespan after the event of the only group of required when they
+      come after its rules in the order of the rules, or in the timespan before it when they come before them
+      (absent_before). Only temporal_ordered has any.
+
+    No rule is named twice, and the groups and the positions in each are in the order of the rules.
     """
 
     required: tuple[tuple[int, ...], ...]
+    absent: tuple[int, ...] = ()
+
+    @property
+    def absent_before(self) -> bool:
+        return bool(self.absent) and self.absent[0] < self.required[0][0]
 
 
 @dataclass(frozen=True)
@@ -335,6 +344,13 @@ def _temporal_condition(
         temporal = _counted_rules(condition, correlation_type, len(rules))
     if correlation_type is SigmaCorrelationType.TEMPORAL_ORDERED:
         _check_order(temporal, rules)
+    elif temporal.absent:
+        # Without an order, "a and not b" could mean no b after a, before it, or in some window that has a. The
+        # specification doesn't say.
+        raise SigmaFeatureNotSupportedByBackendError(
+            "The condition uses 'not', and a temporal correlation has no order that says when the missing event would "
+            "come: use temporal_ordered, and list the rules after 'not' after the rule that must match, or before it"
+        )
     return temporal
 
 
@@ -379,7 +395,8 @@ def _counted_rules(
         )
     raise SigmaFeatureNotSupportedByBackendError(
         f"The condition {written} needs some of the correlation rule's {number_of_rules} rules not to match, and the "
-        f"SecOps backend can't write that from a number: {instead}"
+        f"SecOps backend can't write that from a number: {instead}. To name a rule that must not match, use "
+        "temporal_ordered and a condition such as 'a and not b'"
     )
 
 
@@ -397,16 +414,23 @@ def _flattened(tree: object, kind: type[CorrelationConditionItem]) -> list[objec
     return parts
 
 
-def _alternatives(tree: object) -> list[str]:
-    """The names a part of a condition joins with "or", or its only name. Anything else is refused."""
+_OR_REFUSAL = (
+    "The condition joins parts with 'or' that aren't single rules, and SecOps accepts 'or' between events only in a "
+    "rule with two events: join parts with 'and', where each part is a rule or several rules joined with 'or'"
+)
+_NOT_REFUSAL = (
+    "The condition has a 'not' that isn't in front of a rule or of several rules joined with 'or': write it as "
+    "'not a' or 'not (a or b)'"
+)
+
+
+def _alternatives(tree: object, refusal: str) -> list[str]:
+    """The names a part of a condition joins with "or", or its only name. Anything else is refused, an "and" or a "not"
+    in it with the message refusal."""
     names: list[str] = []
     for part in _flattened(tree, CorrelationConditionOR):
         if isinstance(part, CorrelationConditionAND | CorrelationConditionNOT):
-            raise SigmaFeatureNotSupportedByBackendError(
-                "The condition joins parts with 'or' that aren't single rules, and SecOps accepts 'or' between events "
-                "only in a rule with two events: join parts with 'and', where each part is a rule or several rules "
-                "joined with 'or'"
-            )
+            raise SigmaFeatureNotSupportedByBackendError(refusal)
         if not isinstance(part, SigmaRuleReference) or not isinstance(part.reference, str):
             raise SigmaTransformationError(f"The condition has a {type(part).__name__}, which isn't a rule name")
         names.append(part.reference)
@@ -416,28 +440,49 @@ def _alternatives(tree: object) -> list[str]:
 
 
 def _named_rules(tree: object, rules: tuple[BaseRule, ...]) -> TemporalCondition:
-    """Read a condition that names rules: parts joined with "and", each a rule or several rules joined with "or".
+    """Read a condition that names rules: parts joined with "and", each a rule or several rules joined with "or", or a
+    "not" in front of one of these.
+
+    "not b and not c" is the same as "not (b or c)": none of the rules after "not" may match. YARA-L needs one event
+    that happened (Google's condition page, "Requirements for non-existence queries",
+    https://docs.cloud.google.com/chronicle/docs/yara-l/condition-syntax), and its window can be tied to one event
+    only, so with a "not" there must be exactly one part without it.
 
     It must name all the rules, each once, except that a rule on its own may be repeated ("a and b and a"). Nothing is
     rewritten to fit, so an equal condition in another form, such as "(a and b) or (a and c)", is refused.
     """
     required: list[list[str]] = []
+    absent: list[str] = []
     alone: set[str] = set()
     for part in _flattened(tree, CorrelationConditionAND):
         if isinstance(part, CorrelationConditionNOT):
-            raise SigmaFeatureNotSupportedByBackendError(
-                "The condition uses 'not', and the SecOps backend can only write which rules must match: join parts "
-                "with 'and', where each part is a rule or several rules joined with 'or'"
-            )
-        names = _alternatives(part)
+            if len(part.args) != 1:
+                raise SigmaTransformationError("The condition has a 'not' that isn't about one part")
+            absent += _alternatives(part.args[0], _NOT_REFUSAL)
+            continue
+        names = _alternatives(part, _OR_REFUSAL)
         if len(names) == 1:
             if names[0] in alone:
                 continue
             alone.add(names[0])
         required.append(names)
-    _check_named_once([name for names in required for name in names], rules)
+    _check_named_once([*(name for names in required for name in names), *absent], rules)
+    if not required:
+        raise SigmaFeatureNotSupportedByBackendError(
+            "The condition needs no rule to match, and YARA-L reports only on events that happened: name at least one "
+            "rule without 'not'"
+        )
+    if absent and len(required) > 1:
+        raise SigmaFeatureNotSupportedByBackendError(
+            f"The condition has 'not' and {len(required)} parts that must match, and the SecOps backend converts 'not' "
+            "only with one part that must match, a rule or several rules joined with 'or': leave out the other parts, "
+            "or the parts with 'not'"
+        )
     positions = {base.label: position for position, base in enumerate(rules)}
-    return TemporalCondition(tuple(sorted(tuple(sorted(positions[name] for name in names)) for names in required)))
+    return TemporalCondition(
+        tuple(sorted(tuple(sorted(positions[name] for name in names)) for names in required)),
+        tuple(sorted(positions[name] for name in absent)),
+    )
 
 
 def _check_named_once(names: Sequence[str], rules: tuple[BaseRule, ...]) -> None:
@@ -460,7 +505,19 @@ def _check_order(temporal: TemporalCondition, rules: tuple[BaseRule, ...]) -> No
     specification's section on temporal_ordered), and a group takes one place in it. So the rules of a group must be
     next to each other among all the rules: with the rules b, a, c, "a and (b or c)" would need b before a but a before
     c.
+
+    Rules that must not match say which side of the event they would come on, so they must all come after, or all
+    before, the rules that must match. The YARA-L window is tied to that event and covers one side of it.
     """
+    if temporal.absent:
+        [group] = temporal.required
+        if temporal.absent[0] < group[-1] and temporal.absent[-1] > group[0]:
+            raise SigmaFeatureNotSupportedByBackendError(
+                "The rules after 'not' must all come after the rules that must match in the correlation rule's rules, "
+                "or all before them, because a YARA-L window covers the time on one side of an event only: list them "
+                "all on one side"
+            )
+        return
     if len(temporal.required) == 1 and len(temporal.required[0]) > 1:
         raise SigmaFeatureNotSupportedByBackendError(
             "One event is enough to meet the condition, so temporal_ordered has no order to check: use temporal"

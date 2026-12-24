@@ -98,7 +98,7 @@ rule's `timespan`. The types differ in what `condition:` checks.
 | `value_avg` | `$value_avg = window.avg($event1.<field>, true)`, compared in the same way |
 | `value_median` | `$value_median = window.median($event1.<field>, true)`, compared in the same way |
 | `temporal` | one event variable for each base rule, joined by the group variables, and `$event1 and $event2`; base rules joined with `or` share one event variable |
-| `temporal_ordered` | as `temporal`, plus a line that compares the times of each two neighboring events |
+| `temporal_ordered` | as `temporal`, plus a line that compares the times of each two neighboring events; a rule after `not` gives `$event1 and !$event2` |
 
 `value_percentile` can't be converted, because YARA-L has no percentile function. `value_median` is the 50th
 percentile.
@@ -192,6 +192,7 @@ the rules:
 | every rule must match | `a and b and c`, or a number only all of them meet, such as `gte: 3` | one for each rule |
 | any one rule is enough | `a or b or c`, or a number any of them meets, such as `gte: 1` (`temporal` only) | one for all the rules |
 | a mix: parts joined with `and`, each a rule or several rules joined with `or` | `a and (b or c)` | one for each part |
+| one part must match, and other rules must not (`temporal_ordered` only) | `a and not b`, `a and not (b or c)`, `(a or b) and not c` | one for the part that must match, one for all the rules after `not` |
 
 Rules joined with `or` share one event variable, as several base rules of an `event_count` do. With the logon and
 process rules above and a network rule named `smb` (`DestinationPort: 445`), this condition finds a logon followed by
@@ -220,6 +221,77 @@ $group_principal_ip = $event2.principal.ip
 - **`or` works between rule names only.** `(a and b) or c` is refused, because SecOps accepts `or` between events only
   in a rule with two events ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), check C6).
   No condition is rewritten to an equal one: write a correlation rule for each side of such an `or` instead.
+
+### Rules that must not match
+
+In a `temporal_ordered` rule, `not` finds an event that isn't followed, or preceded, by another within the `timespan`.
+This rule finds a logon with no `whoami` command of the same user in the 10 minutes after it, with the base rules
+above:
+
+```yaml
+title: Logon not followed by whoami
+correlation:
+    type: temporal_ordered
+    rules:
+        - logon
+        - whoami
+    group-by:
+        - account
+    aliases:
+        account:
+            logon: TargetUserName
+            whoami: User
+    timespan: 10m
+    condition: logon and not whoami
+level: medium
+```
+
+The sections after `meta:`:
+
+```text
+  events:
+    $event1.metadata.event_type = "USER_LOGIN"
+    $event1.metadata.product_event_type = "4624" nocase
+    $group_account = $event1.target.user.userid
+    $event2.metadata.event_type = "PROCESS_LAUNCH"
+    $event2.target.process.command_line = /whoami/ nocase
+    $group_account = $event2.target.user.userid
+
+  match:
+    $group_account over 10m after $event1
+
+  outcome:
+    $risk_score = max(50)
+
+  condition:
+    $event1 and !$event2
+```
+
+- **The order of the rules says which time `not` covers.** When the rules after `not` come after the others in `rules`
+  (as here), it is the `timespan` after the event that must exist, written `after $event1`. When they come before the
+  others, it is the `timespan` before that event, written `before $event1`. An event on the other side doesn't count:
+  the rule above also reports a logon that comes just after a `whoami`. If a rule has no `rules`, the order is the one
+  of the names in its condition, so `logon and not whoami` and `not whoami and logon` cover different times.
+- **All the rules after `not` must be on one side.** With `a and not (b or c)`, `[a, b, c]` and `[b, c, a]` work and
+  `[b, a, c]` is refused, because a YARA-L window covers one side of an event only.
+- **`temporal` refuses `not`,** because it has no order that says when the missing event would come.
+- **Exactly one part without `not`** must be in the condition. `a and b and not c` and `not a` are refused.
+- **Detections come at least an hour later.** Google's
+  [condition section page](https://docs.cloud.google.com/chronicle/docs/yara-l/condition-syntax) says: "For
+  non-existence queries, the detection engine adds a 1 hour delay to the expected latency (based on the query's run
+  frequency) to allow for late-arriving data."
+- **An event without a value for a group-by field doesn't count as present.** SecOps can't tell which group it belongs
+  to, so a `whoami` event with no user doesn't stop the rule above from reporting a logon.
+- **Events at the same time** are at the edge of the window. Google's
+  [windowing page](https://docs.cloud.google.com/chronicle/docs/yara-l/windowing-logic) says the window starts or ends
+  at the event's timestamp, but not whether another event with that timestamp is in it. The same goes for one event that
+  matches both `a` and `b` in `a and not b`.
+- **Only the event that must exist has outcome variables,** and the `meta:` `fields` line names only its fields.
+- **Only compiling was checked.** A SecOps tenant compiled this form with `after` and with `before`
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), check C11). Which events it finds
+  hasn't been checked yet (check C13), so test such a rule on your own data. The form is the one in Google's
+  [example of a missing event](https://docs.cloud.google.com/chronicle/docs/yara-l/yara-l-2-0-examples), "Detection of
+  missing sequential events".
 
 ## Group-by fields
 
@@ -267,7 +339,8 @@ most log sources, and nested correlations are always refused.
 In a `temporal` or `temporal_ordered` rule, one entry can stand for a different UDM field in each event variable, as
 `account` does above, but the fields must be of a kind that can be equal: all text, all whole numbers, or all with the
 same list of names. Base rules that share an event variable need one field: an entry must be the same UDM field in all
-the rules joined with `or` (or in all the rules, when any one is enough). The other types look at all their base rules'
+the rules joined with `or` (or in all the rules, when any one is enough), and in all the rules after `not`. The other
+types look at all their base rules'
 events together, so there an entry (and the condition's `field`) must be the same UDM field in every base rule.
 
 ## Several base rules, meta and outcome
@@ -285,11 +358,11 @@ events together, so there an entry (and the condition's `field`) must be the sam
   `max(<score>)`, with the scores in [Risk scores](usage.md#risk-scores). Without a `level` there is no
   `$risk_score` line.
 - **`fields`:** `outcome:` lists the distinct values of the fields named by each base rule and by the correlation
-  rule, except the group-by fields, which are in every result. In a rule with several events, a variable's name ends
-  with its event, such as `_event2`. The `meta:` `fields` line lists only the correlation rule's own fields. Only the
-  first 100 of them (a repeated name counts once) are mapped to UDM fields. Any others stay at the end of the `meta:`
-  line as the rule names them, without `$event1.`, and aren't in `outcome:`. The field kinds
-  that can be written, and the limit of 20 outcome variables, are as for any rule (see
+  rule, except the group-by fields, which are in every result, and the fields of an event that must not exist. In a
+  rule with several events, a variable's name ends with its event, such as `_event2`. The `meta:` `fields` line lists
+  only the correlation rule's own fields. Only the first 100 of them (a repeated name counts once) are mapped to UDM
+  fields. Any others stay at the end of the `meta:` line as the rule names them, without `$event1.`, and aren't in
+  `outcome:`. The field kinds that can be written, and the limit of 20 outcome variables, are as for any rule (see
   [Usage](usage.md#yara-l-rule-layout)).
 
 ## What is refused
@@ -298,8 +371,9 @@ Each of these raises an error that says why:
 
 - the `default` output format;
 - `value_percentile`;
-- a `temporal` or `temporal_ordered` condition with `not` (see
-  [issue #173](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/173));
+- a `temporal` condition with `not`, and a `temporal_ordered` one with `not` in front of anything but a rule or several
+  rules joined with `or`, with no part or several parts that must match, or with rules after `not` on both sides of the
+  part that must match;
 - a `temporal` or `temporal_ordered` condition that needs some but not all of the rules, such as `gte: 2` of three, or
   that needs a number of rules not to match, such as `eq: 1`;
 - `or` between anything but rule names, and a rule named twice, except a rule on its own that is repeated with `and`;
@@ -361,7 +435,9 @@ transformations:
   that says `500.0` still converts, because pySigma reads it as 500.
 - **Windows overlap.** Google's
   [windowing page](https://docs.cloud.google.com/chronicle/docs/yara-l/windowing-logic) says queries with a `match:`
-  section "use hop windows to correlate multiple events over time", which are fixed, overlapping time intervals.
+  section "use hop windows to correlate multiple events over time", which are fixed, overlapping time intervals. Only a
+  rule with `not` has another kind, a window that starts or ends at one event (see
+  [Rules that must not match](#rules-that-must-not-match)).
 - **Windows are whole minutes, from 1 minute to 48 hours.** A `timespan` in seconds must be a multiple of 60. Google's
   [match section page](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax) gives "Min: `1m` / Max:
   `48h`".
@@ -385,7 +461,8 @@ transformations:
 - **Group values that differ only in letter case:** it isn't known whether SecOps groups or joins events whose values
   differ only in that way, such as `Alice` and `alice`
   ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), check C9).
-- **Events in the same second** match `temporal_ordered` in either order.
+- **Events in the same second** match `temporal_ordered` in either order, except with `not` (see
+  [Rules that must not match](#rules-that-must-not-match)).
 - **One event can satisfy both sides.** No line requires `$event1` and `$event2` to be different events, so an event
   that matches two base rules can satisfy both.
 - **Compiling isn't detecting.** Tenant checks so far show that these forms compile

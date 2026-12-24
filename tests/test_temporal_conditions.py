@@ -66,18 +66,26 @@ class Written:
     matches: dict[int, set[str]] = field(default_factory=dict)
     order: list[tuple[int, int]] = field(default_factory=list)
     present: list[int] = field(default_factory=list)
+    absent: list[int] = field(default_factory=list)
+    pivot: int | None = None
+    """The event the window starts at (after) or ends at (before), or None for windows that start anywhere."""
+    after: bool = True
 
     def __post_init__(self) -> None:
         sections = dict(sections_of(self.text))
         [condition], [match] = sections["condition"], sections["match"]
-        assert re.fullmatch(r"\$event\d+(?: and \$event\d+)*", condition.text), condition.text
-        self.present = [int(number) for number in re.findall(r"\$event(\d+)", condition.text)]
-        assert re.fullmatch(rf"\$group_principal_ip over {WINDOW}m", match.text), match.text
+        assert re.fullmatch(r"\$event\d+(?: and !?\$event\d+)*", condition.text), condition.text
+        for sign, number in re.findall(r"(!?)\$event(\d+)", condition.text):
+            (self.absent if sign else self.present).append(int(number))
+        window = re.fullmatch(rf"\$group_principal_ip over {WINDOW}m(?: (after|before) \$event(\d+))?", match.text)
+        assert window is not None, match.text
+        if window[1]:
+            self.pivot, self.after = int(window[2]), window[1] == "after"
         seconds = r"\.metadata\.event_timestamp\.seconds"
         for line in sections["events"]:
             if found := re.fullmatch(rf"\$event(\d+){seconds} <= \$event(\d+){seconds}", line.text):
                 self.order.append((int(found[1]), int(found[2])))
-        for number in self.present:
+        for number in [*self.present, *self.absent]:
             matches = compile_query(event_query(self.text, number), f"$event{number}.")
             self.matches[number] = {
                 name
@@ -86,11 +94,19 @@ class Written:
             }
 
     def finds(self, happened: Happened) -> bool:
-        """Whether some event for each event variable meets the order lines, all within the window."""
+        """Whether some event for each event variable that must exist meets the order lines, all within a window that
+        has no event for the others."""
         choices = [[time for name, time in happened if name in self.matches[number]] for number in sorted(self.present)]
         for times in itertools.product(*choices):
             at = dict(zip(sorted(self.present), times, strict=True))
-            if max(times) - min(times) <= WINDOW and all(at[first] <= at[second] for first, second in self.order):
+            if max(times) - min(times) > WINDOW or any(at[first] > at[second] for first, second in self.order):
+                continue
+            if not self.absent:
+                return True
+            assert self.pivot is not None, "a window that starts anywhere can miss the absent event"
+            start = at[self.pivot] - (0 if self.after else WINDOW)
+            excluded = {name for number in self.absent for name in self.matches[number]}
+            if not any(name in excluded and start <= time <= start + WINDOW for name, time in happened):
                 return True
         return False
 
@@ -119,23 +135,38 @@ def _in_order(happened: Happened, chosen: tuple[str, ...]) -> bool:
     return True
 
 
-def _asked(type: str, rules: str, tree: object, happened: Happened) -> bool:
+def _around(rules: str, name: str, time: int, happened: Happened) -> set[str]:
+    """The rule of an event, and the rules that match on their side of it within the timespan."""
+    place = rules.index(name)
+    return {name} | {
+        other
+        for other, at in happened
+        if (rules.index(other) > place and 0 <= at - time <= WINDOW)
+        or (rules.index(other) < place and 0 <= time - at <= WINDOW)
+    }
+
+
+def _asked(type: str, rules: str, tree: object, happened: Happened, with_not: bool = False) -> bool:
     """Whether the correlation rule asks for these events, all within the timespan.
 
     For temporal, the rules that match must meet the condition. For temporal_ordered, some of them must meet it with
-    events in the order of the rules.
+    events in the order of the rules. With a "not", an event of one rule is looked at together with the events of the
+    rules that come later in the order, in the timespan after it, and of the rules that come earlier, in the timespan
+    before it: the rules that match there must meet the condition.
     """
     matching = {name for name, _ in happened}
     if type == "temporal":
         return _holds(tree, matching)
+    if with_not:
+        return any(_holds(tree, _around(rules, name, time, happened)) for name, time in happened)
     subsets = (chosen for size in range(1, len(rules) + 1) for chosen in itertools.combinations(rules, size))
     return any(_holds(tree, set(chosen)) and _in_order(happened, chosen) for chosen in subsets)
 
 
-def _sequences(rules: str, longest: int) -> list[Happened]:
-    """Every sequence of up to longest events, a minute apart, each matching one of rules."""
+def _sequences(rules: str, longest: int, apart: int = 1) -> list[Happened]:
+    """Every sequence of up to longest events, a number of minutes apart, each matching one of rules."""
     return [
-        tuple(zip(names, range(length), strict=True))
+        tuple(zip(names, range(0, length * apart, apart), strict=True))
         for length in range(1, longest + 1)
         for names in itertools.product(rules, repeat=length)
     ]
@@ -162,7 +193,8 @@ def _used(expression: str) -> str:
 
 FOUR_NAMES = [
     "a and b and c and d", "a or b or c or d", "(a or b) and (c or d)", "a and (b or c or d)", "a and b and (c or d)",
-    "a or (b and (c or d))", "(a and b) or (c and d)", "(a or b) and c and (d or a)",
+    "a or (b and (c or d))", "(a and b) or (c and d)", "(a or b) and c and (d or a)", "(a or b) and not (c or d)",
+    "a and not b and not (c or d)", "(a or b) and c and not d",
 ]  # fmt: skip
 EXPRESSIONS = [expression for expression in _expressions("abc") if _used(expression) in ("a", "ab", "abc")]
 
@@ -207,6 +239,33 @@ def test_the_orders_an_or_group_can_have(expression: str):
     assert accepted == ORDERED_WITH_OR[expression]
 
 
+ORDERED_WITH_NOT = {
+    "a and (not b)": ["ab", "ba"],
+    "b and (not a)": ["ab", "ba"],
+    "(not a) and (b and b)": ["ab", "ba"],
+    "(not a) and (b or c)": ["abc", "acb", "bca", "cba"],
+    "(not b) and (a and a)": ["ab", "ba"],
+    "(not b) and (a or c)": ["acb", "bac", "bca", "cab"],
+    "(not c) and (a or b)": ["abc", "bac", "cab", "cba"],
+    "(a or b) and not (c or d)": ["abcd", "abdc", "bacd", "badc", "cdab", "cdba", "dcab", "dcba"],
+    "a and not b and not (c or d)": ["abcd", "abdc", "acbd", "acdb", "adbc", "adcb", "bcda", "bdca", "cbda", "cdba",
+                                     "dbca", "dcba"],
+}  # fmt: skip
+"""The conditions with "not" that temporal_ordered accepts, and the orders of the rules: those where all the rules
+after "not" are on one side of the others. temporal accepts none of them (ACCEPTED)."""
+
+
+def test_the_orders_a_not_can_have():
+    accepted: dict[str, list[str]] = {}
+    for expression in [*EXPRESSIONS, *FOUR_NAMES]:
+        if "not" not in expression:
+            continue
+        for order in itertools.permutations(_used(expression)):
+            if _converted("temporal_ordered", "".join(order), expression) is not None:
+                accepted.setdefault(expression, []).append("".join(order))
+    assert accepted == ORDERED_WITH_NOT
+
+
 @pytest.mark.parametrize("type", TYPES)
 def test_an_accepted_expression_keeps_its_meaning(type: str):
     converted = 0
@@ -219,8 +278,11 @@ def test_an_accepted_expression_keeps_its_meaning(type: str):
                 continue
             converted += 1
             written = Written(text)
-            for happened in _sequences(rules, 4):
-                asked = _asked(type, rules, tree, happened)
+            with_not = "not" in expression
+            assert bool(written.absent) is with_not
+            # 3 minutes apart, the next event is inside the timespan of 5 minutes and the one after it isn't.
+            for happened in [*_sequences(rules, 4), *(_sequences(rules, 4, apart=3) if with_not else [])]:
+                asked = _asked(type, rules, tree, happened, with_not)
                 assert written.finds(happened) is asked, (expression, rules, happened)
     assert converted > 100
 
@@ -285,3 +347,38 @@ def test_an_or_group_takes_its_place_in_the_order(rules: str, condition: str, ha
     text = _converted("temporal_ordered", rules, condition)
     assert text is not None
     assert Written(text).finds(tuple(zip(happened, range(len(happened)), strict=True))) is alerts
+
+
+@pytest.mark.parametrize(
+    ("rules", "condition", "happened", "alerts"),
+    [
+        # b is listed after a: no b in the 5 minutes after a.
+        ("ab", "a and not b", "a0", True),
+        ("ab", "a and not b", "b0", False),
+        ("ab", "a and not b", "a0 b1", False),
+        ("ab", "a and not b", "a0 b5", False),
+        ("ab", "a and not b", "a0 b6", True),
+        ("ab", "a and not b", "b0 a1", True),
+        ("ab", "a and not b", "a0 b1 a2", True),
+        # b is listed before a: no b in the 5 minutes before a.
+        ("ba", "a and not b", "a0", True),
+        ("ba", "a and not b", "b0 a1", False),
+        ("ba", "a and not b", "b0 a5", False),
+        ("ba", "a and not b", "b0 a6", True),
+        ("ba", "a and not b", "a0 b1", True),
+        # Any of several absent rules is enough to stop the alert, and any of several others is enough to give it.
+        ("abc", "a and not (b or c)", "a0 c1", False),
+        ("abc", "a and not b and not c", "a0 b1", False),
+        ("abc", "a and not (b or c)", "c0 a1", True),
+        ("bca", "a and not (b or c)", "c0 a1", False),
+        ("abc", "(a or b) and not c", "b0", True),
+        ("abc", "(a or b) and not c", "b0 c1", False),
+        ("abc", "(a or b) and not c", "c0 b1", True),
+        # b has no c after it, though a does.
+        ("abc", "(a or b) and not c", "a0 c1 b2", True),
+    ],
+)
+def test_a_not_covers_the_timespan_on_its_side_of_the_event(rules: str, condition: str, happened: str, alerts: bool):
+    text = _converted("temporal_ordered", rules, condition)
+    assert text is not None
+    assert Written(text).finds(tuple((event[0], int(event[1:])) for event in happened.split())) is alerts
