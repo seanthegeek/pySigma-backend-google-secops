@@ -164,9 +164,34 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - A number on a string field, or a grouped field whose members are all strings (#84): `_field_condition` sends a
     `SigmaNumber` or `SigmaCompareExpression` on a field whose `value_kind` is `"string"` to
     `_number_on_string_field`, which writes the digits as a quoted string with `nocase`, like the same digits quoted in
-    the rule, rejects a comparison, and rejects a float Python writes in exponent form or one pySigma read inexactly
-    from a whole number above 2^53. It is a branch, not a
-    `_TYPED_WRITERS` entry, because a `"string"` entry would also take string lists off the list writers (#28, #18).
+    the rule, and rejects a comparison. The digits come from `_string_field_number_text`, which rejects a float Python
+    writes in exponent form or one pySigma read inexactly from a whole number above 2^53. In an OR of strings and
+    numbers on such a field, each number gets the same check, with the same error in both formats, from
+    `decide_convert_condition_as_in_expression`, before any of the list is written (#162). In any other list (an `|all`
+    list, or one with another type of value), a number is checked when it is written, so an earlier value that can't be
+    written gives its own error first. `_number_on_string_field` is a branch, not a `_TYPED_WRITERS` entry, because a
+    `"string"` entry would also take string lists off the list writers (#28, #18).
+  - Value lists: `decide_convert_condition_as_in_expression` is the one place that decides whether an OR of one field's
+    values is written as one list (by `_list_written`) or value by value (each value through `_field_written`). The
+    values of one expansion aren't sent there: `_field_written` always writes them one by one. This is the complete list
+    of the cases in which it has a whole list written value by value:
+    - pySigma's own method, which it asks first, says no (its text is the same in 2.4.1 and 2.5.0). With this backend's
+      settings that is an AND, such as `|all` gives (`convert_and_as_in` is false); parts that aren't all conditions on
+      one and the same field; or a value that isn't a string or a number, such as `null`, a `|re` pattern, a `|cidr`
+      value, `|exists`, an expansion or a query expression. Strings with wildcards are allowed
+      (`in_expressions_allow_wildcards`);
+    - a value is a timestamp part, which is then rejected;
+    - some values are `|cased` and some aren't, a number counting as not cased (#29). One regular expression has one
+      case rule, so each value keeps its own by itself. Inline `(?i:...)` groups aren't used, because no tenant check
+      has shown that SecOps accepts them;
+    - the field has a typed writer (`_TYPED_WRITERS`);
+    - the field is a grouped alias (`_grouped_alias`, from the schema's `GroupedFields`), in either format, and a value
+      is the empty string, which on an alias means no member is set (M2), not that one member is empty (#161). On any
+      other field the empty string stays in the list as `^$`;
+    - in YARA-L, on an alias, a member has a typed writer.
+
+    Otherwise it is one list, with `nocase` unless its values are all `|cased` (#29): the two list writers use the
+    `case_sensitive_` templates for a `|cased` value.
   - The enum, numeric and bool kinds are dispatched through `_TYPED_WRITERS` (field kind to writer). It is read by
     the only two gates to a value writer: the top of `_field_condition` and
     `decide_convert_condition_as_in_expression`, which
@@ -183,18 +208,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `(m1 != "" OR m2 != "")`, which is what UDM search gives the alias (U2, U3, M2). A query expression is
     `((t1) OR (t2))` and still can't be negated. `_list_written` is the one place a value list is written: on an
     alias in YARA-L each member gets its own list, joined with OR, and negated each member's negated list joined with
-    AND. On an alias in YARA-L, `decide_convert_condition_as_in_expression` (the one place that decides) keeps a
-    list off the list writers, so each value is written by itself through `_field_written`, in two cases: a member
-    has a kind in `_TYPED_WRITERS`, or `_alias_list_value_written_alone` picks a value. It decides from the value's
-    parts and never runs a pattern, and picks two kinds of value: the empty value, which on an alias means no member
-    is set (M2), not that one member is empty; and a value with a placeholder no pipeline replaced, which gets
-    pySigma's placeholder error either way. By itself each value keeps its own form. Every other value, including one
-    made only of `*` (`^`, which gives the same matches as the value alone because OR distributes over the members),
-    is anchored and escaped in the list as it is alone (#18, #28). If any value in an alias list must be written by
-    itself, the whole list is written value by value; otherwise each member gets one list.
-    Elsewhere it also keeps a list off them for a timestamp part and for a field with a typed writer. None of these
-    texts has an OR outside parentheses. A negated every-form inside an OR gets a second pair of parentheses from
-    `_or_written`, as a negated `_AllOf` does.
+    AND. "Value lists" above says which lists are written value by value instead; in those, each value has the
+    form it has alone on the alias. A value made only of `*` stays in the list as `^`, which gives the same matches
+    as the value alone because OR distributes over the members. None of these texts has an OR outside parentheses.
+    A negated every-form inside an OR gets a second pair of parentheses from `_or_written`, as a negated `_AllOf` does.
   - Hash routing (#110): on the alias `hash`, `_member_fields` sends a value only to the members for its algorithm
     (`_hash_value_algorithm`): the one the pipeline recorded (`hash_algorithm` in `hashes.py`), or for a string of
     only hex digits without wildcards, the one its length gives (32 MD5, 40 SHA1, 64 SHA256). Members are matched by
@@ -447,9 +464,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   `NOT` wherever it can (see the class docstring). `tests/test_negation.py` pins the output for each value shape
   under each kind of negated condition, and checks each query against the rule on sample events
   (`tests/query_oracle.py`). Known limits:
-  - A negated value list on a string field is one `!=` regular expression per value, with the `|cased` list bug
-    ([#29](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/29)); on an enum, numeric or bool
-    field each value goes to that field's writer.
+  - A negated value list on a string field is one `!=` regular expression per value; an OR of values written value
+    by value (see "Value lists" under Architecture) is an AND of its negated values.
   - On a field that can hold several values, Google's YARA-L
     [repeated fields](https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields) page says an expression
     is true when any element satisfies it, so in a YARA-L rule `!=` may match an event where only some elements
@@ -469,9 +485,14 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   14624, and an endswith list keeps its `$`
   ([#28](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/28),
   [#18](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/18)). An empty string is `^$` and a value
-  of only `*` is `^`. `tests/test_value_lists.py` checks each list shape against the OR of its values on sample
-  events. On a numeric field a list is written as one `=` comparison per value instead (see "Numeric fields" under
-  Architecture), which fixed [AttackIQ#10](https://github.com/AttackIQ/pySigma-backend-secops/issues/10).
+  of only `*` is `^`. A list of `|cased` values has no `nocase`. Some lists are written value by value instead, such as
+  one that mixes `|cased` and other values, or one with an empty string on a grouped alias
+  ([#29](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/29),
+  [#161](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/161); see "Value lists" under
+  Architecture). `tests/test_value_lists.py` checks each list shape against the OR of its values on sample
+  events, and `tests/test_value_list_values.py` the `|cased`, empty and rejected values. On a numeric field a list is
+  written as one `=` comparison per value instead (see "Numeric fields" under Architecture), which fixed
+  [AttackIQ#10](https://github.com/AttackIQ/pySigma-backend-secops/issues/10).
 - **YARA-L's section keyword is `condition:`** (singular), per Google's YARA-L 2.0 syntax documentation.
 
 ## Sources of truth
@@ -888,7 +909,8 @@ These rules come from bugs that reviews found in this package.
   - a string value with wildcards: `_regex_body`, which escapes regex special characters and `/`, and `_anchored`,
     which adds `^` and `$` where the value has no leading or trailing `*`;
   - one value of a value list: `SecOpsBackend.convert_value_for_in_expression`, through `_regex_body` and `_anchored`
-    as for a single value with wildcards (an empty string is `^$`);
+    as for a single value with wildcards (an empty string is `^$`). A list written value by value (see "Value lists"
+    under Architecture) doesn't get here: each value is written as a single value;
   - a `|re` pattern: `SecOpsBackend.convert_value_re`, which keeps each existing backslash pair as written and puts a
     backslash before a `"` or `/` that isn't already escaped; it rejects `\Q...\E`;
   - a value on an enum field: `SecOpsBackend._enum_condition`, which writes only names from the field's list in
@@ -898,11 +920,12 @@ These rules come from bugs that reviews found in this package.
     for `null`, an empty string and `|exists`;
   - a value on a bool field: `SecOpsBackend._bool_condition`, which writes only the fixed text `true` or `false`;
   - a number on a string field (including a grouped one): `SecOpsBackend._number_on_string_field`, which writes the
-    number's text through `_string_literal` and rejects a float in exponent form and an inexact whole number;
+    number's text through `_string_literal`; `_string_field_number_text` rejects a float in exponent form and an inexact
+    whole number, alone and in a value list;
   - a number on any other field with no typed writer (a timestamp, bytes and so on, #94, or a field the schema
-    doesn't have): `str()` of the number; a number in a value list on such a field or a string field: `str()` of
-    the number, escaped and anchored as regex text. A list on an enum, numeric or bool field goes value by value to
-    that field's typed writer;
+    doesn't have): `str()` of the number; a number in a value list written as one regular expression, on such a
+    field or a string field: `str()` of the number, escaped and anchored as regex text. A list on an enum, numeric or
+    bool field goes value by value to that field's typed writer;
   - a `|cidr` value: `SecOpsBackend.convert_condition_field_eq_val_cidr`, which writes the network in Python's
     notation and rejects an IPv6 scope ID;
   - a condition on a grouped alias in YARA-L: `SecOpsBackend._member_condition` and `_list_written`, which write the

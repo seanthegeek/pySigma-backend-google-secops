@@ -61,21 +61,25 @@ it:
   [#28](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/28)). For `hostname: ['a', 'b.c']`, both
   formats write `/^a$|^b\.c$/ nocase`, on the alias in the default format and on each member in YARA-L. A value made
   only of `*` (`'*'`, `'**'` or `|contains: ''`) is `^` in the list, which matches every value, the same events as that
-  value alone. Two kinds of list are written value by value instead, so each value gets its own condition, written as
-  it would be alone (an exact match for a string without wildcards): a list on a grouped field with a member that
-  holds numbers, an enum or true/false, which can't take a regular expression; and a list with a value that the
-  backend writes by itself, decided from the value as written, without running a regular expression:
-  - an empty value (`''`). On a grouped field it means that no member is set, which `^$` on each member doesn't say.
-    YARA-L writes `hostname: ['', 'b.c']` value by value. The default format doesn't: it writes
-    `hostname = /^$|^b\.c$/ nocase`, where `^$` on the alias isn't the "no member set" comparison `hostname = ""`,
-    so there the list doesn't match what `''` matches alone
+  value alone. A list whose values are all `|cased` has no `nocase`
+  ([#29](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/29)).
+- Some lists are written value by value instead, so each value gets its own condition, written as it would be alone (an
+  exact match for a string without wildcards). Among them are:
+  - a list with a value that isn't a string or a number, such as `null`, in both formats and on any field.
+    `hostname: ['a', null]` is `(hostname = "a" nocase OR hostname = "")` in the default format;
+  - a list with an empty value (`''`), in both formats. On a grouped field it means that no member is set, which `^$` in
+    a regular expression doesn't say. `hostname: ['', 'b.c']` is `(hostname = "" nocase OR hostname = "b.c" nocase)` in
+    the default format, and the same conditions written for each member in YARA-L
     ([#161](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/161));
-  - a value with a placeholder no pipeline replaced, which gets pySigma's placeholder error either way.
-
-  A list with no such value stays one regular expression per member, which keeps the rule short.
+  - a list that mixes `|cased` and other values, in both formats and on any string field, because one regular expression
+    either ignores case or doesn't (#29);
+  - in YARA-L, a list on a grouped field with a member that holds numbers, an enum or true/false, which can't take a
+    regular expression. No grouped field in the bundled schema has one.
 - `|all` is an `AND` of the values, each an `OR` of the members.
-- A value the backend rejects on the grouped field is rejected in both formats, with the same error. The error for
-  a comparison such as `|gt` names the grouped field; the errors for a field reference and a boolean, which come from
+- A value the backend rejects on the grouped field is rejected in both formats. For a single value the error is the
+  same. For a list it can differ. For example, the error for a line break can quote the list's regular expression, and
+  on `hash` the one YARA-L writes for a member leaves out the values that go only to other members. The error for a
+  comparison such as `|gt` names the grouped field; the errors for a field reference and a boolean, which come from
   pySigma, name no field.
 - In a rule, `!=` on a member that can hold several values may match an event where only some of its values differ
   ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)).

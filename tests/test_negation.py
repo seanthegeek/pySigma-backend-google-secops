@@ -6,8 +6,7 @@ The expected text was worked out from those rules, not copied from the backend's
 the whole YARA-L rule are compared as complete strings.
 
 A negated value list on a string field is one != per value, each value anchored and escaped as it is alone (#18, #28;
-tests/test_value_lists.py checks the list shapes). The cased-list bug (#29) is out of scope here, so that shape isn't
-listed.
+tests/test_value_lists.py checks the list shapes), and without nocase when the values are |cased (#29).
 
 The queries are also checked against the rule's meaning on sample events (tests/query_oracle.py), which guards the
 grouping and the AND/OR swap, and every Sigma value type is checked to be negated or rejected.
@@ -105,6 +104,7 @@ SHAPES: dict[str, str] = {
     "number exists": "DestinationPort|exists: true",
     "number not exists": "DestinationPort|exists: false",
     "string list": "Image: ['a.exe', 'b.exe']",
+    "cased list": "Image|cased: ['Abc', 'b.exe']",
     "enum value": "Protocol: tcp",
     "enum list": "Protocol: [tcp, udp]",
     "enum startswith": "Protocol|startswith: ic",
@@ -544,6 +544,12 @@ EXPECTED: dict[str, dict[str, str]] = {
     },
 }
 
+# The same texts with a |cased list's first value, and without nocase after its regular expressions (#29).
+EXPECTED["cased list"] = {
+    condition: text.replace("a\\.exe", "Abc").replace("/ nocase", "/")
+    for condition, text in EXPECTED["string list"].items()
+}
+
 
 def _enum_expected(names: list[str], *, double_parens: bool = False) -> dict[str, str]:
     """The expected text for a shape that matches several enum names: an OR of = comparisons, one AND of != if negated.
@@ -740,9 +746,8 @@ def _tree(rule: str) -> object:
     return _parsed_tree(collection)
 
 
-# Not checked against sample events: a negated cased list (#29), whose negated text is wrong in a way that issue
-# covers. It isn't in SHAPES, and isn't marked as an expected failure. The other list shapes, an endswith list (#18)
-# among them, are checked on sample events in tests/test_value_lists.py.
+# The other list shapes, an endswith list (#18) among them, are checked on sample events in tests/test_value_lists.py,
+# and more |cased lists (#29) in tests/test_value_list_values.py.
 EVENTS = sample_events()
 
 

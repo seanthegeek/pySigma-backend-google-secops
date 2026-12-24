@@ -99,9 +99,11 @@ FIELD_NAME_PATTERN = re.compile(r"(?:\$[A-Za-z_][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-
 # - a single number on any other field with no typed writer (a timestamp, bytes and so on, #94, or a field the
 #   schema doesn't have), including the number of a comparison: str() of the number, in
 #   SecOpsBackend._field_condition;
-# - a number in a value list on a field with no typed writer (or one the schema doesn't have), string fields
-#   included: str() of the number, escaped and anchored as regex text, in convert_value_for_in_expression. A list
-#   on an enum, numeric or bool field never gets there: each value goes to that field's typed writer;
+# - a number in a value list written as one regular expression, on a field with no typed writer (or one the schema
+#   doesn't have), string fields included: str() of the number, escaped and anchored as regex text, in
+#   convert_value_for_in_expression. On a string field it first passes the checks a single number gets
+#   (SecOpsBackend._string_field_number_text). A list on an enum, numeric or bool field never gets there: each value
+#   goes to that field's typed writer;
 # - a |cidr value: SecOpsBackend.convert_condition_field_eq_val_cidr, which writes the network
 #   in Python's notation and rejects an IPv6 scope ID.
 # For a single field condition (not a value list), _field_condition puts the written value into a
@@ -480,8 +482,8 @@ class SecOpsBackend(TextQueryBackend):
       condition on a bool field with the opposite literal (= true and = false), a comparison that also needs
       field != 0 (an _AllOf) by De Morgan's law as the opposite comparisons joined with OR, a negated |cidr value
       as (NOT net.ip_in_range_cidr(...)), and a negated value list on a string field as one != regex per value,
-      joined with AND (on an enum, numeric or bool field each value goes to that field's writer). A condition with
-      no opposite form can't be written.
+      joined with AND (an OR of values written value by value, as on an enum, numeric or bool field, is an AND of
+      its negated values instead). A condition with no opposite form can't be written.
     - A rule the backend can't express (a keyword, a field reference, a negated condition with no opposite form, a
       correlation rule, and so on) raises SigmaFeatureNotSupportedByBackendError, which the backend collects when
       collect_errors is on, so sigma-cli's -s option skips the rule. pySigma raises and collects that error for
@@ -528,9 +530,10 @@ class SecOpsBackend(TextQueryBackend):
     ne_token: ClassVar[str] = "!="
 
     # A field condition is written by _field_condition as a _Comparison, a _BoolComparison, an _AnyOf, an _AllOf or
-    # a _FunctionCall, not through pySigma's expression templates. This one writes each value of a negated value list:
-    # {regex} is a whole /.../ literal from _regex_literal, delimiters included.
+    # a _FunctionCall, not through pySigma's expression templates. These two write each value of a negated value list,
+    # the second one a |cased value: {regex} is a whole /.../ literal from _regex_literal, delimiters included.
     re_not_expression: ClassVar[str] = "{field} != {regex} nocase"
+    case_sensitive_re_not_expression: ClassVar[str] = "{field} != {regex}"
     re_escape_char: ClassVar[str] = "\\"
     re_escape: ClassVar[tuple[str]] = ('"', "/")
 
@@ -544,8 +547,10 @@ class SecOpsBackend(TextQueryBackend):
     convert_or_as_in: ClassVar[bool] = True
     convert_and_as_in: ClassVar[bool] = False
     in_expressions_allow_wildcards: ClassVar[bool] = True
-    # {list} is a whole /.../ literal from _regex_literal, delimiters included.
+    # The second one writes a list of |cased values. {list} is a whole /.../ literal from _regex_literal, delimiters
+    # included.
     field_in_list_expression: ClassVar[str] = "{field} {op} {list} nocase"
+    case_sensitive_field_in_list_expression: ClassVar[str] = "{field} {op} {list}"
     or_in_operator: ClassVar[str] = "="
     list_separator: ClassVar[str] = "|"
 
@@ -763,6 +768,15 @@ class SecOpsBackend(TextQueryBackend):
         # text has no OR outside parentheses; a query expression on any other field is text the backend can't read.
         return _Written(condition, "", members is None)
 
+    def _grouped_alias(self, field: str) -> str | None:
+        """The grouped alias a field name stands for, without the event variable, or None for any other field.
+
+        An alias is a key of the schema's GroupedFields, such as hostname. In YARA-L it has the event variable in front
+        ($event1.hostname).
+        """
+        name = field.partition(".")[2] if field.startswith("$") else field
+        return name if name in self.udm_schema["GroupedFields"] else None
+
     def _member_fields(self, field: str, value: Any = None) -> tuple[str, ...] | None:
         """The member fields a grouped alias stands for in a YARA-L rule, with the event variable in front, or None.
 
@@ -776,12 +790,11 @@ class SecOpsBackend(TextQueryBackend):
         kept in another algorithm's field. Any other value, or no value, goes to every member, as does a value whose
         algorithm no member has.
         """
-        if not field.startswith("$"):
+        name = self._grouped_alias(field)
+        if name is None or not field.startswith("$"):
             return None
-        variable, _, name = field.partition(".")
-        members = self.udm_schema["GroupedFields"].get(name)
-        if members is None:
-            return None
+        variable = field.partition(".")[0]
+        members = self.udm_schema["GroupedFields"][name]
         if name == _HASH_ALIAS and value is not None:
             algorithm = self._hash_value_algorithm(value)
             routed = [member for member in members if member.rsplit(".", 1)[-1] == algorithm]
@@ -927,14 +940,9 @@ class SecOpsBackend(TextQueryBackend):
         (value_kind says "string") takes this branch too. Negation stays in _field_written, which writes the
         opposite operator.
 
-        The digits written are the number's digits as pySigma read it, which match the rule's text for a plain
-        decimal number. Where they can't, a single number is rejected with a message that says to quote it: a whole
-        number that pySigma read as an inexact float (9007199254740993, read as 9007199254740992.0; see
-        _sigma_number_text), and a float that Python writes in exponent form (1e-07). Other spellings are changed
-        before the backend sees them, and the backend can't tell: pySigma reads 10.0 as the whole number 10, and the
-        YAML loader reads 0443 as 291, 0x10 as 16, 1_000 as 1000 and 1.0e+30 as all its digits. Quote such values.
-        These checks don't reach a list of numbers, which keeps the list writers: EventID: [9007199254740993, 1]
-        is still written /^9007199254740992\\.0$|^1$/ nocase.
+        The number's text comes from _string_field_number_text, which rejects a number whose digits aren't the
+        rule's. decide_convert_condition_as_in_expression makes the same check on each number of an OR of strings and
+        numbers (#162).
         """
         value = cond.value
         source = getattr(cond, "source", None)
@@ -945,7 +953,22 @@ class SecOpsBackend(TextQueryBackend):
                 "SecOps compares a string field only as text, not by size",
                 source=source,
             )
-        number = cast(SigmaNumber, value)
+        text = self._string_field_number_text(cast(SigmaNumber, value), cond.field, source)
+        return _Comparison(field, "=", _string_literal(SigmaString(text), source), True)
+
+    @staticmethod
+    def _string_field_number_text(number: SigmaNumber, field: str, source: SigmaRuleLocation | None) -> str:
+        """The digits of a number on a string field, for a single number and for each number of a value list.
+
+        The digits are the number's digits as pySigma read it, which match the rule's text for a plain decimal number.
+        Where they can't, the number is rejected with a message that says to quote it: a whole number that pySigma
+        read as an inexact float (9007199254740993, read as 9007199254740992.0; see _sigma_number_text), and a float
+        that Python writes in exponent form (1e-07). Other spellings are changed before the backend sees them, and the
+        backend can't tell: pySigma reads 10.0 as the whole number 10, and the YAML loader reads 0443 as 291, 0x10 as
+        16, 1_000 as 1000 and 1.0e+30 as all its digits. Quote such values. The error names the field without the
+        yara_l prefix, so both output formats give the same message.
+        """
+        described_field = strip_event_variable(field)
         text = str(number)
         if isinstance(number.number, float) and number.number.is_integer():
             raise SigmaFeatureNotSupportedByBackendError(
@@ -961,7 +984,7 @@ class SecOpsBackend(TextQueryBackend):
                 "so its exact digits are used",
                 source=source,
             )
-        return _Comparison(field, "=", _string_literal(SigmaString(text), source), True)
+        return text
 
     def _typed_field_type(self, field: str) -> UDMFieldType | None:
         """The type of the values the field holds, when _TYPED_WRITERS has a writer for its kind, else None.
@@ -979,20 +1002,37 @@ class SecOpsBackend(TextQueryBackend):
     ) -> bool:
         """Decide whether to write an OR or AND of one field's values as one value list.
 
-        pySigma 2.2.0's version makes the decision for this backend's settings. On top of that, the OR or AND is
-        written as its separate conditions, each through _field_written, in these cases:
+        pySigma's version (the same in 2.4.1 and 2.5.0) is asked first. With this backend's settings it allows one list
+        only for an OR, never an AND such as |all gives (convert_and_as_in is false), whose parts are all conditions on
+        one and the same field with a string or a number as the value. Wildcards are allowed
+        (in_expressions_allow_wildcards). So a list with null, a |re pattern, a |cidr value, an expansion or any other
+        type of value is written as its separate conditions, each through _field_written. On top of that, the same
+        happens in these cases:
 
         - a value is a timestamp part, which _field_condition rejects;
+        - some values are |cased and some aren't (a number counts as not cased), as when one condition ORs a |cased
+          value with another value of the same field. One regular expression is case-sensitive or not as a whole, so
+          each value is written with its own case rule instead (#29). A list whose values are all |cased stays a list,
+          written without nocase;
         - the field's kind has a writer in _TYPED_WRITERS (an enum, numeric or bool field), because the list writers
           write a regular expression, which SecOps rejects on an enum field (#79), on a numeric field (#83) and on a
           bool field (#93);
+        - on a grouped alias, in both formats, a value is the empty string. On an alias it means that no member is
+          set (#55, M2), which "^$" in a regular expression doesn't say, so it is written as it is alone (#161);
         - on a grouped alias in YARA-L (_member_fields), which _list_written writes member by member: a member has a
-          kind in _TYPED_WRITERS, for the same reason;
-        - on a grouped alias in YARA-L, a value _alias_list_value_written_alone picks: the empty string, which on an
-          alias means that no member is set (#55 M2), not that one member is empty, or a value with a placeholder no
-          pipeline replaced. Written by itself, each such value keeps the form it has on an alias. When any value is
-          picked, the whole list is written value by value, each value in its own form (_member_condition); when none
-          is, each member gets one list.
+          kind in _TYPED_WRITERS, for the same reason as above.
+
+        In every case the whole list is written value by value, not only the value that caused it. Otherwise it is one
+        list (one per member on an alias in YARA-L), which keeps a rule with a long list of hashes short, against the
+        length SecOps accepts (MAX_RULE_CHARACTERS). A value made only of "*", such as '*' and |contains: '', stays in
+        an alias's list as "^", which matches the same events as the value by itself, because OR distributes over the
+        members.
+
+        On a string field, or a grouped alias whose members are all strings, each number of a list that pySigma's
+        version allows gets the checks a single number gets (_string_field_number_text), before any of the list is
+        written, whichever way that will be (#162). So in an OR of strings and numbers, a number that is rejected
+        alone raises the same error. In any other list (an |all list, or one with another type of value), a number is
+        checked when it is written, so an earlier value that can't be written raises its own error first.
 
         This method is the only way to the list writers: this backend's _written and _negation_of call them only when
         it returns True.
@@ -1001,48 +1041,30 @@ class SecOpsBackend(TextQueryBackend):
             return False
         # pySigma's checks above make sure every argument is a condition on one and the same field.
         args = cast(list[ConditionFieldEqualsValueExpression], cond.args)
+        field = args[0].field
+        if value_kind(strip_event_variable(field), self.udm_schema) == "string":
+            for arg in args:
+                # A timestamp part is a SigmaNumber too, but always a whole number that a float holds exactly
+                # (SigmaTimestampModifier in pySigma's sigma/modifiers.py), so it passes and is rejected below.
+                if isinstance(arg.value, SigmaNumber):
+                    self._string_field_number_text(arg.value, field, getattr(arg, "source", None))
         # pySigma accepts timestamp parts as numbers in a list. Send each condition to _field_condition so it
         # can reject the modifier before the list becomes a regular expression, also under NOT.
         if any(isinstance(arg.value, SigmaTimestampPart) for arg in args):
             return False
-        members = self._member_fields(args[0].field)
+        if len({isinstance(arg.value, SigmaCasedString) for arg in args}) > 1:
+            return False
+        if self._grouped_alias(field) is not None and any(self._is_empty_string(arg.value) for arg in args):
+            return False
+        members = self._member_fields(field)
         if members is not None and any(self._typed_field_type(member) is not None for member in members):
-            # A grouped alias in YARA-L is written member by member (_list_written); a member with a typed writer
-            # can't take a regular expression, so each value goes through _field_written instead.
             return False
-        if members is not None and any(
-            self._alias_list_value_written_alone(cast(SigmaString | SigmaNumber, arg.value)) for arg in args
-        ):
-            return False
-        return self._typed_field_type(args[0].field) is None
+        return self._typed_field_type(field) is None
 
     @staticmethod
-    def _alias_list_value_written_alone(value: SigmaString | SigmaNumber) -> bool:
-        """Whether a value of a value list on a grouped alias in YARA-L is written by itself, not in the list's
-        regular expression (see decide_convert_condition_as_in_expression).
-
-        The backend builds the list's pattern itself (convert_value_for_in_expression), so this is decided from the
-        value's parts, never by running a pattern. Every value is escaped and anchored there as it would be alone, so
-        only these values are written by themselves (a value made only of "*", such as '*' and |contains: '', stays in
-        the list as "^", which matches the same events as the value by itself, because OR distributes over the
-        members):
-
-        - the empty string, which means "no member is set" on an alias (M2 on #55), not "some member is empty";
-        - a value with a placeholder no pipeline replaced, where its writer raises pySigma's SigmaPlaceholderError.
-
-        A number is read as its text, as convert_value_for_in_expression reads it. When any value of a list gives True,
-        decide_convert_condition_as_in_expression writes the whole list value by value. Writing a value by itself is
-        always correct; a list with no such value stays in one list, which keeps a rule with a long list of hashes
-        short, against the length SecOps accepts (MAX_RULE_CHARACTERS).
-        """
-        if not isinstance(value, SigmaString):
-            value = SigmaString.from_str(str(value))
-        parts = value.s
-        if not all(isinstance(part, (str, SpecialChars)) for part in parts):
-            return True
-        if value.contains_special():
-            return False
-        return "".join(cast(list[str], parts)) == ""
+    def _is_empty_string(value: Any) -> bool:
+        """Whether a value is the empty string: a string value with no wildcard, no placeholder and no text."""
+        return isinstance(value, SigmaString) and all(part == "" for part in value.s)
 
     def _enum_condition(
         self, cond: ConditionFieldEqualsValueExpression, enum_type: UDMFieldType
@@ -1630,7 +1652,8 @@ class SecOpsBackend(TextQueryBackend):
             return self._negation_of(cond.args[0], state)
         if isinstance(cond, ConditionAND | ConditionOR):
             if self.decide_convert_condition_as_in_expression(cond, state):
-                # One "field = /^a$|^b$/ nocase" comparison, or one per member of a grouped alias in YARA-L.
+                # One "field = /^a$|^b$/ nocase" comparison (without nocase for |cased values), or one per member of a
+                # grouped alias in YARA-L.
                 return self._list_written(cond, state, negated=False)
             if isinstance(cond, ConditionAND):
                 return self._and_written(cond, state)
@@ -1736,7 +1759,9 @@ class SecOpsBackend(TextQueryBackend):
 
         On any field but a grouped alias in YARA-L, this is convert_condition_as_in_expression
         (field = /^a$|^b$/ nocase) or, negated, convert_condition_as_in_not_expression
-        ((field != /^a$/ nocase AND field != /^b$/ nocase)). On an alias in YARA-L (_member_fields), each member gets
+        ((field != /^a$/ nocase AND field != /^b$/ nocase)). A list of |cased values has no nocase, on any field and
+        in either form; decide_convert_condition_as_in_expression keeps a list that mixes |cased and other values
+        away from here (#29). On an alias in YARA-L (_member_fields), each member gets
         a list of the values routed to it (on hash, a value with a known algorithm goes only to that algorithm's
         members; any other value goes to every member): positive, the members' lists joined with OR in parentheses,
         (m1 = /^a$|^b$/ nocase OR m2 = /^a$|^b$/ nocase); negated, the members' negated lists joined with AND. In
@@ -1862,14 +1887,21 @@ class SecOpsBackend(TextQueryBackend):
         """Conversion of field in value list conditions.
 
         Overridden since UDM doesn't support IN operator - we use eq_token with regex.
-        The values are joined with "|" into one regex (see convert_value_for_in_expression).
+        The values are joined with "|" into one regex (see convert_value_for_in_expression). The regex is
+        case-insensitive (nocase) unless the values are |cased; decide_convert_condition_as_in_expression makes sure
+        that all of them are or none is, so the first one tells (#29).
         """
 
         # Check here, before any value is written, with the source location the condition carries;
         # escape_and_quote_field is the fallback and has no location (pySigma fills in the rule's file then).
         first_arg = cast(ConditionFieldEqualsValueExpression, cond.args[0])
         self._check_field_name(first_arg.field, source=getattr(first_arg, "source", None))
-        return self.field_in_list_expression.format(
+        expression = (
+            self.case_sensitive_field_in_list_expression
+            if isinstance(first_arg.value, SigmaCasedString)
+            else self.field_in_list_expression
+        )
+        return expression.format(
             field=self.escape_and_quote_field(first_arg.field),
             op=self.or_in_operator if isinstance(cond, ConditionOR) else self.and_in_operator,
             list=_regex_literal(
@@ -1885,14 +1917,19 @@ class SecOpsBackend(TextQueryBackend):
         """Conversion of field in value list conditions for NOT expressions.
 
         Overridden since UDM doesn't support IN operator - we use eq_token with regex.
-        We also separate each expression with AND instead of using | regex in one expression.
+        We also separate each expression with AND instead of using | regex in one expression. A |cased value is
+        written without nocase (#29).
         """
         # Check here, before any value is written (see the in-list method).
         first_arg = cast(ConditionFieldEqualsValueExpression, cond.args[0])
         self._check_field_name(first_arg.field, source=getattr(first_arg, "source", None))
         joiner = self.token_separator + self.and_token + self.token_separator
         converted = [
-            self.re_not_expression.format(
+            (
+                self.case_sensitive_re_not_expression
+                if isinstance(cast(ConditionFieldEqualsValueExpression, arg).value, SigmaCasedString)
+                else self.re_not_expression
+            ).format(
                 field=self.escape_and_quote_field(first_arg.field),
                 regex=_regex_literal(
                     self.convert_value_for_in_expression(cast(SigmaString | SigmaNumber, arg.value), state),
@@ -1918,7 +1955,9 @@ class SecOpsBackend(TextQueryBackend):
         binds less tightly than anything else in RE2, so each anchor belongs to its own alternative.
         An empty string is "^$", which matches only an empty value, and a value made only of "*"
         wildcards is "^", which matches anything; neither is ever an empty pattern. A number is
-        written as the text str() gives it, escaped and anchored the same way.
+        written as the text str() gives it, escaped and anchored the same way; on a string field,
+        decide_convert_condition_as_in_expression has already checked it as a single number is checked (#162).
+        Whether the regex ignores case is decided by the callers (nocase, left out for |cased values, #29).
         """
         # pySigma 2.2.0's decide_convert_condition_as_in_expression only builds value lists
         # whose values are all strings or numbers, which is why the callers can cast.

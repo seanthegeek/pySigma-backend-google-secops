@@ -7,6 +7,9 @@ trailing "*" ends with "$", and every regular expression character is escaped. S
 value in the middle of a longer one (#18), and a list of plain values or numbers matches only those values, with "."
 as a plain dot (#28).
 
+Lists of |cased values, an empty value on a grouped alias and numbers the backend rejects are in
+tests/test_value_list_values.py.
+
 The tests compare whole outputs in both formats, positive and negated, and check each list on sample events
 (tests/query_oracle.py) against the rule and against the OR of its values written one by one.
 """
