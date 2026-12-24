@@ -177,14 +177,16 @@ by AttackIQ as `pysigma-backend-secops`.
   ([#148](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/148)). `grouped.namespace` is rejected
   as an unknown UDM field.
 - Hash values ([#110](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/110)): the prefixes
-  `MD5=`, `SHA1=`, `SHA256=` and `IMPHASH=` (any case) and `ALGO|` are removed, keeping wildcards and `|cased`.
-  1.0.0 removed only `ALGO|`, and lost the leading wildcard of `|contains`, so `Hashes|contains: 'SHA256|abc'` became
-  `hash = /^abc/ nocase` ([#15](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/15)). An
-  IMPHASH value, and the values of the Sigma fields `imphash` and `Imphash`, are searched for in
-  `target.process.file.file_metadata.pe.import_hash`, where Google's WINDOWS_SYSMON parser puts the import hash, in
-  both formats, with an `IMPHASH=` or `IMPHASH|` prefix removed there too; 1.0.0 mapped `imphash` to `hash` and
-  rejected `Imphash`. On `imphash` and `Imphash`, a prefix that names MD5, SHA1, SHA256 or SHA512, with `=` or `|`,
-  raises `SigmaFeatureNotSupportedByBackendError`. Any other `ALGO=` prefix, and a value with
+  `MD5=`, `SHA1=`, `SHA256=`, `IMPHASH=` and `ALGO|` are removed, keeping wildcards and `|cased`. An algorithm name
+  is read in any case, and `-` and `_` in it are ignored, so `SHA-256=` and `sha_256|` name SHA256
+  ([#176](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/176)). 1.0.0 removed only `ALGO|`, and
+  lost the leading wildcard of `|contains`, so `Hashes|contains: 'SHA256|abc'` became `hash = /^abc/ nocase`
+  ([#15](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/15)). An IMPHASH value, and the values of
+  the Sigma fields `imphash` and `Imphash`, are searched for in `target.process.file.file_metadata.pe.import_hash`,
+  where Google's WINDOWS_SYSMON parser puts the import hash, in both formats, with an `IMPHASH=` or `IMPHASH|` prefix
+  removed there too; 1.0.0 mapped `imphash` to `hash` and rejected `Imphash`. On `imphash` and `Imphash`, a prefix
+  that names MD5, SHA1, SHA256 or SHA512, with `=` or `|`, raises `SigmaFeatureNotSupportedByBackendError`. Any other
+  `ALGO=` prefix, and a value with
   nothing after its prefix, raise `SigmaFeatureNotSupportedByBackendError`. `hash` covers only MD5, SHA1 and SHA256
   fields, so a search for SHA-512 there raises it too: a `SHA512=` or `SHA512|` prefix, or 128 hex digits (the length
   of a SHA-512 digest) with or without `*` around them. The Sigma field `sha512` isn't mapped to a UDM field, so a
