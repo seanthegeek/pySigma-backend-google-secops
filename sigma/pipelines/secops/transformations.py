@@ -1,7 +1,8 @@
 import copy
 import dataclasses
 import re
-from collections.abc import Iterable
+from abc import abstractmethod
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from sigma.conditions import ConditionAND, ConditionFieldEqualsValueExpression, ConditionNOT, ConditionOR
@@ -272,7 +273,7 @@ class RemoveHashAlgoFromValueTransformation(DetectionItemTransformation):
             )
             return split
         # Changed in place rather than returned, so pySigma keeps to_plain() working for the item; original_value,
-        # which to_plain() reads, is kept in step with value, as ConvertIntegrityLevelTransformation does.
+        # which to_plain() reads, is kept in step with value, as _ConvertNamesToNumbersTransformation does.
         if imphashes:
             detection_item.field = IMPORT_HASH_FIELD
         detection_item.value = values
@@ -584,14 +585,12 @@ _MAX_MERGED_DIGITS = 20
 
 
 @dataclass
-class ConvertIntegrityLevelTransformation(DetectionItemTransformation):
-    """Turns integrity level names and SIDs into the numbers UDM stores, on fields named `integrity_level_rid`.
+class _ConvertNamesToNumbersTransformation(DetectionItemTransformation):
+    """Turns the names a rule writes for a numeric UDM field into the numbers the field holds.
 
-    Sigma rules write `IntegrityLevel: High` or `S-1-16-12288`, but the UDM field is a number (12288), and the backend
-    writes only numbers on a number field (#96). Each value is looked up in `integrity_level_rids` (`mappings.py`,
-    where its sources are) and becomes that number (#92). The check keys on the field name's last dot-separated part
-    after the field mappings, so `IntegrityLevel`, `principal.process.integrity_level_rid` and
-    `target.process.parent_process.integrity_level_rid` are all converted.
+    A subclass says which fields it applies to (`_applies_to`), gives the table of lower-case names and their numbers
+    (`_table`) and words the error for any other string (`_error_message`). `_applies_to` is given the field name after
+    the field mappings.
 
     Only a plain ASCII string is looked up, without regard to case. A string of plain decimal digits and an empty
     string (cased or not) are left for the backend's number writer. Any other string raises
@@ -600,13 +599,24 @@ class ConvertIntegrityLevelTransformation(DetectionItemTransformation):
     are not strings (numbers, `null`, `|exists`, comparisons, regular expressions, `|cidr`, booleans, field
     references, expansions) are left alone, so the backend writes them or gives its own error.
 
-    Names, SIDs, numbers and strings of plain digits that stand for the same number are written once, in the order
-    they first appear, also with `|all`, so `[High, 12288]` gives one `= 12288`. Only an exact whole number merges: a
-    float is never merged, so a number above 2^53 that pySigma read inexactly still reaches the backend's error. A
-    string of plain digits is compared by its whole-number value, and one too large for the field still reaches the
-    backend's own error. `''`, `null`, `|exists` and comparisons are passed on to the numeric writer and never
-    merged.
+    Names, numbers and strings of plain digits that stand for the same number are written once, in the order they
+    first appear, also with `|all`. Only an exact whole number merges: a float is never merged, so a number above 2^53
+    that pySigma read inexactly still reaches the backend's error. A string of plain digits is compared by its
+    whole-number value, and one too large for the field still reaches the backend's own error. `''`, `null`,
+    `|exists` and comparisons are passed on to the numeric writer and never merged.
     """
+
+    @abstractmethod
+    def _applies_to(self, field: str) -> bool:
+        """Whether this transformation converts values on the field."""
+
+    @abstractmethod
+    def _table(self) -> Mapping[str, int]:
+        """The names a rule may write, in lower case, and the number each one stands for."""
+
+    @abstractmethod
+    def _error_message(self, plain: str, field: str) -> str:
+        """The error for a string that is neither a name in the table nor a number."""
 
     @staticmethod
     def _number_of(value: SigmaType) -> int | None:
@@ -624,7 +634,7 @@ class ConvertIntegrityLevelTransformation(DetectionItemTransformation):
 
     def apply_detection_item(self, detection_item: SigmaDetectionItem) -> None:
         field = detection_item.field
-        if field is None or field.rsplit(".", 1)[-1] != _INTEGRITY_LEVEL_FIELD:
+        if field is None or not self._applies_to(field):
             return None
         results: list[SigmaType] = []
         seen: set[int] = set()
@@ -658,18 +668,13 @@ class ConvertIntegrityLevelTransformation(DetectionItemTransformation):
                     seen.add(number)
                 results.append(value)
                 continue
-            rid = integrity_level_rids.get(plain.lower()) if is_plain else None
-            if rid is None:
-                raise SigmaTransformationError(
-                    f"The value {plain!r} can't be used on {field!r}: write an integrity level name ("
-                    f"{', '.join(_NAMES)}), a SID ({', '.join(_SIDS)}) or the RID as a number, without wildcards or "
-                    "the cased modifier",
-                    source=detection_item.source,
-                )
+            named = self._table().get(plain.lower()) if is_plain else None
+            if named is None:
+                raise SigmaTransformationError(self._error_message(plain, field), source=detection_item.source)
             modified = True
-            if rid not in seen:
-                seen.add(rid)
-                results.append(SigmaNumber(rid))
+            if named not in seen:
+                seen.add(named)
+                results.append(SigmaNumber(named))
         if not modified:
             return None
         # A converted item is saved with numbers, so it may only keep modifiers pySigma accepts on a number when the
@@ -691,3 +696,31 @@ class ConvertIntegrityLevelTransformation(DetectionItemTransformation):
         detection_item.original_value = results.copy()
         self.processing_item_applied(detection_item)
         return None
+
+
+@dataclass
+class ConvertIntegrityLevelTransformation(_ConvertNamesToNumbersTransformation):
+    """Turns integrity level names and SIDs into the numbers UDM stores, on fields named `integrity_level_rid`.
+
+    Sigma rules write `IntegrityLevel: High` or `S-1-16-12288`, but the UDM field is a number (12288), and the backend
+    writes only numbers on a number field (#96). Each value is looked up in `integrity_level_rids` (`mappings.py`,
+    where its sources are) and becomes that number (#92). The check keys on the field name's last dot-separated part
+    after the field mappings, so `IntegrityLevel`, `principal.process.integrity_level_rid` and
+    `target.process.parent_process.integrity_level_rid` are all converted.
+
+    What is looked up, left alone, merged and rejected is described on `_ConvertNamesToNumbersTransformation`. So
+    `[High, 12288]` gives one `= 12288`.
+    """
+
+    def _applies_to(self, field: str) -> bool:
+        return field.rsplit(".", 1)[-1] == _INTEGRITY_LEVEL_FIELD
+
+    def _table(self) -> Mapping[str, int]:
+        return integrity_level_rids
+
+    def _error_message(self, plain: str, field: str) -> str:
+        return (
+            f"The value {plain!r} can't be used on {field!r}: write an integrity level name ("
+            f"{', '.join(_NAMES)}), a SID ({', '.join(_SIDS)}) or the RID as a number, without wildcards or "
+            "the cased modifier"
+        )
