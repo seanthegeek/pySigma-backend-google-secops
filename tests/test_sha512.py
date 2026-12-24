@@ -13,7 +13,8 @@ from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaTransformationError
 from sigma.pipelines.secops import secops_udm_pipeline
-from sigma.processing.pipeline import ProcessingPipeline
+from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
+from sigma.processing.transformations import ValueListPlaceholderTransformation
 
 PAGE = Path(__file__).resolve().parent.parent / "docs" / "field-values.md"
 
@@ -92,6 +93,7 @@ REFUSED = [
     (f"Hashes|contains: '{DIGEST}'", _length(f"*{DIGEST}*")),
     (f"Hashes|startswith: '{DIGEST}'", _length(f"{DIGEST}*")),
     (f"Hashes|endswith: '{DIGEST}'", _length(f"*{DIGEST}")),
+    (f"Hashes: '**{DIGEST}**'", _length(f"**{DIGEST}**")),
     (f"Hashes|cased: '{DIGEST}'", _length(DIGEST)),
     (f"Hashes: 'MD5={DIGEST}'", _length(f"MD5={DIGEST}")),
     (f"Hashes|contains: 'SHA256|{DIGEST}'", _length(f"*SHA256|{DIGEST}*")),
@@ -151,6 +153,7 @@ def test_the_sigma_field_sha512_is_not_mapped(condition: str, output_format: str
         # A wildcard inside the digits, or ?, leaves the length unknown.
         (f"Hashes: '{DIGEST[:64]}*{DIGEST[64:]}'", "hash", f"= /^{DIGEST[:64]}.*{DIGEST[64:]}$/ nocase"),
         (f"Hashes: '{DIGEST}?'", "hash", f"= /^{DIGEST}.$/ nocase"),
+        (f"Hashes: '?{DIGEST}'", "hash", f"= /^.{DIGEST}$/ nocase"),
         (f"Hashes|re: '{DIGEST}'", "hash", f"= /{DIGEST}/"),
         (f"Imphash: '{DIGEST}'", IMPORT_HASH, f'= "{DIGEST}" nocase'),
         (f"Hashes: 'IMPHASH={DIGEST}'", IMPORT_HASH, f'= "{DIGEST}" nocase'),
@@ -194,6 +197,31 @@ def test_both_ways_to_search_sha512(spelling: str, condition: str, default: str,
     detection = f"{field}: '{DIGEST}'"
     assert _convert(detection, condition, pipeline=pipeline) == PREFIX + default
     assert _convert(detection, condition, "yara_l", _documented_pipeline() if pipeline else None) == _yara_l(yara_l)
+
+
+def _placeholder_pipeline(priority: int) -> ProcessingPipeline:
+    """A pipeline that fills the placeholder %h% with a value of 128 hex digits."""
+    item = ProcessingItem(ValueListPlaceholderTransformation())
+    return ProcessingPipeline(items=[item], vars={"h": [DIGEST]}, priority=priority)
+
+
+@pytest.mark.parametrize("output_format", ["default", "yara_l"])
+def test_a_placeholder_filled_before_secops_udm_is_checked(output_format: str):
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
+        _convert("Hashes|expand: '%h%'", output_format=output_format, pipeline=_placeholder_pipeline(10))
+    assert str(error.value) == _length(DIGEST)
+
+
+@pytest.mark.parametrize("output_format", ["default", "yara_l"])
+def test_a_placeholder_filled_after_secops_udm_is_not_checked(output_format: str):
+    rule = RULE.format(detection="Hashes|expand: '%h%'", condition="sel")
+    backend = SecOpsBackend(secops_udm_pipeline() + _placeholder_pipeline(30))
+    members = SecOpsBackend.udm_schema["GroupedFields"]["hash"]
+    expected = {
+        "default": f'{PREFIX}hash = "{DIGEST}" nocase',
+        "yara_l": _yara_l("(" + " OR ".join(f'$event1.{m} = "{DIGEST}" nocase' for m in members) + ")"),
+    }
+    assert backend.convert(SigmaCollection.from_yaml(rule), output_format) == [expected[output_format]]
 
 
 def test_sha512_in_the_fields_list_is_no_error():

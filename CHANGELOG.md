@@ -183,8 +183,8 @@ by AttackIQ as `pysigma-backend-secops`.
   IMPHASH value, and the values of the Sigma fields `imphash` and `Imphash`, are searched for in
   `target.process.file.file_metadata.pe.import_hash`, where Google's WINDOWS_SYSMON parser puts the import hash, in
   both formats, with an `IMPHASH=` or `IMPHASH|` prefix removed there too; 1.0.0 mapped `imphash` to `hash` and
-  rejected `Imphash`. On `imphash` and `Imphash`, a prefix that names MD5, SHA1 or SHA256 raises
-  `SigmaFeatureNotSupportedByBackendError`. Any other `ALGO=` prefix, and a value with
+  rejected `Imphash`. On `imphash` and `Imphash`, a prefix that names MD5, SHA1, SHA256 or SHA512, with `=` or `|`,
+  raises `SigmaFeatureNotSupportedByBackendError`. Any other `ALGO=` prefix, and a value with
   nothing after its prefix, raise `SigmaFeatureNotSupportedByBackendError`. `hash` covers only MD5, SHA1 and SHA256
   fields, so a search for SHA-512 there raises it too: a `SHA512=` or `SHA512|` prefix, or 128 hex digits (the length
   of a SHA-512 digest) with or without `*` around them. The Sigma field `sha512` isn't mapped to a UDM field, so a

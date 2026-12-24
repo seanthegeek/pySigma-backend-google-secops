@@ -155,7 +155,7 @@ def _stripped_hash_value(value: SigmaString, source: SigmaRuleLocation | None, i
     placeholder (|expand) counts as text, because a later step fills it in.
 
     import_hash is true for a value of IMPORT_HASH_FIELD, which holds only import hashes: there a prefix that names
-    MD5, SHA1 or SHA256 raises too, because that digest is never kept in the field.
+    MD5, SHA1, SHA256 or SHA512 raises too, because that digest is never kept in the field.
     """
     parts = list(value.s)
     lead = 0
