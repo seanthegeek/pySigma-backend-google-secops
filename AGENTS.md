@@ -106,6 +106,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       also takes several joined with `or`) are refused. SecOps accepts `or` and "N of" between events
       only in a rule with two events (#55, C6), so the backend writes neither: rules joined with `or` share one slot
       and are written as `event_count` writes its rules (`alternatives_line`).
+    - Every refusal of a temporal condition for its shape or number is made by `_not_converted`: a short fact about
+      what isn't converted, which must be true of every condition that reaches that refusal, then one fixed text per
+      type that lists conditions that convert. The fixed text is built from `CONVERTIBLE_CONDITIONS`, and
+      `tests/test_correlation_errors.py` converts every example in it. Don't put advice or a reason in the fact.
     - For `temporal_ordered`, `_check_order` also refuses a condition that is one group of several rules with no
       `not`, and a group whose rules aren't next to each other among all the rules, because a group takes one place in
       the order.
@@ -114,7 +118,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       event: `over 5m after $event1` or `over 5m before $event1` (`TemporalCondition.absent_before`). Never write `not`
       with a window that isn't tied to an event: SecOps chooses where such a window starts, so it could hold the one
       event and miss the other. The absent slot has its queries and its group lines, and no order line, outcome lines
-      or `meta:` `fields` names. Both forms compile (#55, C11); what they find isn't checked (C13).
+      or `meta:` `fields` names. Both forms compile (#55, C11) and found the right events on a tenant (C13,
+      C15). The window after `$event1` includes its own timestamp (C16), so an event that matches both sides isn't
+      reported; `before` wasn't tested for that.
     - `CorrelationInput.threshold` is `None` for the temporal types and `temporal` is `None` for the others.
       `every_event_condition` writes `$event1 and $event2`, or `$event1 and !$event2`, from the slot numbers. One slot
       alone gives `$event1`.
@@ -665,10 +671,9 @@ third. Read the detail page, not only an overview, because overviews leave out e
     added in #101 (`related`, `name`, `taxonomy`, `status`, `license`, `modified`, `fields`, `scope`), whether SecOps's
     1,000,000 rule limit counts characters or UTF-8 bytes (M7 in #55; the backend counts characters, so a rule with
     non-ASCII text could pass it and be rejected by SecOps if SecOps counts bytes), whether
-    an unparenthesised query line, with no `OR` outside parentheses, under an unparenthesised event-type line
-    compiles and gives the same results as the parenthesized form (#102), whether events join when their group values
-    differ only in letter case (C9), and whether `$event1 and !$event2` with a window tied to `$event1` finds exactly
-    the events without an `$event2` in that window (C13; all tracked in #55).
+    an unparenthesized query line, with no `OR` outside parentheses, under an unparenthesized event-type line
+    compiles and gives the same results as the parenthesized form (#102), and whether events join when their group
+    values differ only in letter case (C9; all tracked in #55).
   - Settled on a SecOps tenant (#55): `!=` with a `/regex/` literal works in UDM search and YARA-L; an unanchored
     regular expression matches anywhere in the value (a substring match); `\/` inside a `/regex/` literal is read as
     a plain `/`; `//` inside a double-quoted string doesn't start a comment; and rule names made of lower-case ASCII
@@ -676,7 +681,7 @@ third. Read the detail page, not only an overview, because overviews leave out e
     when they match a function name such as `array_distinct`, and a second rule with an already used name fails to
     save; `\"` and `\\` inside `meta:` strings are accepted and read back as `"` and `\`, as are raw tab, NUL and ESC
     characters; in UDM search `NOT` binds tighter than `AND` and `OR`, and `!=` on a repeated field means "no element
-    matches"; and in a YARA-L `events:` line, a single parenthesised comparison, `nocase` inside parentheses and
+    matches"; and in a YARA-L `events:` line, a single parenthesized comparison, `nocase` inside parentheses and
     several event types on one line followed by the query line all compile.
   - Settled on a SecOps tenant for grouped aliases (#55): UDM search accepts the bare aliases (`hash`, `hostname`,
     `user`, `ip`, `namespace`) with `=`, `!=`, a regular expression, `nocase`, `net.ip_in_range_cidr` and its `NOT`
@@ -687,15 +692,21 @@ third. Read the detail page, not only an overview, because overviews leave out e
     a rule, an OR of all 13 hash members compiles and runs (M1), `!=` with `nocase` on a member field works (G10),
     and a rule over 1,000,000 characters is rejected ("provided string is too long: 2908030, max rule characters:
     1000000", M3).
-  - Settled on a SecOps tenant for correlation rules (#55; all compile checks): a group variable assigned inside an
-    `or` doesn't compile (C1); a `strings.coalesce` assignment to a group variable compiles (C3; the backend doesn't
-    use it); IP address, port and enum group variables compile (C4); a fractional threshold doesn't compile (T5, C5);
-    `or` and `and !` between events compile in a rule with two events, and `or` and N OF don't compile with three
-    (C6); two events joined by a group variable compile, with and without the line comparing their timestamps (T6);
-    three events joined by one group variable compile (C7); `$event1 and !$event2` compiles with
+  - Settled on a SecOps tenant for correlation rules (#55; compile checks, except C13, C15 and C16): a group variable
+    assigned inside an `or` doesn't compile (C1); a `strings.coalesce` assignment to a group variable compiles (C3; the
+    backend doesn't use it); IP address, port and enum group variables compile (C4); a fractional threshold doesn't
+    compile (T5, C5); `or` and `and !` between events compile in a rule with two events, and `or` and N OF don't compile
+    with three (C6); two events joined by a group variable compile, with and without the line comparing their
+    timestamps (T6); three events joined by one group variable compile (C7); `$event1 and !$event2` compiles with
     `over 5m after $event1` and with `over 5m before $event1` (C11); an event whose line joins two rules' queries with
-    `OR` compiles alone and next to another event (C10, C12); and a group variable shared by two events compiles when it
-    is an `int32` field in one and a `uint64` field in the other, and when it is an enum field in both (C8).
+    `OR` compiles alone and next to another event (C10, C12); a group variable shared by two events compiles when it
+    is an `int32` field in one and a `uint64` field in the other, and when it is an enum field in both (C8); and two
+    complete `temporal_ordered` rules compile, one with an `or` group and one with `not` and an `or` group (C14).
+    `$event1 and !$event2` was also run on three events of one host about a minute apart, A, B, A, where `$event1`
+    matches A and `$event2` matches B: with `over 5m after $event1` it reported only the second A (C13), and with
+    `over 5m before $event1` only the first A (C15), as it should. When `$event1` and `$event2` both match the same
+    single event, the rule with `over 5m after $event1` reports nothing, so that window includes the timestamp of the
+    event it is tied to (C16; not tested with `before`).
   - Confirmed by the maintainer: a YARA-L `meta:` key can't repeat, so the backend writes one line per key and joins
     several values in that line with a comma and a space (`", "`).
 - **Sigma** (the input format): the [Sigma specification](https://github.com/SigmaHQ/sigma-specification) is the

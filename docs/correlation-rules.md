@@ -282,14 +282,19 @@ The sections after `meta:`:
   frequency) to allow for late-arriving data."
 - **An event without a value for a group-by field doesn't count as present.** SecOps can't tell which group it belongs
   to, so a `whoami` event with no user doesn't stop the rule above from reporting a logon.
-- **Events at the same time** are at the edge of the window. Google's
-  [windowing page](https://docs.cloud.google.com/chronicle/docs/yara-l/windowing-logic) says the window starts or ends
-  at the event's timestamp, but not whether another event with that timestamp is in it. The same goes for one event that
-  matches both `a` and `b` in `a and not b`.
+- **One event that matches both sides isn't reported** when `not` covers the time after it. In `a and not b`, with `b`
+  listed after `a`, an event that matches both counts as the unwanted `b`. For example, with a rule for any logon
+  and another for logons of `admin`, `any_logon and not admin_logon` doesn't report a logon of `admin`, even when no
+  other event follows it. A SecOps tenant showed this for `after $event1`: the window includes the timestamp of the
+  event it is tied to, so a `b` event with the same timestamp as the `a` event counts too
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), check C16). It wasn't tested for
+  `before $event1`.
 - **Only the event that must exist has outcome variables,** and the `meta:` `fields` line names only its fields.
-- **Only compiling was checked.** A SecOps tenant compiled this form with `after` and with `before`
-  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), check C11). Which events it finds
-  hasn't been checked yet (check C13), so test such a rule on your own data. The form is the one in Google's
+- **Both sides were checked on a SecOps tenant** with three events of one host about a minute apart: the first and last
+  matched `$event1` and the middle one `$event2`. With `over 5m after $event1` the rule reported only the last event,
+  and with `over 5m before $event1` only the first, as it should
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), checks C13 and C15). The form
+  is the one in Google's
   [example of a missing event](https://docs.cloud.google.com/chronicle/docs/yara-l/yara-l-2-0-examples), "Detection of
   missing sequential events".
 
@@ -367,7 +372,8 @@ events together, so there an entry (and the condition's `field`) must be the sam
 
 ## What is refused
 
-Each of these raises an error that says why:
+Each of these raises an error that says why. For the condition of a `temporal` or `temporal_ordered` rule, the error
+names what can't be converted and lists conditions that can:
 
 - the `default` output format;
 - `value_percentile`;
@@ -375,8 +381,8 @@ Each of these raises an error that says why:
   rules joined with `or`, with no part or several parts that must match, or with rules after `not` on both sides of the
   part that must match;
 - a `temporal` or `temporal_ordered` condition that needs some but not all of the rules, such as `gte: 2` of three,
-  that needs a number of rules not to match, such as `eq: 1`, or that some other numbers of matching rules meet and
-  others don't, such as `neq: 2` of three;
+  that needs a number of rules not to match, such as `eq: 1`, or that is met by some numbers of matching rules and not
+  by others, such as `neq: 2` of three;
 - `or` between anything but rule names, and a rule named twice, except a rule on its own that is repeated with `and`;
 - in `temporal_ordered`, a condition without `not` that any one of several rules meets, and rules joined with `or`
   that aren't next to each other in the order;
@@ -466,7 +472,7 @@ transformations:
   [Rules that must not match](#rules-that-must-not-match)).
 - **One event can satisfy both sides.** No line requires `$event1` and `$event2` to be different events, so an event
   that matches two base rules can satisfy both.
-- **Compiling isn't detecting.** Tenant checks so far show that these forms compile
+- **Compiling isn't detecting.** Except for a rule with `not` (see
+  [Rules that must not match](#rules-that-must-not-match)), tenant checks so far show that these forms compile
   ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), the T and C checks), not that they
-  find the right events. Test a converted rule on
-  your own data.
+  find the right events. Test a converted rule on your own data.

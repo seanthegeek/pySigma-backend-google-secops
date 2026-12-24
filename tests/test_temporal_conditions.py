@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
+from sigma.backends.secops.correlation import CONVERTIBLE_CONDITIONS
 from sigma.correlations import (
     CorrelationConditionAND,
     CorrelationConditionItem,
@@ -32,6 +33,7 @@ from tests.yara_l_checker import event_query, sections_of
 NAMES = "abcd"
 TYPES = ["temporal", "temporal_ordered"]
 WINDOW = 5
+CONVERTS = {str(type): f". {conditions.text(type)}" for type, conditions in CONVERTIBLE_CONDITIONS.items()}
 
 Happened = tuple[tuple[str, int], ...]
 """Events, each the name of the one base rule it matches and its time in minutes."""
@@ -53,7 +55,9 @@ def _converted(type: str, rules: str, condition: str) -> str | None:
     rule = correlation(type, f"[{', '.join(rules)}]", timespan=f"{WINDOW}m", condition=condition)
     try:
         [written] = convert(*(_base_rule(name) for name in sorted(rules)), rule)
-    except SigmaFeatureNotSupportedByBackendError:
+    except SigmaFeatureNotSupportedByBackendError as error:
+        # Every refusal ends with the conditions that convert.
+        assert str(error).endswith(CONVERTS[type]), error
         return None
     return written
 
@@ -360,6 +364,10 @@ def test_an_or_group_takes_its_place_in_the_order(rules: str, condition: str, ha
         ("ab", "a and not b", "a0 b6", True),
         ("ab", "a and not b", "b0 a1", True),
         ("ab", "a and not b", "a0 b1 a2", True),
+        # The window after an event includes its timestamp, so a b at the same time counts, and so does one event that
+        # matches both rules, which is the same here. A tenant showed this for "after" (#55, C16), not for "before".
+        ("ab", "a and not b", "a0 b0", False),
+        ("ab", "a and not b", "a0 b0 a1", True),
         # b is listed before a: no b in the 5 minutes before a.
         ("ba", "a and not b", "a0", True),
         ("ba", "a and not b", "b0 a1", False),

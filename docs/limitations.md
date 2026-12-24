@@ -44,4 +44,5 @@ around them.
   [conditions](correlation-rules.md#conditions) that need `or` or "N of" between events.
 - **A missing event is looked for on one side of another event.** A YARA-L window can start or end at an event, so the
   backend converts a [rule that must not match](correlation-rules.md#rules-that-must-not-match) only in
-  `temporal_ordered`, where the order of the rules says which side.
+  `temporal_ordered`, where the order of the rules says which side. When that is the time after
+  the event, one event that matches both the rule that must match and the one that must not isn't reported.
