@@ -391,15 +391,16 @@ def test_counted_fields_of_other_kinds_are_refused(type: str, field: str, schema
 CONVERTS = {
     "temporal": "Conditions that convert in temporal: with a 'rules' list, no condition (every rule must match) or "
     "gte: 1 (any one rule is enough); with or without one, 'a and b', 'a or b' or 'a and (b or c)', with each rule "
-    "named once. 'not' needs temporal_ordered. See docs/correlation-rules.md",
+    "named once. 'not' needs temporal_ordered. "
+    "See https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/correlation-rules.md",
     "temporal_ordered": "Conditions that convert in temporal_ordered: with a 'rules' list, no condition (every rule "
     "must match, in that order); with or without one, 'a and b', 'a and (b or c)', 'a and not b' or 'a and not (b or "
     "c)', with each rule named once. The order is the one of 'rules' or, without it, of the names in the condition. In "
     "it, the rules with 'not' must be all before or all after the others, and rules without 'not' that are joined with "
     "'or' must be next to each other. With 'not', only one other rule, or one group joined with 'or', can be named. "
-    "See docs/correlation-rules.md",
+    "See https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/correlation-rules.md",
 }
-"""The end of every refusal of a condition of a temporal type for its shape or its number."""
+"""The end of each refusal that _not_converted makes, by correlation type."""
 TEMPORAL_TYPES = list(CONVERTS)
 
 FOURTH = NETWORK.replace("name: network", "name: fourth")

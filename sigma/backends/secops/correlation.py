@@ -114,7 +114,7 @@ class ConvertibleConditions:
         return (
             f"Conditions that convert in {correlation_type}: with a 'rules' list, {numbers}; with or without one, "
             f"{', '.join(first)} or {last}, with each rule named once. {self.requirements}. "
-            "See docs/correlation-rules.md"
+            "See https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/correlation-rules.md"
         )
 
 
@@ -374,8 +374,11 @@ def _checked_threshold(
 
 
 def _not_converted(fact: str, correlation_type: SigmaCorrelationType) -> SigmaFeatureNotSupportedByBackendError:
-    """The error for a condition of a temporal type that can't be converted. Every refusal of such a condition for its
-    shape or its number is made here.
+    """The error for a condition of a temporal type that asks for something the backend doesn't convert.
+
+    Refusals of a condition that can't be read as one don't come from here and don't list conditions that convert: a
+    number that is negative, too large or not whole (whole_number_text), a key that doesn't belong, such as percentile,
+    and a tree that was changed in Python.
 
     fact names what in the condition isn't converted. It must be true of every condition that reaches the refusal, so
     it gives no advice and no reason that holds only for some of them. What to write instead is the same text for every

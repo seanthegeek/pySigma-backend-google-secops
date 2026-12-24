@@ -106,10 +106,12 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       also takes several joined with `or`) are refused. SecOps accepts `or` and "N of" between events
       only in a rule with two events (#55, C6), so the backend writes neither: rules joined with `or` share one slot
       and are written as `event_count` writes its rules (`alternatives_line`).
-    - Every refusal of a temporal condition for its shape or number is made by `_not_converted`: a short fact about
-      what isn't converted, which must be true of every condition that reaches that refusal, then one fixed text per
-      type that lists conditions that convert. The fixed text is built from `CONVERTIBLE_CONDITIONS`, and
-      `tests/test_correlation_errors.py` converts every example in it. Don't put advice or a reason in the fact.
+    - A temporal condition that asks for something the backend doesn't convert is refused with `_not_converted`: a
+      short fact about what isn't converted, which must be true of every condition that reaches that refusal, then one
+      fixed text per type that lists conditions that convert. The fixed text is built from `CONVERTIBLE_CONDITIONS`,
+      and `tests/test_correlation_errors.py` converts every example in it. Don't put advice or a reason in the fact.
+      A condition that can't be read as one is refused without the list: a number that is negative, too large or not
+      whole (`whole_number_text`), a key that doesn't belong, such as `percentile`, and a tree changed in Python.
     - For `temporal_ordered`, `_check_order` also refuses a condition that is one group of several rules with no
       `not`, and a group whose rules aren't next to each other among all the rules, because a group takes one place in
       the order.

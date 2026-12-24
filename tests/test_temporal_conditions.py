@@ -56,7 +56,7 @@ def _converted(type: str, rules: str, condition: str) -> str | None:
     try:
         [written] = convert(*(_base_rule(name) for name in sorted(rules)), rule)
     except SigmaFeatureNotSupportedByBackendError as error:
-        # Every refusal ends with the conditions that convert.
+        # Every refusal of the conditions tried here ends with the conditions that convert.
         assert str(error).endswith(CONVERTS[type]), error
         return None
     return written

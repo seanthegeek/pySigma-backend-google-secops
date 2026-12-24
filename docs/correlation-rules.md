@@ -372,8 +372,8 @@ events together, so there an entry (and the condition's `field`) must be the sam
 
 ## What is refused
 
-Each of these raises an error that says why. For the condition of a `temporal` or `temporal_ordered` rule, the error
-names what can't be converted and lists conditions that can:
+Each of these raises an error that says why. Most errors about the condition of a `temporal` or `temporal_ordered` rule
+also list conditions that convert:
 
 - the `default` output format;
 - `value_percentile`;
