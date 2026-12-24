@@ -263,8 +263,9 @@ Each of these raises an error that says why:
 - a `temporal` or `temporal_ordered` condition with `or`, `not`, or "at least N" of the rules (see
   [issue #173](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/173));
 - no `group-by`, more than 20 `group-by` entries, or an entry whose name is longer than 58 characters;
-- field names (in `group-by`, the condition's `field` and the first 100 of `fields`) with more than 10,000,000
-  characters in all, counting each name once for each base rule with `$event1.` in front;
+- field names with more than 10,000,000 characters in all. For each base rule, this counts the fields `group-by` and the
+  condition name (for an alias, the field it stands for) and the first 100 of `fields`, each with `$event1.` in front.
+  A name in both groups counts twice;
 - a correlation of correlations, the same rule listed twice, or an `event_types` key on the correlation rule (set it
   on the base rules);
 - a base rule that failed to convert or has no query, or whose query a conversion callback changed;
@@ -289,10 +290,26 @@ do for the base rule. These steps can't be used on the base rules of a correlati
 rule:
 
 - a step that changes the `fields` list as a whole, such as pySigma's `set_field`, or one that sorts the names, drops
-  repeated ones or renames every name (for example, to title case);
+  repeated ones or rewrites every name, for example to title case (adding a prefix to every name works);
 - a step that raises an error for a name it doesn't know, such as a field mapping with `strict: true` for every field.
   A step of your own that raises something other than a pySigma error, such as a `KeyError`, ends the conversion with
   that error, which shows a name that starts with `secops_field_lookup_marker`.
+
+**Postprocessing steps don't reach the base rules inside a correlation rule.** pySigma puts a base rule's query into the
+correlation rule before those steps run. So a postprocessing step limited to ordinary rules (`is_sigma_rule`) that adds
+a filter such as `$event1.metadata.log_type = "WINEVTLOG" AND` to the query text changes a base rule's own output, with
+`generate: true`, but the filter is missing from the correlation rule, and there is no error. A postprocessing step that
+also changes the correlation rule's text is refused. Add the filter with a processing step instead, such as pySigma's
+`add_condition`, which works in both:
+
+```yaml
+name: Only Windows logs
+priority: 5
+transformations:
+    - type: add_condition
+      conditions:
+          metadata.log_type: WINEVTLOG
+```
 
 ## Limits
 
@@ -322,6 +339,9 @@ rule:
   [match section page](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax) says SecOps "implicitly
   filters out zero values for all placeholders that are used in the match section", which are `""`, 0 and an enum's
   first value.
+- **Group values that differ only in letter case:** it isn't known whether SecOps groups or joins events whose values
+  differ only in that way, such as `Alice` and `alice`
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), check C9).
 - **Events in the same second** match `temporal_ordered` in either order.
 - **One event can satisfy both sides.** No line requires `$event1` and `$event2` to be different events, so an event
   that matches two base rules can satisfy both.

@@ -121,8 +121,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       - Markers with a random token are put around the names, and what is between two markers is what became of the name
         there. The correlation rule's own `fields` count as one name, because only the whole list is needed. The result
         is used only when the markers come back as they were put there. Otherwise a step changed the list as a whole
-        (`set_field`, or a step that sorts, drops or repeats names, or renames every name), and the correlation rule is
-        refused with a `SigmaTransformationError` that names the base rule. There is no second way to find the names. A
+        (`set_field`, or a step that sorts, drops or repeats names, or rewrites every name, for example to title case;
+        one that adds a prefix works), and the correlation rule is refused with a `SigmaTransformationError` that names
+        the base rule. There is no second way to find the names. A
         name with nothing between its markers was dropped or moved, and is refused too (`_checked_udm_field`).
       - An error a step raises isn't caught. Only a `SigmaError` about a marker, such as a strict field mapping's, is
         replaced by one that explains the marker, with the original as its cause. So a pipeline that refuses every name
@@ -144,6 +145,12 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       - pySigma's pipeline pass renames a correlation rule's own fields, so `convert_correlation_rule` marks the rule
         (`_RENAMED_ATTRIBUTE`) when that pass has started and refuses a marked rule. A rule refused before the pass can
         be converted again.
+    - Postprocessing steps of a caller's pipeline don't reach the base rules' queries in a correlation rule. This is a
+      documented limit. pySigma leaves the queries of a rule a correlation rule refers to unfinalized (`convert_rule` in
+      `sigma/conversion/base.py`), and `_slot_queries` writes them again from the condition. So a step limited to
+      ordinary rules that adds a filter to the query text changes only a base rule's own output (`generate: true`),
+      without an error, and one that also changes the correlation rule's text is refused. A processing step that adds
+      the filter to the rule's condition, such as `add_condition`, reaches both.
     - `grouping_field` and `counted_field` (`correlation.py`) then accept only a field in the UDM schema of a supported
       kind, and refuse a grouped alias, because `$event1.hostname` doesn't compile, `$event1.grouped.hostname` finds no
       events, and a match variable can't be assigned inside an `or` (#55, C1).

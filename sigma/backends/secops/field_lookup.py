@@ -76,7 +76,8 @@ def mapped_lists(
     file can't know. The run is used only if the markers come back as they were put there. They don't when a step
     changes the list as a whole: a step that replaces the names, drops all names it doesn't know or repeats the list
     loses or repeats markers, one that drops repeated names loses the second end marker, and one that sorts or reverses
-    the names changes the order of the markers. A step that renames every name, as str.title does, loses the token.
+    the names changes the order of the markers. A step that rewrites every name, as str.title does, loses the token;
+    one that adds a prefix to it keeps it.
 
     The rule's own fields come first, so a step whose condition looks for one of them still finds it. What a step adds
     at the end comes after the last marker, and is ignored.
@@ -119,7 +120,8 @@ def mapped_lists(
         raise SigmaTransformationError(
             f"The correlation rule's fields can't be looked up in the rule {label!r}, because a step of the processing "
             "pipeline changes the rule's list of fields as a whole (it sorts, drops, replaces or repeats names, "
-            "or renames every name), so the SecOps backend can't tell which name became which field"
+            "or rewrites every name, for example to title case), so the SecOps backend can't tell which name became "
+            "which field"
         )
     # The first part is the rule's own fields, and what comes after the last list isn't needed.
     return parts[1 : len(lists) + 1]

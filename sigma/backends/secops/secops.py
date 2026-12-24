@@ -885,7 +885,7 @@ class SecOpsBackend(TextQueryBackend):
         if total > MAX_LOOK_UP_CHARACTERS:
             raise SigmaFeatureNotSupportedByBackendError(
                 f"The names of the fields the correlation rule uses have {total:,} characters in all, counted once for "
-                f"each of the {len(asked.rules):,} rules it refers to, and the SecOps backend accepts at most "
+                f"every rule it refers to ({len(asked.rules):,}), and the SecOps backend accepts at most "
                 f"{MAX_LOOK_UP_CHARACTERS:,}: use fewer or shorter names in group-by, aliases, the condition's field "
                 "and fields, or refer to fewer rules"
             )

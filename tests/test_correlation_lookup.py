@@ -31,6 +31,7 @@ from sigma.processing.conditions import (
 )
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import (
+    AddFieldnamePrefixTransformation,
     AddFieldTransformation,
     ChangeLogsourceTransformation,
     DetectionItemFailureTransformation,
@@ -466,8 +467,8 @@ def _numbered(number: int) -> str:
 
 def _too_much_to_look_up(total: str, rules: str, limit: str) -> str:
     return (
-        f"The names of the fields the correlation rule uses have {total} characters in all, counted once for each of "
-        f"the {rules} rules it refers to, and the SecOps backend accepts at most {limit}: use fewer or shorter names "
+        f"The names of the fields the correlation rule uses have {total} characters in all, counted once for every "
+        f"rule it refers to ({rules}), and the SecOps backend accepts at most {limit}: use fewer or shorter names "
         "in group-by, aliases, the condition's field and fields, or refer to fewer rules"
     )
 
@@ -526,6 +527,18 @@ def test_an_alias_counts_as_the_field_it_names_in_each_rule(monkeypatch: pytest.
         "in 'network'), and value_count looks at the events of all its rules together, so it needs one field"
     )
     assert str(excinfo.value) == (accepted if limit == 118 else _too_much_to_look_up("118", "2", "117"))
+
+
+def test_the_error_about_the_names_to_look_up_reads_well_for_one_rule(monkeypatch: pytest.MonkeyPatch):
+    # principal.ip counts twice, as a group-by field and as one of the correlation rule's own.
+    monkeypatch.setattr("sigma.backends.secops.secops.MAX_LOOK_UP_CHARACTERS", 39)
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
+        new_backend().convert(collection(LOGIN, correlation(extra="fields: [principal.ip]\n")), "yara_l")
+    assert str(excinfo.value) == (
+        "The names of the fields the correlation rule uses have 40 characters in all, counted once for every rule it "
+        "refers to (1), and the SecOps backend accepts at most 39: use fewer or shorter names in group-by, aliases, "
+        "the condition's field and fields, or refer to fewer rules"
+    )
 
 
 def test_a_temporal_rule_whose_fields_are_too_much_text_is_refused_for_its_length():
@@ -635,10 +648,30 @@ def test_a_step_that_changes_the_list_of_fields_as_a_whole_is_refused(step: Call
         _backend(ProcessingItem(seen), _for_base_rules(step())).convert(collection(LOGIN, NETWORK, rule), "yara_l")
     assert str(excinfo.value) == (
         "The correlation rule's fields can't be looked up in the rule 'login', because a step of the processing "
-        "pipeline changes the rule's list of fields as a whole (it sorts, drops, replaces or repeats names, or renames "
-        "every name), so the SecOps backend can't tell which name became which field"
+        "pipeline changes the rule's list of fields as a whole (it sorts, drops, replaces or repeats names, or "
+        "rewrites every name, for example to title case), so the SecOps backend can't tell which name became "
+        "which field"
     )
     assert seen.names == ["login", "network", "login"]
+
+
+def test_a_step_that_adds_a_prefix_to_every_name_works():
+    base = LOGIN.replace("metadata.product_event_type", "product_event_type")
+    pipeline = [
+        ProcessingItem(FieldMappingTransformation({"product_event_type": "metadata.product_event_type"})),
+        ProcessingItem(
+            AddFieldnamePrefixTransformation("principal."),
+            field_name_conditions=[ExcludeFieldCondition(["metadata.product_event_type"])],
+        ),
+    ]
+    rule = correlation(group_by="[address]", more="  aliases:\n    address: {login: ip}\n")
+    assert _backend(*pipeline).convert(collection(base, rule), "yara_l") == [
+        expected_rule(
+            [LOGIN_TYPES, LOGIN_QUERY, "$group_address = $event1.principal.ip"],
+            "#event1 >= 10",
+            match="$group_address over 5m",
+        )
+    ]
 
 
 def test_the_error_names_the_rule_whose_fields_a_step_changes():
@@ -651,8 +684,9 @@ def test_the_error_names_the_rule_whose_fields_a_step_changes():
         _backend(step).convert(collection(LOGIN, NETWORK, rule), "yara_l")
     assert str(excinfo.value) == (
         "The correlation rule's fields can't be looked up in the rule 'network', because a step of the processing "
-        "pipeline changes the rule's list of fields as a whole (it sorts, drops, replaces or repeats names, or renames "
-        "every name), so the SecOps backend can't tell which name became which field"
+        "pipeline changes the rule's list of fields as a whole (it sorts, drops, replaces or repeats names, or "
+        "rewrites every name, for example to title case), so the SecOps backend can't tell which name became "
+        "which field"
     )
 
 
@@ -832,3 +866,49 @@ def test_a_correlation_rule_whose_conversion_failed_after_the_pipeline_ran_is_re
         "The correlation rule has been converted before, which renamed its fields, so it can't be converted again: "
         "load the rule file again for each conversion"
     )
+
+
+# Filters added by a caller's pipeline
+
+LOG_TYPE = '$event1.metadata.log_type = "WINEVTLOG"'
+
+
+def _with_filter(steps: str) -> list[str]:
+    """Convert LOGIN and a correlation rule that also has it written on its own, with a pipeline of these steps."""
+    backend = new_backend()
+    backend.processing_pipeline = (
+        ProcessingPipeline.from_yaml(f"name: Only Windows logs\npriority: 5\n{steps}") + backend.processing_pipeline
+    )
+    return backend.convert(collection(LOGIN, correlation(more="  generate: true\n")), "yara_l")
+
+
+def _login_rule(query: str) -> str:
+    return (
+        'rule failed_login {\n  meta:\n    rule_name = "Failed login"\n    name = "login"\n\n'
+        f"  events:\n    {LOGIN_TYPES}\n    {query}\n\n  condition:\n    $event1\n}}"
+    )
+
+
+def test_a_postprocessing_filter_isnt_in_the_correlation_rule():
+    # A documented limit (docs/correlation-rules.md, "Your own pipeline"), not a wish: pySigma leaves the query of a
+    # rule that a correlation rule refers to without postprocessing.
+    steps = """
+postprocessing:
+  - type: embed
+    prefix: '$event1.metadata.log_type = "WINEVTLOG" AND '
+    rule_conditions: [{type: is_sigma_rule}]
+"""
+    assert _with_filter(steps) == [_login_rule(f"({LOG_TYPE} AND {LOGIN_QUERY})"), CORRELATED]
+
+
+def test_a_filter_added_to_the_condition_is_in_the_correlation_rule():
+    steps = """
+transformations:
+  - type: add_condition
+    conditions: {metadata.log_type: WINEVTLOG}
+"""
+    query = f"{LOG_TYPE} nocase AND {LOGIN_QUERY}"
+    assert _with_filter(steps) == [
+        _login_rule(query),
+        expected_rule([LOGIN_TYPES, query, GROUP_LINE], "#event1 >= 10"),
+    ]
