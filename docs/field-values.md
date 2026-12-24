@@ -172,10 +172,10 @@ field mapped to the grouped field `hash` (`Hashes`, `md5`, `sha1`, `sha256`, and
 - `MD5=`, `SHA1=`, `SHA256=` and `IMPHASH=` are removed, and the wildcards that `|contains`,
   `|startswith` and `|endswith` add are kept. Any other `ALGO=` prefix, such as `FOO=`, is an error that names
   the algorithm. So is a value with nothing after its prefix.
-- An algorithm name is read in any case, and `-` and `_` in it are ignored, with `=` or `|`: `SHA-256`, `sha_256` and
-  `SHA256` are the same name ([#176](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/176)).
-  Before `=`, a name is an ASCII letter or digit followed by ASCII letters, digits, `-` and `_`, so `SHA 256=abc`
-  is searched for as it is written.
+- An algorithm name is read in any case, and `-` and `_` after its first character are ignored, with `=` or `|`:
+  `SHA-256`, `sha_256` and `SHA256` are the same name
+  ([#176](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/176)). Before `=`, a name is an ASCII
+  letter or digit followed by ASCII letters, digits, `-` and `_`, so `SHA 256=abc` is searched for as it is written.
 - `ALGO|value` keeps the part after the last `|`, whatever the text before it, unless that text is `SHA512`.
 - `hash` covers only MD5, SHA1 and SHA256 fields, so a search for SHA-512 there is an error
   ([#158](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/158)): a `SHA512=` or `SHA512|`

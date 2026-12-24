@@ -106,6 +106,8 @@ def test_a_split_imphash_condition_is_negated_by_de_morgan(condition: str, query
         ("Hashes: '_=abc'", 'hash = "_=abc" nocase'),
         ("Hashes: '-MD5=abc'", 'hash = "-MD5=abc" nocase'),
         ("Hashes: 'SHA 256=abc'", 'hash = "SHA 256=abc" nocase'),
+        ("Hashes: 'SHA.256=abc'", 'hash = "SHA.256=abc" nocase'),
+        ("Hashes: 'SHA\uff12=abc'", 'hash = "SHA\uff12=abc" nocase'),
         # #87: a regular expression is left as it is, and written as one.
         ("Hashes|re: 'MD5=[a-f0-9]{32}|x'", "hash = /MD5=[a-f0-9]{32}|x/"),
         # #95: a number, null and exists reach the backend unchanged.
@@ -371,7 +373,11 @@ def test_another_algorithm_on_the_import_hash_field_is_rejected(detection: str, 
 
 
 def _yara_l_rule(line: str) -> str:
-    return YARA_L_IMPORT_HASH.replace("$event1.{line}", "{line}").format(line=line)
+    return (
+        'rule hash_values {\n  meta:\n    rule_name = "Hash values"\n    status = "test"\n\n  events:\n'
+        '    $event1.metadata.event_type = "PROCESS_LAUNCH"\n'
+        f"    {line}\n\n  condition:\n    $event1\n}}"
+    )
 
 
 def _members(algorithm: str | None, text: str) -> list[str]:
@@ -403,6 +409,7 @@ AA = '"aa" nocase'
         ("Hashes: 'sha_256=abc'", "sel", 'hash = "abc" nocase', _any("sha256", '= "abc" nocase')),
         ("Hashes: 'SHA-256|abc'", "sel", 'hash = "abc" nocase', _any("sha256", '= "abc" nocase')),
         ("Hashes: 'sha_1|abc'", "sel", 'hash = "abc" nocase', _any("sha1", '= "abc" nocase')),
+        ("Hashes: 'S-H-A-1=abc'", "sel", 'hash = "abc" nocase', _any("sha1", '= "abc" nocase')),
         ("Hashes: 'M_D_5=abc'", "sel", 'hash = "abc" nocase', _any("md5", '= "abc" nocase')),
         ("Hashes: 'MD5-=abc'", "sel", 'hash = "abc" nocase', _any("md5", '= "abc" nocase')),
         ("Hashes: '_MD5_|abc'", "sel", 'hash = "abc" nocase', _any("md5", '= "abc" nocase')),
@@ -478,9 +485,12 @@ def _not_an_import_hash(value: str, algorithm: str) -> str:
         ("imphash: 'sha_256|abc'", _not_an_import_hash("sha_256|abc", "SHA256")),
         ("Hashes: 'SHA3-256=abc'", _unknown("SHA3-256=abc", "SHA3-256")),
         ("Hashes: 'foo_1=abc'", _unknown("foo_1=abc", "foo_1")),
+        # A name may start with a digit, and may be one character long.
+        ("Hashes: '3DES=abc'", _unknown("3DES=abc", "3DES")),
+        ("Hashes: 'A=abc'", _unknown("A=abc", "A")),
     ],
 )
-def test_a_name_with_a_hyphen_or_underscore_is_refused_like_any_other(detection: str, message: str, output_format: str):
+def test_a_name_of_another_algorithm_is_refused(detection: str, message: str, output_format: str):
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
         _convert(detection, output_format=output_format)
     assert str(error.value) == message
