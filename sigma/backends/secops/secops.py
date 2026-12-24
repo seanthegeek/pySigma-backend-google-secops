@@ -1,7 +1,7 @@
 import copy
 import json
 import re
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
@@ -10,6 +10,7 @@ from ipaddress import IPv6Network
 from typing import Any, ClassVar, Literal, TypeVar, cast
 
 from sigma.backends.secops.correlation import (
+    MAX_LOOK_UP_CHARACTERS,
     TEMPORAL_TYPES,
     BaseRule,
     CorrelationInput,
@@ -487,8 +488,8 @@ class _CorrelationPlan:
     fields: tuple[tuple[int, str], ...]
 
 
-# Name of the plain Python attribute that marks a correlation rule whose fields a conversion has renamed. It is not a
-# custom attribute, because a rule file can set any custom attribute.
+# Name of the plain Python attribute that marks a correlation rule the pipeline has run on, which renames its
+# fields. It is not a custom attribute, because a rule file can set any custom attribute.
 _RENAMED_ATTRIBUTE = "_secops_fields_renamed"
 
 _Step = TypeVar("_Step", bound=ProcessingItemBase)
@@ -799,7 +800,9 @@ class SecOpsBackend(TextQueryBackend):
             raise
         except NotImplementedError as error:
             return self._unsupported(rule, error)
-        setattr(rule, _RENAMED_ATTRIBUTE, True)
+        # The pipeline makes a new list of the steps it applied when it starts on a rule (ProcessingPipeline.apply in
+        # sigma/processing/pipeline.py, the same in pySigma 2.4.1 and 2.5.0), so another list means that it started.
+        applied_before = self.last_processing_pipeline.applied
         self._correlation_plan = plan
         try:
             return super().convert_correlation_rule(rule, output_format, method, callback)
@@ -810,6 +813,8 @@ class SecOpsBackend(TextQueryBackend):
             return self._unsupported(rule, error)
         finally:
             self._correlation_plan = None
+            if self.last_processing_pipeline.applied is not applied_before:
+                setattr(rule, _RENAMED_ATTRIBUTE, True)
 
     def _planned_correlation(self, rule: SigmaCorrelationRule, output_format: str | None) -> _CorrelationPlan:
         """Check a correlation rule and find the UDM names of its fields, or raise a pySigma error.
@@ -842,7 +847,8 @@ class SecOpsBackend(TextQueryBackend):
             slots = tuple(_Slot(position + 1, (position,)) for position in positions)
         else:
             slots = (_Slot(1, positions),)
-        names = self._names_in_rules(asked, slots)
+        self._check_look_up_size(asked)
+        names = [self._names_from_pipeline(asked, position) for position in positions]
         groups: dict[tuple[str, ...], _Group] = {}
         for entry in asked.group_by:
             found = [
@@ -860,32 +866,29 @@ class SecOpsBackend(TextQueryBackend):
         )
         return _CorrelationPlan(asked, slots, tuple(groups.values()), counted, tuple(own_fields))
 
-    def _names_in_rules(self, asked: CorrelationInput, slots: Sequence[_Slot]) -> list[_RuleNames]:
-        """Look up the correlation rule's fields in each of its rules, in their order (_names_from_pipeline).
+    def _needed_names(self, asked: CorrelationInput, position: int) -> list[str]:
+        """The group-by fields and the condition's field, as they are named for one of the rules, each once."""
+        needed = dict.fromkeys(self._group_name(asked, entry, position) for entry in asked.group_by)
+        if asked.field is not None:
+            needed[asked.field] = None
+        return list(needed)
 
-        This stops when the names alone are more text than SecOps accepts in a rule. A temporal type has a line for each
-        group-by field, and the correlation rule's own fields in meta:, once for each event, so the text grows with the
-        fields times the rules. finalize_query_yara_l checks the exact length.
-        """
-        names: list[_RuleNames] = []
-        length = 0
-        for slot in slots:
-            written: set[tuple[str, str]] = set()
-            for position in slot.positions:
-                found = self._names_from_pipeline(asked, position)
-                names.append(found)
-                new = {("own", name) for name in found.own}
-                new.update(("looked_up", name) for each in found.looked_up.values() for name in each)
-                new -= written
-                written |= new
-                length += sum(len(EVENT_VARIABLE_PREFIX) + len(name) for _, name in new)
-                if length > MAX_RULE_CHARACTERS:
-                    raise SigmaFeatureNotSupportedByBackendError(
-                        f"The YARA-L rule would be longer than the {MAX_RULE_CHARACTERS:,} characters SecOps accepts "
-                        "in a rule, because it writes the correlation rule's group-by fields and its own fields for "
-                        "each event: use fewer fields or fewer rules"
-                    )
-        return names
+    def _check_look_up_size(self, asked: CorrelationInput) -> None:
+        """Refuse a correlation rule whose names to look up, added up over all its rules, are longer than
+        MAX_LOOK_UP_CHARACTERS. Each name counts with the event variable in front."""
+
+        def length(names: Iterable[str]) -> int:
+            return sum(len(EVENT_VARIABLE_PREFIX) + len(name) for name in names)
+
+        own = length(asked.fields)
+        total = sum(own + length(self._needed_names(asked, position)) for position in range(len(asked.rules)))
+        if total > MAX_LOOK_UP_CHARACTERS:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"The names of the fields the correlation rule uses have {total:,} characters in all, counted once for "
+                f"each of the {len(asked.rules):,} rules it refers to, and the SecOps backend accepts at most "
+                f"{MAX_LOOK_UP_CHARACTERS:,}: use fewer or shorter names in group-by, aliases, the condition's field "
+                "and fields, or refer to fewer rules"
+            )
 
     def _check_converted(self, base: BaseRule) -> None:
         """Refuse a rule that has no query of its own, or whose queries aren't what the backend writes for it.
@@ -920,9 +923,7 @@ class SecOpsBackend(TextQueryBackend):
         See field_lookup.py for how they are found: by running the pipeline once, on a copy of the rule from before
         its conversion.
         """
-        needed = dict.fromkeys(self._group_name(asked, entry, position) for entry in asked.group_by)
-        if asked.field is not None:
-            needed[asked.field] = None
+        needed = self._needed_names(asked, position)
         # Each looked-up field is a list of its own, so what it became is known. The rule's own fields are one list.
         lists = [[name] for name in needed]
         if asked.fields:

@@ -233,7 +233,8 @@ def test_a_field_mapped_to_something_else_is_refused():
     _check(
         _error(LOGIN, correlation(group_by="[Mine]"), backend=_mapping({"Mine": []})),
         UNSUPPORTED,
-        "The group-by field 'Mine' (in the rule 'login') is removed by the pipeline",
+        "The group-by field 'Mine' (in the rule 'login') can't be found after the pipeline ran: a step drops the name "
+        "from the rule's list of fields, or moves it to another place there",
     )
 
 

@@ -13,12 +13,18 @@ from typing import Any
 import pytest
 
 from sigma.collection import SigmaCollection
-from sigma.exceptions import SigmaError, SigmaFeatureNotSupportedByBackendError, SigmaTransformationError
+from sigma.exceptions import (
+    SigmaConversionError,
+    SigmaError,
+    SigmaFeatureNotSupportedByBackendError,
+    SigmaTransformationError,
+)
 from sigma.modifiers import SigmaAllModifier
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.processing.conditions import (
     ExcludeFieldCondition,
     IncludeFieldCondition,
+    LogsourceCondition,
     RuleAttributeCondition,
     RuleContainsDetectionItemCondition,
     RuleProcessingItemAppliedCondition,
@@ -458,49 +464,86 @@ def _numbered(number: int) -> str:
     return LOGIN.replace("name: login", f"name: login{number}")
 
 
-@pytest.mark.parametrize("of_group_by", [True, False], ids=["group-by", "own-fields"])
-def test_a_temporal_rule_with_too_much_text_is_refused_before_every_rule_is_looked_up(of_group_by: bool):
-    # The names have 500,000 characters for each rule, with "$event1." in front of each. So the own fields of two
-    # rules have exactly 1,000,000 characters, which principal.ip makes too many, and the names in group-by take a
-    # third rule.
+def _too_much_to_look_up(total: str, rules: str, limit: str) -> str:
+    return (
+        f"The names of the fields the correlation rule uses have {total} characters in all, counted once for each of "
+        f"the {rules} rules it refers to, and the SecOps backend accepts at most {limit}: use fewer or shorter names "
+        "in group-by, aliases, the condition's field and fields, or refer to fewer rules"
+    )
+
+
+@pytest.mark.parametrize("more", [0, 1])
+def test_the_names_to_look_up_have_at_most_10_million_characters(more: int):
+    # 100 own fields and principal.ip, each with "$event1." in front, have 500,000 characters for each of 20 rules.
     seen = _Seen()
-    rules = [_numbered(number) for number in range(5)]
-    listed = ", ".join(f"login{number}" for number in range(5))
-    if of_group_by:
-        fields = [f"n{number:02}".ljust(24_992, "x") for number in range(20)]
-        entries = ", ".join(f"g{number}" for number in range(20))
-        aliases = "".join(
-            f"    g{number}: {{{', '.join(f'login{rule}: {name}' for rule in range(5))}}}\n"
-            for number, name in enumerate(fields)
-        )
-        rule = correlation("temporal", f"[{listed}]", f"[{entries}]", condition="null", more=f"  aliases:\n{aliases}")
-    else:
-        fields = [f"n{number:02}".ljust(4_992, "x") for number in range(100)]
-        rule = correlation("temporal", f"[{listed}]", condition="null", extra=f"fields: [{', '.join(fields)}]\n")
-    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
-        _backend(ProcessingItem(seen)).convert(collection(*rules, rule), "yara_l")
-    assert str(excinfo.value) == (
-        "The YARA-L rule would be longer than the 1,000,000 characters SecOps accepts in a rule, because it writes the "
-        "correlation rule's group-by fields and its own fields for each event: use fewer fields or fewer rules"
-    )
-    looked_up = 3 if of_group_by else 2
-    assert seen.names == [f"login{number}" for number in (*range(5), *range(looked_up))]
-
-
-def test_names_that_rules_sharing_an_event_repeat_are_counted_once():
-    # 500,000 characters of names for each of three rules, written once.
-    names = [f"n{number:02}".ljust(4_992, "x") for number in range(100)]
-    rules = [_numbered(number) for number in range(3)]
-    rule = correlation(rules="[login0, login1, login2]", extra=f"fields: [{', '.join(names)}]\n")
+    names = [f"n{number:02}".ljust(4_992, "x") for number in range(99)] + ["n99".ljust(4_972 + more, "x")]
+    listed = ", ".join(f"login{number}" for number in range(20))
+    rule = correlation(rules=f"[{listed}]", extra=f"fields: [{', '.join(names)}]\n")
+    rules = collection(*(_numbered(number) for number in range(20)), rule)
+    backend = _backend(ProcessingItem(seen), collect_errors=True)
+    converted = backend.convert(rules, "yara_l")
+    base_names = [f"login{number}" for number in range(20)]
+    if more:
+        assert converted == []
+        assert [str(error) for _, error in backend.errors] == [_too_much_to_look_up("10,000,020", "20", "10,000,000")]
+        assert seen.names == base_names
+        return
     one = f"(({LOGIN_TYPES}) AND ({LOGIN_QUERY}))"
-    [converted] = new_backend().convert(collection(*rules, rule), "yara_l")
     # Not a comparison pytest would explain, which takes long for half a million characters.
-    same = converted == expected_rule(
-        [f"({one} OR {one} OR {one})", GROUP_LINE],
-        "#event1 >= 10",
-        meta=[f'fields = "{", ".join(f"$event1.{name}" for name in names)}"'],
-    )
+    same = converted == [
+        expected_rule(
+            [f"({' OR '.join([one] * 20)})", GROUP_LINE],
+            "#event1 >= 10",
+            meta=[f'fields = "{", ".join(f"$event1.{name}" for name in names)}"'],
+        )
+    ]
     assert same
+    assert seen.names == [*base_names, *base_names, None]
+
+
+@pytest.mark.parametrize("limit", [118, 117])
+def test_an_alias_counts_as_the_field_it_names_in_each_rule(monkeypatch: pytest.MonkeyPatch, limit: int):
+    # With "$event1." in front, a is principal.ip (20) in login and target.port (19) in network, and so on:
+    # login: 20 for a and b together, 19 for the condition's field and 20 for the correlation rule's own.
+    # network: 19 for a, 20 for b and 20 for its own; the condition's field is the same as a's.
+    monkeypatch.setattr("sigma.backends.secops.secops.MAX_LOOK_UP_CHARACTERS", limit)
+    aliases = (
+        "  aliases:\n    a: {login: principal.ip, network: target.port}\n"
+        "    b: {login: principal.ip, network: principal.ip}\n"
+    )
+    rule = correlation(
+        "value_count",
+        "[login, network]",
+        "[a, b]",
+        condition="{gte: 3, field: target.port}",
+        more=aliases,
+        extra="fields: [src.hostname, src.hostname]\n",
+    )
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
+        new_backend().convert(collection(LOGIN, NETWORK, rule), "yara_l")
+    accepted = (
+        "The group-by field 'a' is a different UDM field in different rules (principal.ip in 'login' and target.port "
+        "in 'network'), and value_count looks at the events of all its rules together, so it needs one field"
+    )
+    assert str(excinfo.value) == (accepted if limit == 118 else _too_much_to_look_up("118", "2", "117"))
+
+
+def test_a_temporal_rule_whose_fields_are_too_much_text_is_refused_for_its_length():
+    # The names, with "$event1." in front, have 500,000 characters for each of two rules, and meta: has them all.
+    names = [f"n{number:02}".ljust(4_992, "x") for number in range(100)]
+    rule = correlation("temporal", "[login, network]", condition="null", extra=f"fields: [{', '.join(names)}]\n")
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
+        new_backend().convert(collection(LOGIN, NETWORK, rule), "yara_l")
+    written = [f"$event{event}.{name}" for event in (1, 2) for name in names]
+    whole = expected_rule(
+        [*LOGIN_EVENTS, *for_event(2, NETWORK_TYPES, NETWORK_QUERY, GROUP_LINE)],
+        "$event1 and $event2",
+        meta=[f'fields = "{", ".join(written)}"'],
+    )
+    assert str(excinfo.value).startswith(
+        f"The YARA-L rule is {len(whole):,} characters long, more than the 1,000,000 characters SecOps accepts in a "
+        "rule. "
+    )
 
 
 # Steps after which the run doesn't show what became of each name
@@ -516,6 +559,10 @@ class _Fields(PreprocessingTransformation):
         rule.fields = self.change(rule.fields)
 
 
+GONE = (
+    "The group-by field 'a' (in the rule 'login') can't be found after the pipeline ran: a step drops the name from "
+    "the rule's list of fields, or moves it to another place there"
+)
 KNOWN = {name: name for name in ("metadata.product_event_type", "DestinationPort", "principal.ip", "target.ip")}
 
 
@@ -578,6 +625,7 @@ def test_each_name_keeps_its_own_field():
         pytest.param(lambda: _Fields(lambda names: names * 2), id="repeated"),
         pytest.param(lambda: _Fields(lambda names: names[:-1]), id="without-the-last"),
         pytest.param(lambda: _Fields(lambda names: [name for name in names if name in KNOWN]), id="only-known-names"),
+        pytest.param(lambda: _function(lambda name: KNOWN.get(name, name.title())), id="title-case"),
     ],
 )
 def test_a_step_that_changes_the_list_of_fields_as_a_whole_is_refused(step: Callable[[], Any], group_by: str):
@@ -587,10 +635,32 @@ def test_a_step_that_changes_the_list_of_fields_as_a_whole_is_refused(step: Call
         _backend(ProcessingItem(seen), _for_base_rules(step())).convert(collection(LOGIN, NETWORK, rule), "yara_l")
     assert str(excinfo.value) == (
         "The correlation rule's fields can't be looked up in the rule 'login', because a step of the processing "
-        "pipeline changes the rule's list of fields as a whole (it sorts, drops, replaces or repeats names), so the "
-        "SecOps backend can't tell which name became which field"
+        "pipeline changes the rule's list of fields as a whole (it sorts, drops, replaces or repeats names, or renames "
+        "every name), so the SecOps backend can't tell which name became which field"
     )
     assert seen.names == ["login", "network", "login"]
+
+
+def test_the_error_names_the_rule_whose_fields_a_step_changes():
+    step = ProcessingItem(
+        SetFieldTransformation(["target.hostname"]),
+        rule_conditions=[LogsourceCondition(category="network_connection")],
+    )
+    rule = correlation("temporal", "[login, network]", condition="null")
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        _backend(step).convert(collection(LOGIN, NETWORK, rule), "yara_l")
+    assert str(excinfo.value) == (
+        "The correlation rule's fields can't be looked up in the rule 'network', because a step of the processing "
+        "pipeline changes the rule's list of fields as a whole (it sorts, drops, replaces or repeats names, or renames "
+        "every name), so the SecOps backend can't tell which name became which field"
+    )
+
+
+def test_a_step_that_moves_a_name_past_the_markers_is_refused():
+    step = _Fields(lambda names: sorted(names, key=lambda name: name not in KNOWN))
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
+        _backend(_for_base_rules(step)).convert(collection(LOGIN, correlation()), "yara_l")
+    assert str(excinfo.value) == GONE.replace("'a'", "'principal.ip'")
 
 
 def test_a_step_that_refuses_unknown_names_is_refused_with_the_reason():
@@ -604,6 +674,12 @@ def test_a_step_that_refuses_unknown_names_is_refused_with_the_reason():
         "pipeline refuses field names it doesn't know. The SecOps backend puts marker names of its own between the "
         "fields it looks up, and the step refused one: Field 'secops_field_lookup_marker_<token>_end_' does not have "
         "a mapping in strict mode."
+    )
+    cause = error.__cause__
+    assert type(cause) is SigmaTransformationError
+    assert str(error).endswith(f": {cause}")
+    assert re.sub("[0-9a-f]{32}", "<token>", str(cause)) == (
+        "Field 'secops_field_lookup_marker_<token>_end_' does not have a mapping in strict mode."
     )
     assert seen.names == ["login", "login"]
 
@@ -626,14 +702,14 @@ def test_an_error_of_another_kind_isnt_hidden_and_names_the_look_up():
 @pytest.mark.parametrize(
     ("group_by", "error"),
     [
-        ("[a, b]", "The group-by field 'a' (in the rule 'login') is removed by the pipeline"),
+        ("[a, b]", GONE),
         (
             "[b, a]",
             "The group-by field 'b' (in the rule 'login') maps to several fields (principal.ip, target.ip), and only "
             "one can be used",
         ),
         # Two results for two names, but not one each.
-        ("[principal.ip, a, b]", "The group-by field 'a' (in the rule 'login') is removed by the pipeline"),
+        ("[principal.ip, a, b]", GONE),
     ],
 )
 def test_a_dropped_name_and_a_name_with_two_fields_arent_mistaken_for_each_other(group_by: str, error: str):
@@ -727,3 +803,32 @@ def test_a_correlation_rule_refused_before_the_pipeline_ran_can_be_converted_aft
     assert backend.convert(rules, "yara_l") == []
     correlation_of(rules).group_by = ["principal.ip"]
     assert backend.convert_correlation_rule(correlation_of(rules), "yara_l") == [CORRELATED]
+
+
+def test_a_correlation_rule_refused_for_its_method_can_be_converted():
+    # pySigma refuses the method before it runs the pipeline on the correlation rule.
+    rules = collection(LOGIN, correlation())
+    backend = new_backend()
+    backend.convert_rule(rules.rules[0], "yara_l")
+    rule = correlation_of(rules)
+    with pytest.raises(SigmaConversionError, match="Correlation method 'bogus' is not supported"):
+        backend.convert_correlation_rule(rule, "yara_l", method="bogus")
+    assert backend.convert_correlation_rule(rule, "yara_l") == [CORRELATED]
+
+
+def test_a_correlation_rule_whose_conversion_failed_after_the_pipeline_ran_is_refused():
+    def fail(*_: Any) -> Any:
+        raise SigmaTransformationError("stopped")
+
+    rules = collection(LOGIN, correlation())
+    backend = new_backend()
+    backend.convert_rule(rules.rules[0], "yara_l")
+    rule = correlation_of(rules)
+    with pytest.raises(SigmaTransformationError, match="stopped"):
+        backend.convert_correlation_rule(rule, "yara_l", callback=fail)
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        backend.convert_correlation_rule(rule, "yara_l")
+    assert str(excinfo.value) == (
+        "The correlation rule has been converted before, which renamed its fields, so it can't be converted again: "
+        "load the rule file again for each conversion"
+    )

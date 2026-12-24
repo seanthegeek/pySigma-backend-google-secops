@@ -250,8 +250,8 @@ condition's `field`) must be the same UDM field in every base rule.
   rule, except the group-by fields, which are in every result. In a rule with several events, a variable's name ends
   with its event, such as `_event2`. The `meta:` `fields` line lists only the correlation rule's own fields. Only the
   first 100 of them (a repeated name counts once) are mapped to UDM fields. Any others stay at the end of the `meta:`
-  line as the rule names them, without `$event1.`, and aren't in `outcome:`. The
-  field kinds that can be written, and the limit of 20 outcome variables, are as for any rule (see
+  line as the rule names them, without `$event1.`, and aren't in `outcome:`. The field kinds
+  that can be written, and the limit of 20 outcome variables, are as for any rule (see
   [Usage](usage.md#yara-l-rule-layout)).
 
 ## What is refused
@@ -263,6 +263,8 @@ Each of these raises an error that says why:
 - a `temporal` or `temporal_ordered` condition with `or`, `not`, or "at least N" of the rules (see
   [issue #173](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/173));
 - no `group-by`, more than 20 `group-by` entries, or an entry whose name is longer than 58 characters;
+- field names (in `group-by`, the condition's `field` and the first 100 of `fields`) with more than 10,000,000
+  characters in all, counting each name once for each base rule with `$event1.` in front;
 - a correlation of correlations, the same rule listed twice, or an `event_types` key on the correlation rule (set it
   on the base rules);
 - a base rule that failed to convert or has no query, or whose query a conversion callback changed;
@@ -286,8 +288,8 @@ copy. It puts marker names between them, so it can tell what each name became. F
 do for the base rule. These steps can't be used on the base rules of a correlation rule, and the error names the base
 rule:
 
-- a step that changes the `fields` list as a whole, such as pySigma's `set_field`, or one that sorts the names or drops
-  repeated ones;
+- a step that changes the `fields` list as a whole, such as pySigma's `set_field`, or one that sorts the names, drops
+  repeated ones or renames every name (for example, to title case);
 - a step that raises an error for a name it doesn't know, such as a field mapping with `strict: true` for every field.
   A step of your own that raises something other than a pySigma error, such as a `KeyError`, ends the conversion with
   that error, which shows a name that starts with `secops_field_lookup_marker`.

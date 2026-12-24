@@ -38,7 +38,13 @@ from sigma.exceptions import (
 )
 from sigma.pipelines.secops.field_types import INTEGER_MAXIMUMS, INTEGER_MINIMUMS, UDMFieldType, udm_field_type
 from sigma.pipelines.secops.postprocessing import YaraLPostprocessingTransformation
-from sigma.pipelines.secops.yara_l_sections import AGGREGATES, check_group_name, whole_number_text, window_text
+from sigma.pipelines.secops.yara_l_sections import (
+    AGGREGATES,
+    MAX_RULE_CHARACTERS,
+    check_group_name,
+    whole_number_text,
+    window_text,
+)
 from sigma.rule import SigmaRule
 
 TEMPORAL_TYPES = frozenset({SigmaCorrelationType.TEMPORAL, SigmaCorrelationType.TEMPORAL_ORDERED})
@@ -67,6 +73,10 @@ every rule the correlation rule refers to."""
 MAX_LOOKED_UP_FIELDS = 100
 """How many of a correlation rule's own fields are looked up in each rule it refers to, for the same reason. The others
 are written in the meta: "fields" line as the rule names them."""
+
+MAX_LOOK_UP_CHARACTERS = 10 * MAX_RULE_CHARACTERS
+"""The most characters the names to look up may have, added up over all the rules a correlation rule refers to. This is
+the backend's own limit too, because each name is looked up again in each rule."""
 
 # What each operator of a condition asks of a count.
 _COMPARE: Mapping[SigmaCorrelationConditionOperator, Callable[[int, int], bool]] = MappingProxyType(
@@ -425,7 +435,10 @@ def _checked_udm_field(use: FieldUse, names: Sequence[str], udm_schema: dict[str
             f"{described} maps to several fields ({', '.join(names)}), and only one can be used"
         )
     if not names:
-        raise SigmaFeatureNotSupportedByBackendError(f"{described} is removed by the pipeline")
+        raise SigmaFeatureNotSupportedByBackendError(
+            f"{described} can't be found after the pipeline ran: a step drops the name from the rule's list of fields, "
+            "or moves it to another place there"
+        )
     name = names[0]
     alias = name.removeprefix(_GROUPED_PREFIX)
     members = udm_schema["GroupedFields"].get(alias)
