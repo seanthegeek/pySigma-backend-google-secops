@@ -158,7 +158,7 @@ field from the record type name with the same numbers. Whether parsers for other
 
 Sigma rules write Sysmon's `Hashes` values as `ALGO=value` (`MD5=09D2...`, `IMPHASH=AAAA`), and some as `ALGO|value`.
 UDM keeps each digest alone in a field for its algorithm, so the pipeline removes the prefix from the values of every
-field mapped to the grouped field `hash` (`Hashes`, `md5`, `sha1`, `sha256`, `sha512`, and `hash` or
+field mapped to the grouped field `hash` (`Hashes`, `md5`, `sha1`, `sha256`, and `hash` or
 `grouped.hash` written directly) ([#110](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/110)):
 
 | Rule | Query (`prepend_metadata=False`) |
@@ -170,11 +170,14 @@ field mapped to the grouped field `hash` (`Hashes`, `md5`, `sha1`, `sha256`, `sh
 | `Hashes: ['MD5=aa', 'IMPHASH=bb']` | `(hash = "aa" nocase OR target.process.file.file_metadata.pe.import_hash = "bb" nocase)` |
 
 - `MD5=`, `SHA1=`, `SHA256=` and `IMPHASH=`, in any case, are removed, and the wildcards that `|contains`,
-  `|startswith` and `|endswith` add are kept. Any other `ALGO=` prefix, such as `SHA512=`, is an error that names
-  the algorithm, because UDM has no field for that digest. So is a value with nothing after its prefix. The Sigma
-  field `sha512` maps to `hash`, so its values are compared with fields that hold MD5, SHA1 and SHA256 digests
-  ([#158](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/158)).
-- `ALGO|value` keeps the part after the last `|`, whatever the text before it.
+  `|startswith` and `|endswith` add are kept. Any other `ALGO=` prefix, such as `FOO=`, is an error that names
+  the algorithm. So is a value with nothing after its prefix.
+- `ALGO|value` keeps the part after the last `|`, whatever the text before it, unless that text is `SHA512`.
+- `hash` covers only MD5, SHA1 and SHA256 fields, so a search for SHA-512 there is an error
+  ([#158](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/158)): a `SHA512=` or `SHA512|`
+  prefix, in any case, and a value of 128 hexadecimal digits, the length of a SHA-512 digest, with or without `*`
+  before and after them, also after another prefix such as `MD5=` is removed. An import hash (`IMPHASH=`, below)
+  goes to its own field and isn't checked for its length. See [SHA-512](#sha-512).
 - An `IMPHASH` value goes to `target.process.file.file_metadata.pe.import_hash`, as do the values of the Sigma
   fields `imphash` and `Imphash` (the field mappings send them there), because Google's
   [WINDOWS_SYSMON parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)
@@ -183,14 +186,43 @@ field mapped to the grouped field `hash` (`Hashes`, `md5`, `sha1`, `sha256`, `sh
   ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). A list that mixes import hashes
   with other hashes becomes two conditions joined with `OR` (with `|all`, joined with `AND`; negated, the other way
   round). On `imphash` and `Imphash` the prefixes are removed as on `Hashes`: `IMPHASH=`, and with `|` the text before
-  the last `|`, which is removed without an error unless it names MD5, SHA1 or SHA256. A prefix that names MD5, SHA1
-  or SHA256, with `=` or `|`, is an error, because the field holds only import hashes, and so is any other `ALGO=`
-  prefix, as on `Hashes`.
+  the last `|`, which is removed without an error unless it names MD5, SHA1, SHA256 or SHA512. A prefix that names
+  one of those four, with `=` or `|`, is an error, because the field holds only import hashes, and so is any other
+  `ALGO=` prefix, as on `Hashes`.
 - A regular expression (`|re`), a number, `null` and `|exists` are left as they are, and so are the values of
   `|windash` and `|base64offset`, which keep their prefix: `Hashes|windash: 'MD5=-abc'` is compared with
-  `"MD5=-abc"`, and `|base64offset` encodes the prefix with the rest.
+  `"MD5=-abc"`, and `|base64offset` encodes the prefix with the rest. None of these is checked for SHA-512, and
+  neither is a value that `|expand` fills in.
 
 In YARA-L, the prefix also chooses the members of `hash` the value is compared with: `MD5=` the four `md5` fields,
 `SHA1=` the four `sha1` fields and `SHA256=` the five `sha256` fields. A value without a prefix of only hexadecimal
 digits and no wildcards is told by its length: 32 for MD5, 40 for SHA1 and 64 for SHA256. Any other value is compared
 with all 13 members. See [Grouped fields](grouped-fields.md).
+
+### SHA-512
+
+The Sigma field `sha512` isn't mapped to a UDM field, so a rule that matches on it is an error. UDM has `sha512`
+fields, but of Google's 843 default parser pages (read 2026-12-24), only the
+[OCSF parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/ocsf) names one,
+`principal.process.file.sha512`. If the parser of your log source fills a `sha512` field, there are two ways to
+search it:
+
+- Write the UDM field in the rule, such as `principal.process.file.sha512`.
+- Keep `sha512` in the rule, and map it with a processing pipeline of your own that runs before `secops_udm`. Its
+  `priority` must be lower than 20, the priority of `secops_udm`. Save this as `sha512.yml`:
+
+```yaml
+name: Map sha512 to the UDM field the parser fills
+priority: 10
+transformations:
+  - id: sha512_to_udm_field
+    type: field_name_mapping
+    mapping:
+      sha512: principal.process.file.sha512
+```
+
+Then convert with both pipelines:
+
+```bash
+sigma convert -t secops -p sha512.yml -p secops_udm rule.yml
+```

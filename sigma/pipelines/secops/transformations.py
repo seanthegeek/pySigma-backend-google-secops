@@ -91,6 +91,14 @@ class SetPrependMetadataTransformation(Transformation):
 
 # An algorithm prefix written ALGO=value: ASCII letters and digits, then "=" (#110).
 _HASH_PREFIX = re.compile(r"([A-Za-z0-9]+)=")
+# The text of a value as long as a SHA-512 digest: 128 ASCII hex digits (#158).
+_SHA512_DIGITS = re.compile(r"[0-9A-Fa-f]{128}")
+# How every error about searching for SHA-512 ends. UDM has sha512 fields, but the grouped field hash has none (#158).
+_SEARCH_FOR_SHA512 = (
+    "To search for SHA-512, write the UDM field that the log source's parser fills, such as "
+    "principal.process.file.sha512"
+)
+_HASH_HAS_NO_SHA512 = f"the grouped field hash covers only MD5, SHA1 and SHA256 fields. {_SEARCH_FOR_SHA512}"
 # The most characters of a rule's text an error message about a hash value repeats.
 _SHOWN_CHARACTERS = 64
 
@@ -100,6 +108,31 @@ def _shown(text: str) -> str:
     return repr(text) if len(text) <= _SHOWN_CHARACTERS else repr(text[:_SHOWN_CHARACTERS]) + "..."
 
 
+def _sha512_prefix_error(
+    value: SigmaString, name: str, source: SigmaRuleLocation | None, import_hash: bool
+) -> SigmaFeatureNotSupportedByBackendError:
+    """The error for a value whose prefix, name in any case followed by "=" or "|", names SHA-512."""
+    reason = (
+        f"its field, {IMPORT_HASH_FIELD}, holds only import hashes (IMPHASH). {_SEARCH_FOR_SHA512}"
+        if import_hash
+        else _HASH_HAS_NO_SHA512
+    )
+    return SigmaFeatureNotSupportedByBackendError(
+        f"The hash value {_shown(str(value))} names the algorithm {_shown(name)}, but {reason}", source=source
+    )
+
+
+def _is_sha512_length(parts: list) -> bool:
+    """Whether parts are 128 hex digits, with nothing but * wildcards before or after them."""
+    start, end = 0, len(parts)
+    while start < end and parts[start] == SpecialChars.WILDCARD_MULTI:
+        start += 1
+    while end > start and parts[end - 1] == SpecialChars.WILDCARD_MULTI:
+        end -= 1
+    middle = parts[start:end]
+    return all(isinstance(part, str) for part in middle) and _SHA512_DIGITS.fullmatch("".join(middle)) is not None
+
+
 def _stripped_hash_value(value: SigmaString, source: SigmaRuleLocation | None, import_hash: bool) -> SigmaString:
     """value without its algorithm prefix, with the algorithm recorded on it; value itself when it has no prefix.
 
@@ -107,11 +140,16 @@ def _stripped_hash_value(value: SigmaString, source: SigmaRuleLocation | None, i
     |cased and the escaping of a literal * or ?. In order:
 
     - ALGO|value: everything up to the last "|" is removed. The algorithm is recorded when the text before it is
-      MD5, SHA1, SHA256 or IMPHASH in any case; any other text is removed without an error, as it always was.
+      MD5, SHA1, SHA256 or IMPHASH in any case. When that text is SHA512 in any case, the value raises
+      SigmaFeatureNotSupportedByBackendError. Any other text is removed without an error, as it always was.
     - ALGO=value at the start, after any leading * wildcards: MD5, SHA1, SHA256 or IMPHASH in any case is removed
       and recorded. Any other letters and digits before "=" (SHA512=, FOO=) raise
-      SigmaFeatureNotSupportedByBackendError naming them: UDM has no field for that algorithm's digest, so the
-      value could never match.
+      SigmaFeatureNotSupportedByBackendError naming them: no field the value would be compared with holds that
+      algorithm's digest.
+
+    A value of the hash field also raises when what is left to search for is 128 hex digits, with nothing but *
+    wildcards around them: that is the length of a SHA-512 digest, and hash covers only MD5, SHA1 and SHA256 fields.
+    An import hash (IMPHASH) isn't checked, because it goes to its own field.
 
     A value with no text left after the prefix raises too, because only wildcards would be left to write; a
     placeholder (|expand) counts as text, because a later step fills it in.
@@ -131,8 +169,11 @@ def _stripped_hash_value(value: SigmaString, source: SigmaRuleLocation | None, i
             before, _, after = part.rpartition("|")
             prefix = [p for p in parts[lead:i] if isinstance(p, str)]
             name = "".join([*prefix, before]).lower()
-            if len(prefix) == i - lead and name in KNOWN_ALGORITHMS:
-                algorithm = name
+            if len(prefix) == i - lead:
+                if name == "sha512":
+                    raise _sha512_prefix_error(value, "".join([*prefix, before]), source, import_hash)
+                if name in KNOWN_ALGORITHMS:
+                    algorithm = name
             parts = parts[:lead] + ([after] if after else []) + parts[i + 1 :]
             changed = True
             break
@@ -141,6 +182,8 @@ def _stripped_hash_value(value: SigmaString, source: SigmaRuleLocation | None, i
         match = _HASH_PREFIX.match(first)
         if match is not None:
             name = match[1].lower()
+            if name == "sha512":
+                raise _sha512_prefix_error(value, match[1], source, import_hash)
             if name not in KNOWN_ALGORITHMS:
                 raise SigmaFeatureNotSupportedByBackendError(
                     f"The hash value {_shown(str(value))} names the algorithm {_shown(match[1])}, which the SecOps "
@@ -152,6 +195,12 @@ def _stripped_hash_value(value: SigmaString, source: SigmaRuleLocation | None, i
             rest = first[match.end() :]
             parts = parts[:lead] + ([rest] if rest else []) + parts[lead + 1 :]
             changed = True
+    if not import_hash and algorithm != IMPHASH and _is_sha512_length(parts):
+        raise SigmaFeatureNotSupportedByBackendError(
+            f"The hash value {_shown(str(value))} has 128 hex digits to search for, the length of a SHA-512 digest, "
+            f"but {_HASH_HAS_NO_SHA512}",
+            source=source,
+        )
     if not changed:
         return value
     if import_hash and algorithm is not None and algorithm != IMPHASH:
@@ -230,12 +279,12 @@ class RemoveHashAlgoFromValueTransformation(DetectionItemTransformation):
     """Removes the algorithm prefix from each string value of a hash field, and sends import hashes to their field.
 
     The pipeline applies this to the field named hash, the grouped alias the common mappings give Hashes, md5,
-    sha1, sha256 and sha512 (and grouped.hash, which an earlier step renames to hash). Each string value
-    goes through _stripped_hash_value, which removes ALGO|value and ALGO=value prefixes, records MD5, SHA1, SHA256
-    and IMPHASH on the value (hashes.py) and rejects any other ALGO= prefix. Values that aren't strings (a |re
-    pattern, a number, null, exists, and the expansions of |windash and |base64offset) are left as they are, so an
-    expansion keeps its prefix: Hashes|windash: 'MD5=-abc' is compared with "MD5=-abc", and |base64offset encodes
-    the prefix with the rest.
+    sha1 and sha256 (and grouped.hash, which an earlier step renames to hash). Each string value goes through
+    _stripped_hash_value, which removes ALGO|value and ALGO=value prefixes, records MD5, SHA1, SHA256 and IMPHASH on
+    the value (hashes.py), and rejects any other ALGO= prefix, a SHA512| prefix and a value of 128 hex digits. Values
+    that aren't strings (a |re pattern, a number, null, exists, and the expansions of |windash and |base64offset) are
+    left as they are, so an expansion keeps its prefix: Hashes|windash: 'MD5=-abc' is compared with "MD5=-abc", and
+    |base64offset encodes the prefix with the rest.
 
     A value recorded as IMPHASH goes to the field IMPORT_HASH_FIELD (hashes.py), because Google's WINDOWS_SYSMON
     parser writes the IMPHASH value of Hashes there and the hash alias has no import hash member (#110). When
@@ -247,8 +296,8 @@ class RemoveHashAlgoFromValueTransformation(DetectionItemTransformation):
     Imphash to the same field (mappings.py).
 
     The pipeline also applies this to IMPORT_HASH_FIELD itself (where imphash and Imphash are mapped, or written
-    directly). There an IMPHASH= or IMPHASH| prefix is removed, a prefix that names MD5, SHA1 or SHA256 raises
-    SigmaFeatureNotSupportedByBackendError, and the item keeps its field.
+    directly). There an IMPHASH= or IMPHASH| prefix is removed, a prefix that names MD5, SHA1, SHA256 or SHA512
+    raises SigmaFeatureNotSupportedByBackendError, and the item keeps its field.
     """
 
     def apply_detection_item(self, detection_item: SigmaDetectionItem) -> SigmaDetection | None:

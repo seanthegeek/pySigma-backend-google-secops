@@ -86,9 +86,7 @@ def test_the_members_by_algorithm():
         (f"Hashes: '{MD5[:-1]}g'", None, f'"{MD5[:-1]}g" nocase'),
         (f"Hashes|contains: '{MD5}'", None, f"/{MD5}/ nocase"),
         (f"Hashes|re: '{MD5}'", None, f"/{MD5}/"),
-        ("Hashes: 'SHA512|aa'", None, '"aa" nocase'),
-        # A SHA512 digest is 128 hex digits; no member holds one.
-        (f"Hashes: '{SHA256 * 2}'", None, f'"{SHA256 * 2}" nocase'),
+        ("Hashes: 'FOO|aa'", None, '"aa" nocase'),
         # A wildcard inside the text before "|" means it doesn't name an algorithm; the text is still removed.
         ("Hashes: 'M*D5|aa'", None, '"aa" nocase'),
     ],

@@ -19,9 +19,9 @@ the bundled schema lists them:
 | `process_id` | `principal.process.parent_process.pid`, `principal.process.parent_process.product_specific_process_id`, `principal.process.pid`, `principal.process.product_specific_process_id`, `target.process.parent_process.pid`, `target.process.parent_process.product_specific_process_id`, `target.process.pid`, `target.process.product_specific_process_id` |
 | `user` | `about.user.userid`, `observer.user.userid`, `principal.user.user_display_name`, `principal.user.userid`, `principal.user.windows_sid`, `src.user.userid`, `target.user.user_display_name`, `target.user.userid`, `target.user.windows_sid` |
 
-The common field mappings send several Sigma fields to a grouped field, for example `Hashes`, `md5`, `sha1`,
-`sha256` and `sha512` to `hash`, and `ComputerName`, `User` and `IpAddress` to `hostname`, `user` and
-`ip` (see [Field mappings](field-mappings.md)).
+The common field mappings send several Sigma fields to a grouped field, for example `Hashes`, `md5`, `sha1` and
+`sha256` to `hash`, and `ComputerName`, `User` and `IpAddress` to `hostname`, `user` and `ip` (see
+[Field mappings](field-mappings.md)).
 
 ## The default format (UDM search)
 
@@ -91,7 +91,8 @@ On `hash`, a value whose algorithm the backend can tell goes only to the members
 `sha1` and five `sha256` fields. The algorithm comes from the value's `MD5=`, `SHA1=` or `SHA256=` prefix, or, for a
 value of only hexadecimal digits without wildcards, from its length (32, 40 or 64). Any other value goes to all 13
 members. An `IMPHASH=` value, and the Sigma fields `imphash` and `Imphash`, go to
-`target.process.file.file_metadata.pe.import_hash` in both formats. The
+`target.process.file.file_metadata.pe.import_hash` in both formats. A search for SHA-512 on `hash`, such as a value
+of 128 hexadecimal digits, is an error. The
 [Hashes section of Field values](field-values.md#hashes) has the details. This assumes a digest of one algorithm is
 never stored in another algorithm's field.
 

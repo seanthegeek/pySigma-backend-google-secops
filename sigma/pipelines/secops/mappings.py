@@ -41,7 +41,9 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             "md5": "hash",
             "sha1": "hash",
             "sha256": "hash",
-            "sha512": "hash",
+            # sha512 isn't mapped (#158): hash covers no sha512 field, and of the 843 parser pages Google's default
+            # parser list links to (read 2026-12-24), only OCSF's names a UDM one, principal.process.file.sha512
+            # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/ocsf).
             # The grouped hash field has no import hash member; Google's WINDOWS_SYSMON parser writes the import hash
             # to IMPORT_HASH_FIELD (hashes.py, #110). Imphash is how Sysmon and SigmaHQ spell the field.
             "imphash": IMPORT_HASH_FIELD,

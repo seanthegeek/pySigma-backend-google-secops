@@ -423,22 +423,24 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      `dns_record_types` in `mappings.py`, #98). It handles other values as step 8 does, because both are subclasses of
      `_ConvertNamesToNumbersTransformation`;
   10. converts enum values;
-  11. in string values of the field `hash` (mapped from `Hashes`, `md5`, `sha1`, `sha256` and `sha512`, or written
+  11. in string values of the field `hash` (mapped from `Hashes`, `md5`, `sha1` and `sha256`, or written
      as `hash` or `grouped.hash`), removes the algorithm prefix (`RemoveHashAlgoFromValueTransformation`,
      #110), working on the value's parts so wildcards, `|cased` and escapes are kept (#15): `ALGO|value` keeps the
      part after the last `|`, and `MD5=`, `SHA1=`, `SHA256=` and `IMPHASH=` (any case, after any leading `*`) are
      removed. The algorithm (MD5, SHA1, SHA256 or IMPHASH, from either form) is recorded on the value as a plain
      attribute (`with_hash_algorithm` in `hashes.py`). Any other `ALGO=` prefix, and a value with nothing left after
      its prefix (a `|expand` placeholder counts as something after it), raise
-     `SigmaFeatureNotSupportedByBackendError`; the error repeats at most 64 characters of the value. The Sigma field
-     `sha512` maps to `hash` (#158). Values that aren't strings (`|re`, numbers, `null`,
+     `SigmaFeatureNotSupportedByBackendError`; the error repeats at most 64 characters of the value. `hash` covers no
+     sha512 field, so a `SHA512=` or `SHA512|` prefix raises too, and so does a `hash` value, not an import hash,
+     that leaves 128 hex digits to search for with only `*` around them (#158). The Sigma field `sha512` isn't mapped
+     to any UDM field. Values that aren't strings (`|re`, numbers, `null`,
      `|exists`) are left alone (#87, #95). An IMPHASH value goes to `IMPORT_HASH_FIELD`
      (`target.process.file.file_metadata.pe.import_hash`, from Google's WINDOWS_SYSMON parser page; #55 M6): an item
      of only import hashes is renamed, and a mixed one is split in two, joined with OR (AND for `|all`, swapped for
      `|neq`). This step decides where an `IMPHASH=` value goes, in both formats; the field mappings (step 5) send
      the Sigma fields `imphash` and `Imphash` to the same field. The step also runs on `IMPORT_HASH_FIELD` itself,
-     where it removes an `IMPHASH=` or `IMPHASH|` prefix, rejects a prefix naming MD5, SHA1 or SHA256 (and any
-     unknown `ALGO=`), and never moves or splits the item.
+     where it removes an `IMPHASH=` or `IMPHASH|` prefix, rejects a prefix naming MD5, SHA1, SHA256 or SHA512
+     (and any unknown `ALGO=`), and never moves or splits the item.
 
   When `prepend_metadata` is true (the default), a postprocessing step adds `metadata.event_type = ...` in front of
   each query, joined to it with AND: `metadata.event_type = "PROCESS_LAUNCH" AND <query>`. Several event types are
@@ -1068,7 +1070,7 @@ These rules come from bugs that reviews found in this package.
   `_RULE_NAME_OTHER_CHARS` and `_ATTACK_TECHNIQUE` in `sigma/pipelines/secops/postprocessing.py`, `_EVENT_VARIABLE`,
   `_FIELD_NAME`, `_VARIABLE_NAME`, `_VARIABLE_NAME_OTHER_CHARS`, `_TIMESPAN`, the match window that `match_line`
   checks and the event-type condition that `is_event_type_condition` builds from an event variable in
-  `sigma/pipelines/secops/yara_l_sections.py`, `_PLAIN_NUMBER` and `_HASH_PREFIX` in
+  `sigma/pipelines/secops/yara_l_sections.py`, `_PLAIN_NUMBER`, `_HASH_PREFIX` and `_SHA512_DIGITS` in
   `sigma/pipelines/secops/transformations.py`, and `_INTEGER_TEXT` and `_DECIMAL_TEXT` in
   `sigma/backends/secops/secops.py`.
 - **Escaping:** the code that writes text from a rule's values into the query, all in
