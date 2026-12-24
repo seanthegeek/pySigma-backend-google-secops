@@ -8,12 +8,13 @@ whole error message.
 import copy
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from sigma.correlations import (
     CorrelationConditionAND,
+    CorrelationConditionOR,
     SigmaCorrelationConditionOperator,
     SigmaCorrelationFieldAlias,
     SigmaCorrelationFieldAliases,
@@ -283,6 +284,24 @@ def test_values_like_variables_and_comments_in_the_second_rule_stay_as_they_are(
             SigmaRuleReference(5),  # pyright: ignore[reportArgumentType]  # wrong on purpose
             "The condition has a SigmaRuleReference, which isn't a rule name",
         ),
+        *(
+            (
+                CorrelationConditionOR([SigmaRuleReference("login"), SigmaRuleReference(name)]),
+                "The condition doesn't name the same rules as the correlation rule's rules",
+            )
+            for name in ("$event2", "!network", "network\n    $event9", "Network", "")
+        ),
+        (
+            CorrelationConditionOR([SigmaRuleReference("login"), cast(Any, "$event2")]),
+            "The condition has a str, which isn't a rule name",
+        ),
+        (
+            CorrelationConditionAND(
+                [SigmaRuleReference("login"), SigmaRuleReference("network"), CorrelationConditionOR([])]
+            ),
+            "The condition has an 'or' that joins no rules",
+        ),
+        (CorrelationConditionAND([]), "The condition doesn't name the same rules as the correlation rule's rules"),
     ],
 )
 def test_a_temporal_condition_changed_after_the_rule_was_read_is_refused(parsed: Any, error: str):
@@ -297,6 +316,16 @@ def test_a_deeply_nested_condition_is_read():
         parsed = CorrelationConditionAND([parsed, SigmaRuleReference("network")])
     assert _convert_temporal(lambda rule: setattr(rule.condition, "_parsed", parsed)) == _convert_temporal(
         lambda rule: None
+    )
+
+
+def test_a_deeply_nested_or_is_read():
+    parsed: Any = SigmaRuleReference("login")
+    for _ in range(5000):
+        parsed = CorrelationConditionOR([parsed])
+    parsed = CorrelationConditionOR([parsed, SigmaRuleReference("network")])
+    assert _convert_temporal(lambda rule: setattr(rule.condition, "_parsed", parsed)) == _convert_temporal(
+        lambda rule: None, correlation("temporal", "[login, network]", condition="login or network")
     )
 
 

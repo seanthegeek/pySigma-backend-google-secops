@@ -386,79 +386,131 @@ def test_counted_fields_of_other_kinds_are_refused(type: str, field: str, schema
 # Temporal types
 
 
-@pytest.mark.parametrize(
-    ("condition", "met_by_some"),
-    [
-        ("gte: 0", True),
-        ("gte: 1", True),
-        ("gte: 3", False),
-        ("gt: 0", True),
-        ("gt: 2", False),
-        ("eq: 0", False),
-        ("eq: 1", True),
-        ("eq: 3", False),
-        ("lt: 1", False),
-        ("lt: 2", True),
-        ("lt: 3", True),
-        ("lte: 0", False),
-        ("lte: 2", True),
-        ("neq: 0", True),
-        ("neq: 2", True),
-        ("neq: 3", True),
-    ],
-)
+ALL = "use gte: {0} or leave out the condition to need all of them"
+ANY = {"temporal": ", or gte: 1 to need any one of them", "temporal_ordered": ""}
+"""What the messages say to write instead. temporal_ordered can't be told to need only one rule."""
+
+
 @pytest.mark.parametrize("type", ["temporal", "temporal_ordered"])
-def test_a_number_of_rules_other_than_all_is_refused(type: str, condition: str, met_by_some: bool):
+@pytest.mark.parametrize("condition", ["gte: 3", "gt: 2", "eq: 0", "eq: 3", "lt: 1", "lt: 0", "lte: 0"])
+def test_a_number_of_rules_that_cant_be_met_is_refused(type: str, condition: str):
     _check(
         _error(LOGIN, NETWORK, correlation(type, "[login, network]", condition=f"{{{condition}}}")),
         UNSUPPORTED,
-        f"The condition {condition} can be met when only some of the correlation rule's 2 rules match, and the SecOps "
-        "backend can only write that all of them must match: use gte: 2, or leave out the condition"
-        if met_by_some
-        else f"The condition {condition} can't be met: it compares how many of the correlation rule's rules match, "
-        "which is from 1 to 2",
+        f"The condition {condition} can't be met: it compares how many of the correlation rule's rules match, which "
+        "is from 1 to 2",
     )
 
 
-@pytest.mark.parametrize("number_of_rules", [2, 3])
-def test_only_these_numbers_mean_every_rule(number_of_rules: int):
+@pytest.mark.parametrize("type", ["temporal", "temporal_ordered"])
+@pytest.mark.parametrize("condition", ["gte: 2", "gt: 1", "neq: 1"])
+def test_some_but_not_all_of_three_rules_is_refused(type: str, condition: str):
+    rule = correlation(type, "[login, network, process]", condition=f"{{{condition}}}")
+    _check(
+        _error(LOGIN, NETWORK, PROCESS, rule),
+        UNSUPPORTED,
+        f"The condition {condition} needs at least 2 of the correlation rule's 3 rules to match, and SecOps accepts "
+        f"'N of' between events only in a rule with two events: {ALL.format(3)}{ANY[type]}",
+    )
+
+
+@pytest.mark.parametrize("type", ["temporal", "temporal_ordered"])
+@pytest.mark.parametrize(
+    ("condition", "number_of_rules"),
+    [("eq: 1", 2), ("lt: 2", 2), ("lte: 1", 2), ("neq: 2", 2), ("eq: 2", 3), ("lte: 2", 3), ("neq: 2", 3)],
+)
+def test_a_number_that_needs_a_rule_not_to_match_is_refused(type: str, condition: str, number_of_rules: int):
     names = ["login", "network", "process"][:number_of_rules]
-    accepted: list[str] = []
-    for operator in ("gte", "gt", "eq", "neq", "lte", "lt"):
-        for count in range(6):
-            rule = correlation("temporal", f"[{', '.join(names)}]", condition=f"{{{operator}: {count}}}")
-            try:
-                new_backend().convert(collection(LOGIN, NETWORK, PROCESS, rule), "yara_l")
-            except SigmaFeatureNotSupportedByBackendError:
-                continue
-            accepted.append(f"{operator}: {count}")
-    # YARA-L reports only on events that happened, so with two rules "not 1" leaves only 2.
-    assert (
-        accepted
-        == {
-            2: ["gte: 2", "gt: 1", "eq: 2", "neq: 1"],
-            3: ["gte: 3", "gt: 2", "eq: 3"],
-        }[number_of_rules]
+    rule = correlation(type, f"[{', '.join(names)}]", condition=f"{{{condition}}}")
+    _check(
+        _error(LOGIN, NETWORK, PROCESS, rule),
+        UNSUPPORTED,
+        f"The condition {condition} needs some of the correlation rule's {number_of_rules} rules not to match, and "
+        f"the SecOps backend can't write that from a number: {ALL.format(number_of_rules)}{ANY[type]}",
+    )
+
+
+@pytest.mark.parametrize("condition", ["login or network", "{gte: 1}", "{gt: 0}", "{lte: 2}"])
+def test_an_ordered_rule_that_one_event_meets_is_refused(condition: str):
+    _check(
+        _error(LOGIN, NETWORK, correlation("temporal_ordered", "[login, network]", condition=condition)),
+        UNSUPPORTED,
+        "One event is enough to meet the condition, so temporal_ordered has no order to check: use temporal",
+    )
+
+
+def test_an_or_group_whose_rules_arent_neighbors_in_the_order_is_refused():
+    # Before login or after it: a login that comes after a process or before a network connection has no one place.
+    condition = "login and (network or process)"
+    rules = (LOGIN, NETWORK, PROCESS)
+    _check(
+        _error(*rules, correlation("temporal_ordered", "[process, login, network]", condition=condition)),
+        UNSUPPORTED,
+        "The condition joins the rules 'process', 'network' with 'or', so temporal_ordered gives them one place in the "
+        "order, but other rules come between them in the correlation rule's rules: list them next to each other there",
+    )
+    # What the message says to do converts, and so does temporal, which has no order.
+    for type, order in [("temporal_ordered", "[login, process, network]"), ("temporal", "[process, login, network]")]:
+        assert (
+            len(new_backend().convert(collection(*rules, correlation(type, order, condition=condition)), "yara_l")) == 1
+        )
+
+
+@pytest.mark.parametrize("type", ["temporal", "temporal_ordered"])
+@pytest.mark.parametrize("rules", ["[login, network, process]", "null"])
+@pytest.mark.parametrize(
+    "condition",
+    ["login or (network and process)", "login and network or process", "login and (process or (login and network))",
+     "login or not network or process", "process and (login or not network)"],
+)  # fmt: skip
+def test_or_between_anything_but_rules_is_refused(type: str, condition: str, rules: str):
+    _check(
+        _error(LOGIN, NETWORK, PROCESS, correlation(type, rules, condition=condition)),
+        UNSUPPORTED,
+        "The condition joins parts with 'or' that aren't single rules, and SecOps accepts 'or' between events only in "
+        "a rule with two events: join parts with 'and', where each part is a rule or several rules joined with 'or'",
+    )
+
+
+@pytest.mark.parametrize("condition", ["login and not network", "not (login and network)", "not not login and network"])
+def test_not_is_refused(condition: str):
+    _check(
+        _error(LOGIN, NETWORK, correlation("temporal", "[login, network]", condition=condition)),
+        UNSUPPORTED,
+        "The condition uses 'not', and the SecOps backend can only write which rules must match: join parts with "
+        "'and', where each part is a rule or several rules joined with 'or'",
+    )
+
+
+@pytest.mark.parametrize("type", ["temporal", "temporal_ordered"])
+@pytest.mark.parametrize(
+    "condition",
+    ["login and (network or login)", "(network or login) and login", "network or login or login",
+     "(login or network) and (login or network)"],
+)  # fmt: skip
+def test_a_rule_named_twice_is_refused(type: str, condition: str):
+    _check(
+        _error(LOGIN, NETWORK, correlation(type, "[login, network]", condition=condition)),
+        UNSUPPORTED,
+        "The condition names the rule 'login' twice: name each rule once",
     )
 
 
 @pytest.mark.parametrize(
-    ("condition", "word"),
-    [
-        ("login or network", "or"),
-        ("login and not network", "not"),
-        ("login and (network or login)", "or"),
-        ("not (login and network)", "not"),
-        ("not (not login) and network", "not"),
-    ],
-)
-@pytest.mark.parametrize("rules", ["[login, network]", "null"])
-def test_a_temporal_condition_with_or_or_not_is_refused(condition: str, word: str, rules: str):
+    ("type", "condition"),
+    [("temporal", "process or network"), ("temporal", "{gte: 1}"), ("temporal", "login and (process or network)"),
+     ("temporal_ordered", "login and (process or network)")],
+)  # fmt: skip
+def test_rules_that_share_an_event_need_one_group_by_field(type: str, condition: str):
+    # User is target.user.userid for a process and principal.user.userid for a network connection.
+    names = "[login, process, network]" if "login" in condition else "[process, network]"
+    aliases = "  aliases:\n    who: {login: target.user.userid, process: User, network: User}\n"
     _check(
-        _error(LOGIN, NETWORK, correlation("temporal", rules, condition=condition)),
+        _error(LOGIN, PROCESS, NETWORK, correlation(type, names, "[who]", condition=condition, more=aliases)),
         UNSUPPORTED,
-        f"The condition uses '{word}', and the SecOps backend can only write that all the rules of a temporal "
-        "correlation must match: join their names with 'and', or leave out the condition",
+        "The group-by field 'who' is a different UDM field in different rules (target.user.userid in 'process' and "
+        "principal.user.userid in 'network'), and rules of which any one is enough share one event variable, so they "
+        "need one field: name the same field for them in aliases",
     )
 
 

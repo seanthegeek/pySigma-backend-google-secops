@@ -87,17 +87,32 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     "Python coding standards").
   - Correlation rules (#97), in YARA-L only: every type but `value_percentile`. For `event_count`, `value_count`,
     `value_sum`, `value_avg` and `value_median`, all the rules a correlation rule refers to share the event variable
-    `$event1`. For the temporal types (`TEMPORAL_TYPES`), each rule has its own (`_Slot`), numbered in the order of
-    `rules`, or of the names in the condition when the rule has no `rules`.
-    - A temporal rule is converted only when its condition means that every rule must match
-      (`_check_every_rule_must_match` in `correlation.py`): no condition, a number that only the count of all the rules
-      meets (the count is from 1 to the number of rules, because YARA-L reports only on events), or the names of all
-      the rules joined with `and`. `or`, `not` and "at least k of N" are refused. `CorrelationInput.threshold` is `None`
-      for these types, and `every_event_condition` writes `$event1 and $event2`. One rule alone gives `$event1`.
+    `$event1`. For the temporal types (`TEMPORAL_TYPES`), each group of rules the
+    condition needs an event of has its own (`_Slot`), numbered in the order of `rules`, or of the names in the
+    condition when the rule has no `rules`.
+    - `_temporal_condition` in `correlation.py` is the only reader of a temporal rule's condition (#173). It returns a
+      `TemporalCondition` of positions in the rules: `required` has groups of rules, each of which needs an event that
+      any one of its rules matches. It accepts by shape and refuses everything else, and it rewrites nothing:
+      - no condition, or a number (`_counted_rules`): every rule when only the count of all the rules meets it, or one
+        group of all the rules when every count does. The count is from 1 to the number of rules, because YARA-L
+        reports only on events;
+      - an expression (`_named_rules`): parts joined with `and`, each a rule or several rules joined with `or`, which
+        name all the rules once. A rule on its own may be repeated (`a and b and a`).
+
+      "At least k of N" for 1 < k < N, counts that need a rule not to match, `not`, and `or` over anything but rule
+      names are refused. SecOps accepts `or` and "N of" between events only in a rule with two events (#55, C6), so
+      the backend writes neither: rules joined with `or` share one slot and are written as `event_count` writes its
+      rules (`alternatives_line`).
+    - For `temporal_ordered`, `_check_order` also refuses a condition one event can meet, and a group whose rules
+      aren't next to each other among all the rules, because a group takes one place in the order.
+    - `CorrelationInput.threshold` is `None` for the temporal types and `temporal` is `None` for the others.
+      `every_event_condition` writes `$event1 and $event2` from the slot numbers. One slot alone gives `$event1`.
+    - `tests/test_temporal_conditions.py` compares what each accepted condition asks for with what the written rule
+      finds, for every small set of events, and pins the accepted conditions.
     - The slots of a temporal rule give their group-by fields to the same placeholders, which joins their events. A
       group-by field may be another UDM field in each slot, but `check_comparable` refuses fields that can't be equal:
-      they must all be strings, all whole numbers, or all of one enumerated type. For the other types `_same_field`
-      requires one UDM field for all the rules.
+      they must all be strings, all whole numbers, or all of one enumerated type. Inside a slot with
+      several rules (a temporal group, or any other type) `_same_field` requires one UDM field for all of them.
     - `temporal_ordered` also gets an `event_order_line` for each two neighboring slots, which compares
       `metadata.event_timestamp.seconds` with `<=`, so two events in the same second match in either order.
     - In a rule with several event variables, a field's outcome variable ends with its event

@@ -11,7 +11,6 @@ from typing import Any, ClassVar, Literal, TypeVar, cast
 
 from sigma.backends.secops.correlation import (
     MAX_LOOK_UP_CHARACTERS,
-    TEMPORAL_TYPES,
     BaseRule,
     CorrelationInput,
     FieldUse,
@@ -819,10 +818,10 @@ class SecOpsBackend(TextQueryBackend):
     def _planned_correlation(self, rule: SigmaCorrelationRule, output_format: str | None) -> _CorrelationPlan:
         """Check a correlation rule and find the UDM names of its fields, or raise a pySigma error.
 
-        A temporal type has a slot for each rule, in the order of the rules, and a group-by field may be another UDM
-        field in each slot if the fields can be compared. Every other type looks at the events of all its rules
-        together, so the rules share one slot, and a group-by field or counted field must have one UDM name for all of
-        them.
+        A temporal type has a slot for each group of rules its condition needs an event of (TemporalCondition), in the
+        order of the rules, and a group-by field may be another UDM field in each slot if the fields can be compared.
+        Every other type looks at the events of all its rules together, so the rules share one slot. A group-by field or
+        counted field must have one UDM name for all the rules of a slot.
 
         The pipeline runs once for each rule, for all the names it needs (_names_from_pipeline).
         """
@@ -843,8 +842,8 @@ class SecOpsBackend(TextQueryBackend):
         for base in asked.rules:
             self._check_converted(base)
         positions = tuple(range(len(asked.rules)))
-        if asked.type in TEMPORAL_TYPES:
-            slots = tuple(_Slot(position + 1, (position,)) for position in positions)
+        if asked.temporal is not None:
+            slots = tuple(_Slot(number, group) for number, group in enumerate(asked.temporal.required, start=1))
         else:
             slots = (_Slot(1, positions),)
         self._check_look_up_size(asked)
@@ -970,7 +969,7 @@ class SecOpsBackend(TextQueryBackend):
             use = FieldUse(name, f"{described} (in the rule {base.label!r})")
             field, types[field] = grouping_field(use, names[position].looked_up[name], self.udm_schema)
             found.setdefault(field, base.label)
-        field = self._same_field(f"The group-by field {entry!r}", asked.type, found)
+        field = self._same_field(f"The group-by field {entry!r}", asked, found)
         return field, types[field]
 
     def _counted_field(
@@ -987,20 +986,25 @@ class SecOpsBackend(TextQueryBackend):
             use = FieldUse(name, f"The condition's field {name!r} (in the rule {base.label!r})")
             field, types[field] = counted_field(use, names[position].looked_up[name], self.udm_schema, asked.type)
             found.setdefault(field, base.label)
-        field = self._same_field(f"The condition's field {name!r}", asked.type, found)
+        field = self._same_field(f"The condition's field {name!r}", asked, found)
         return field, types[field]
 
     @staticmethod
-    def _same_field(described: str, correlation_type: SigmaCorrelationType, found: dict[str, str]) -> str:
+    def _same_field(described: str, asked: CorrelationInput, found: dict[str, str]) -> str:
         """The only key of found, which maps each UDM field to a rule it was found in, or raise.
 
-        Only a slot with several rules can have several fields, which no temporal type has.
+        Only a slot with several rules can have several fields.
         """
         if len(found) > 1:
             listed = " and ".join(f"{field} in {label!r}" for field, label in found.items())
+            reason = f"{asked.type} looks at the events of all its rules together, so it needs one field"
+            if asked.temporal is not None:
+                reason = (
+                    "rules of which any one is enough share one event variable, so they need one field: name the same "
+                    "field for them in aliases"
+                )
             raise SigmaFeatureNotSupportedByBackendError(
-                f"{described} is a different UDM field in different rules ({listed}), and {correlation_type} looks at "
-                "the events of all its rules together, so it needs one field"
+                f"{described} is a different UDM field in different rules ({listed}), and {reason}"
             )
         (field,) = found
         return field

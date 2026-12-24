@@ -39,5 +39,7 @@ around them.
   ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), checks T5 and C5).
 - **`or` and "N of" work between two events only.** On a SecOps tenant, a rule with two events compiled `or` and
   `and !` in `condition:`, and one with three events compiled neither `or` nor `2 of`
-  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), check C6). The backend doesn't write
-  either form yet ([#173](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/173)).
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), check C6). So the backend writes
+  rules that a temporal correlation joins with `or` as one event, which has no such limit, and refuses the
+  [conditions](correlation-rules.md#conditions) that need `or` or "N of" between events. It doesn't write `and !` yet
+  ([#173](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/173)).

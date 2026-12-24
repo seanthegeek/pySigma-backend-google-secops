@@ -97,7 +97,7 @@ rule's `timespan`. The types differ in what `condition:` checks.
 | `value_sum` | `$value_sum = sum($event1.<field>)`, compared in the same way |
 | `value_avg` | `$value_avg = window.avg($event1.<field>, true)`, compared in the same way |
 | `value_median` | `$value_median = window.median($event1.<field>, true)`, compared in the same way |
-| `temporal` | one event variable for each base rule, joined by the group variables, and `$event1 and $event2` |
+| `temporal` | one event variable for each base rule, joined by the group variables, and `$event1 and $event2`; base rules joined with `or` share one event variable |
 | `temporal_ordered` | as `temporal`, plus a line that compares the times of each two neighboring events |
 
 `value_percentile` can't be converted, because YARA-L has no percentile function. `value_median` is the 50th
@@ -180,9 +180,46 @@ rule logon_followed_by_whoami {
 ```
 
 The order of `temporal_ordered` is the order of `rules`. If a rule has no `rules`, it is the order of the names in its
-condition. A temporal correlation is converted only when its condition means that every base rule must match: leave
-the condition out, join all the rule names with `and`, or give a number that only all the rules together meet (such as
-`gte: 2` for two rules).
+condition.
+
+### Conditions
+
+Without a condition, every base rule must match. A condition can be a number of rules or an expression that names all
+the rules:
+
+| Condition | Example for the rules `a`, `b` and `c` | Event variables |
+| --- | --- | --- |
+| every rule must match | `a and b and c`, or a number only all of them meet, such as `gte: 3` | one for each rule |
+| any one rule is enough | `a or b or c`, or a number any of them meets, such as `gte: 1` (`temporal` only) | one for all the rules |
+| a mix: parts joined with `and`, each a rule or several rules joined with `or` | `a and (b or c)` | one for each part |
+
+Rules joined with `or` share one event variable, as several base rules of an `event_count` do. With the logon and
+process rules above and a network rule named `smb` (`DestinationPort: 445`), this condition finds a logon followed by
+either of the other two:
+
+```yaml
+    type: temporal_ordered
+    rules:
+        - logon
+        - whoami
+        - smb
+    condition: logon and (whoami or smb)
+```
+
+The lines for the second event, when the rules group by `principal.ip`:
+
+```text
+((($event2.metadata.event_type = "PROCESS_LAUNCH") AND ($event2.target.process.command_line = /whoami/ nocase)) OR (($event2.metadata.event_type = "NETWORK_CONNECTION") AND ($event2.target.port = 445)))
+$group_principal_ip = $event2.principal.ip
+```
+
+- **In `temporal_ordered`, a group of rules joined with `or` takes one place in the order,** so its rules must be next
+  to each other in `rules`. With `logon and (whoami or smb)`, `[logon, whoami, smb]` and `[smb, whoami, logon]` work
+  and `[whoami, logon, smb]` is refused. A condition that one event can meet, such as `gte: 1` or an `or` of all the
+  rules, leaves nothing to put in order and is refused: use `temporal`.
+- **`or` works between rule names only.** `(a and b) or c` is refused, because SecOps accepts `or` between events only
+  in a rule with two events ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), check C6).
+  No condition is rewritten to an equal one: write a correlation rule for each side of such an `or` instead.
 
 ## Group-by fields
 
@@ -227,10 +264,11 @@ Several examples in the Sigma specification group by `ComputerName` or `User`, a
 also nests one correlation inside another. With this backend's field mappings, those group-by entries are refused for
 most log sources, and nested correlations are always refused.
 
-In a `temporal` or `temporal_ordered` rule, one entry can stand for a different UDM field in each base rule, as
+In a `temporal` or `temporal_ordered` rule, one entry can stand for a different UDM field in each event variable, as
 `account` does above, but the fields must be of a kind that can be equal: all text, all whole numbers, or all with the
-same list of names. The other types look at all their base rules' events together, so there an entry (and the
-condition's `field`) must be the same UDM field in every base rule.
+same list of names. Base rules that share an event variable need one field: an entry must be the same UDM field in all
+the rules joined with `or` (or in all the rules, when any one is enough). The other types look at all their base rules'
+events together, so there an entry (and the condition's `field`) must be the same UDM field in every base rule.
 
 ## Several base rules, meta and outcome
 
@@ -260,8 +298,13 @@ Each of these raises an error that says why:
 
 - the `default` output format;
 - `value_percentile`;
-- a `temporal` or `temporal_ordered` condition with `or`, `not`, or "at least N" of the rules (see
+- a `temporal` or `temporal_ordered` condition with `not` (see
   [issue #173](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/173));
+- a `temporal` or `temporal_ordered` condition that needs some but not all of the rules, such as `gte: 2` of three, or
+  that needs a number of rules not to match, such as `eq: 1`;
+- `or` between anything but rule names, and a rule named twice, except a rule on its own that is repeated with `and`;
+- in `temporal_ordered`, a condition one event can meet, and rules joined with `or` that aren't next to each other in
+  the order;
 - no `group-by`, more than 20 `group-by` entries, or an entry whose name is longer than 58 characters;
 - field names with more than 10,000,000 characters in all. For each base rule, this counts the fields `group-by` and the
   condition name (for an alias, the field it stands for) and the first 100 of `fields`, each with `$event1.` in front.

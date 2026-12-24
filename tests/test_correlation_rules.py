@@ -715,6 +715,118 @@ def test_a_temporal_rule_with_one_rule_needs_one_event(type: str, condition: str
     ]
 
 
+PROCESS_OR_NETWORK = (
+    f"((({PROCESS_TYPES}) AND ({PROCESS_QUERY})) OR (({NETWORK_TYPES}) AND ({NETWORK_QUERY})))"  # one events: line
+)
+
+
+@pytest.mark.parametrize(
+    "condition",
+    ["process or network", "network or process", "(network) or (process)", "{gte: 1}", "{gte: 0}", "{gt: 0}",
+     "{neq: 0}", "{neq: 3}", "{lte: 2}", "{lt: 3}"],
+)  # fmt: skip
+def test_conditions_that_any_rule_meets_give_one_event(condition: str):
+    # The same events: lines as an event_count of the two rules.
+    process = PROCESS.replace("detection:", "fields: [CommandLine, target.ip]\ndetection:")
+    network = NETWORK.replace("detection:", "fields: [target.ip, DestinationPort]\ndetection:")
+    rule = correlation(
+        "temporal", "[process, network]", condition=condition, extra="level: high\nfields: [User, target.url]\n"
+    )
+    assert convert(process, network, rule) == [
+        expected_rule(
+            [PROCESS_OR_NETWORK, GROUP_LINE],
+            "$event1",
+            meta=[
+                'severity = "High"',
+                'fields = "$event1.target.user.userid, $event1.target.url, $event1.principal.user.userid"',
+            ],
+            outcome=[
+                "$risk_score = max(80)",
+                "$field_target_process_command_line = array_distinct($event1.target.process.command_line)",
+                "$field_target_ip = array_distinct($event1.target.ip)",
+                "$field_target_port = array_distinct($event1.target.port)",
+                "$field_target_user_userid = array_distinct($event1.target.user.userid)",
+                "$field_target_url = array_distinct($event1.target.url)",
+                "$field_principal_user_userid = array_distinct($event1.principal.user.userid)",
+            ],
+        )
+    ]
+
+
+@pytest.mark.parametrize("condition", ["login or process or network", "network or (process or login)", "{gte: 1}"])
+def test_any_of_three_rules(condition: str):
+    # "or" between events isn't used, which SecOps accepts for two events only (#55, C6).
+    rule = correlation("temporal", "[login, process, network]", condition=condition)
+    line = PROCESS_OR_NETWORK.replace("((", f"((({LOGIN_TYPES}) AND ({LOGIN_QUERY})) OR (", 1)
+    assert convert(LOGIN, PROCESS, NETWORK, rule) == [expected_rule([line, GROUP_LINE], "$event1")]
+
+
+@pytest.mark.parametrize("type", ["temporal", "temporal_ordered"])
+@pytest.mark.parametrize(
+    "condition", ["login and (process or network)", "(network or process) and login", "login and (process or network) "
+                  "and login"]
+)  # fmt: skip
+def test_a_rule_and_an_or_group(type: str, condition: str):
+    # The alias is one field in the login event and another in the two that share an event variable.
+    process = PROCESS.replace("detection:", "fields: [CommandLine]\ndetection:")
+    aliases = "  aliases:\n    host: {login: principal.hostname, process: target.hostname, network: target.hostname}\n"
+    rule = correlation(
+        type, "[login, process, network]", "[host]", condition=condition, more=aliases, extra="fields: [target.ip]\n"
+    )
+    events = [
+        LOGIN_TYPES,
+        LOGIN_QUERY,
+        "$group_host = $event1.principal.hostname",
+        *for_event(2, PROCESS_OR_NETWORK, "$group_host = $event1.target.hostname"),
+    ]
+    if type == "temporal_ordered":
+        events.append(in_order(1))
+    assert convert(LOGIN, process, NETWORK, rule) == [
+        expected_rule(
+            events,
+            BOTH,
+            match="$group_host over 5m",
+            meta=['fields = "$event1.target.ip, $event2.target.ip"'],
+            outcome=[
+                "$field_target_process_command_line_event2 = array_distinct($event2.target.process.command_line)",
+                "$field_target_ip_event1 = array_distinct($event1.target.ip)",
+                "$field_target_ip_event2 = array_distinct($event2.target.ip)",
+            ],
+        )
+    ]
+
+
+def test_an_or_group_follows_the_order_of_the_rules():
+    rule = correlation("temporal_ordered", "[process, network, login]", condition="login and (network or process)")
+    assert convert(LOGIN, PROCESS, NETWORK, rule) == [
+        expected_rule([PROCESS_OR_NETWORK, GROUP_LINE, *for_event(2, *LOGIN_EVENTS), in_order(1)], BOTH)
+    ]
+
+
+def test_without_rules_an_or_group_comes_where_the_condition_names_it():
+    rule = correlation("temporal_ordered", condition="(process or network) and login")
+    rule = rule.replace("  rules: [login]\n", "")
+    assert "rules:" not in rule
+    assert convert(LOGIN, PROCESS, NETWORK, rule) == [
+        expected_rule([PROCESS_OR_NETWORK, GROUP_LINE, *for_event(2, *LOGIN_EVENTS), in_order(1)], BOTH)
+    ]
+
+
+def test_every_condition_of_a_rule_in_an_or_group_is_an_alternative():
+    login = LOGIN.replace(
+        "  condition: sel\n", "  other: {metadata.product_event_type: '4771'}\n  condition: [sel, other]\n"
+    )
+    other = LOGIN_QUERY.replace("4625", "4771")
+    alternatives = [
+        f"(({LOGIN_TYPES}) AND ({LOGIN_QUERY}))",
+        f"(({LOGIN_TYPES}) AND ({other}))",
+        f"(({NETWORK_TYPES}) AND ({NETWORK_QUERY}))",
+    ]
+    assert convert(login, NETWORK, correlation("temporal", "[login, network]", condition="login or network")) == [
+        expected_rule([f"({' OR '.join(alternatives)})", GROUP_LINE], "$event1")
+    ]
+
+
 def test_group_by_fields_can_differ_between_the_events():
     # User is another field in each rule, the alias peer names one for each, and principal.ip is the same in both.
     aliases = "  aliases:\n    peer: {process: principal.hostname, network: target.hostname}\n"
