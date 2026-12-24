@@ -3,7 +3,7 @@
 A [Sigma correlation rule](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-correlation-rules-specification.md)
 looks at several events over time, for example "10 failed logons from one address in 5 minutes". The backend converts
 one to a single YARA-L rule that groups events with a `match:` section. It converts correlation rules only to YARA-L:
-the `default` format refuses them.
+the `default` format refuses them, because the backend doesn't write them as UDM searches.
 
 ## Converting a correlation rule
 
@@ -288,17 +288,21 @@ Each of these raises an error that says why:
   least one UDM event must exist".
 - **Events without the field are skipped.** `value_count`, `value_sum`, `value_avg` and `value_median` leave out
   events where the field is missing or empty, or 0 for a number, because SecOps can't tell a missing number from 0.
-  A field that really holds 0 is left out too.
-- **Events with no group value are not counted.** Google's
+  A field that really holds 0 is left out too. Without this, `value_count` would count "not set" as a value: Google's
+  [statistics page](https://docs.cloud.google.com/chronicle/docs/investigation/statistics-aggregations-in-udm-search)
+  says that `count_distinct` "counts the default zero value as an additional item".
+- **The median of an even number of values is one of the middle two,** not their mean. Google's
+  [functions page](https://docs.cloud.google.com/chronicle/docs/yara-l/functions) says of `window.median`: "If there are
+  2 median values, only 1 will be non-deterministically chosen as the return value." So a `value_median` rule whose
+  threshold lies between those two values may match or not.
+- **Events without a group-by field never form a group,** so they are not counted. Google's
   [match section page](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax) says SecOps "implicitly
   filters out zero values for all placeholders that are used in the match section", which are `""`, 0 and an enum's
   first value.
 - **Events in the same second** match `temporal_ordered` in either order.
 - **One event can satisfy both sides.** No line requires `$event1` and `$event2` to be different events, so an event
   that matches two base rules can satisfy both.
-- **A pipeline step of your own that maps a field only when the base rule has a certain detection field** may map a
-  group-by or condition field differently, because the backend looks up the field name without the rule's detection.
 - **Compiling isn't detecting.** Tenant checks so far show that these forms compile
   ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), the T and C checks), not that they
-  find the right events. Some forms, such as three joined events, haven't been compiled yet. Test a converted rule on
+  find the right events. Test a converted rule on
   your own data.

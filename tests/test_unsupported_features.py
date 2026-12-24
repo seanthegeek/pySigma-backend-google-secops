@@ -65,8 +65,8 @@ ORIGIN = {
 # The backend refuses every correlation rule in the default format, and this one's type in yara_l.
 CORRELATION_ERRORS = {
     "default": (
-        "Correlation rules can be converted only to YARA-L rules, because UDM search can't count or compare events "
-        "over time: use the output format yara_l"
+        "The SecOps backend converts correlation rules only to YARA-L rules, not to UDM searches: use the output format "
+        "yara_l"
     ),
     "yara_l": (
         "The correlation type value_percentile can't be converted: YARA-L has no percentile function. value_median is "

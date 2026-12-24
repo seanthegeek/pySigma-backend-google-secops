@@ -54,8 +54,8 @@ def _check(error: SigmaError, error_type: type[SigmaError], message: str) -> Non
 
 def test_the_default_format_is_refused():
     message = (
-        "Correlation rules can be converted only to YARA-L rules, because UDM search can't count or compare events "
-        "over time: use the output format yara_l"
+        "The SecOps backend converts correlation rules only to YARA-L rules, not to UDM searches: use the output format "
+        "yara_l"
     )
     _check(_error(LOGIN, correlation(), output_format="default"), UNSUPPORTED, message)
     rules = collection(LOGIN, correlation())
@@ -631,6 +631,14 @@ detection:
 KEYWORD_ERROR = "Keyword searches (values without a field name) aren't supported by the SecOps backend"
 
 
+# Each name alone gives a variable name of 64 characters, the longest one allowed. They give the same one, so the
+# second needs "_2" after it, which is known only when the YARA-L rule is written.
+TWO_LONG_NAMES = correlation(
+    group_by=f"[{'a' * 58}, {'A' * 58}]",
+    more=f"  aliases:\n    {'a' * 58}: {{login: principal.ip}}\n    {'A' * 58}: {{login: target.ip}}\n",
+)
+
+
 def _load(directory: Path, **rules: str) -> SigmaCollection:
     for name, text in rules.items():
         (directory / f"{name}.yml").write_text(text, encoding="utf-8")
@@ -646,8 +654,8 @@ def _load(directory: Path, **rules: str) -> SigmaCollection:
             id="found-before-the-pipeline",
         ),
         pytest.param(
-            correlation(group_by=f"[{'a' * 70}]", more=f"  aliases:\n    {'a' * 70}: {{login: principal.ip}}\n"),
-            f"The group-by field '{'a' * 70}' is too long to name a YARA-L variable after (64 characters at most, with "
+            TWO_LONG_NAMES,
+            f"The group-by field '{'A' * 58}' is too long to name a YARA-L variable after (64 characters at most, with "
             "the prefix group_). Give the field a shorter name in the correlation rule's aliases and group by that "
             "name",
             id="found-after-the-pipeline",
@@ -697,7 +705,7 @@ def test_a_base_rule_that_failed_after_an_earlier_success_is_refused():
     [
         correlation(timespan="3d"),
         correlation(group_by="[Nope]"),
-        correlation(group_by=f"[{'a' * 70}]", more=f"  aliases:\n    {'a' * 70}: {{login: principal.ip}}\n"),
+        TWO_LONG_NAMES,
     ],
     ids=["checking", "looking-up", "writing"],
 )

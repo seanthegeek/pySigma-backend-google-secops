@@ -15,13 +15,19 @@ import pytest
 
 from sigma.pipelines.secops.grouping import RECORDED_QUERIES_ATTRIBUTE
 from sigma.pipelines.secops.yara_l_sections import MAX_OUTCOME_VARIABLES, MAX_VARIABLE_NAME_LENGTH
-from sigma.processing.conditions import IncludeFieldCondition, LogsourceCondition, RuleProcessingItemAppliedCondition
+from sigma.processing.conditions import (
+    IncludeFieldCondition,
+    IsSigmaRuleCondition,
+    LogsourceCondition,
+    RuleProcessingItemAppliedCondition,
+)
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import (
     ChangeLogsourceTransformation,
     DropDetectionItemTransformation,
     FieldMappingTransformation,
     QueryExpressionPlaceholderTransformation,
+    SetStateTransformation,
 )
 from sigma.rule import SigmaRule
 from tests.correlation_helpers import (
@@ -1124,4 +1130,16 @@ def test_a_query_expression_in_a_base_rule():
     assert new_backend(pipeline).convert(collection(base, correlation()), "yara_l") == [
         # The backend can't tell whether an operator's expression has an OR, so it keeps the parentheses.
         expected_rule([LOGIN_TYPES, "($event1.principal.hostname in %admins)", GROUP_LINE], "#event1 >= 10")
+    ]
+
+
+def test_a_query_template_can_use_what_the_pipeline_recorded_for_a_base_rule():
+    # A backend made from this one can write a pipeline's state into each query. Here only the base rule has any.
+    site = '$event1.principal.location.city = "berlin" AND '
+    step = ProcessingItem(SetStateTransformation("site", site), rule_conditions=[IsSigmaRuleCondition()])
+    backend = new_backend(ProcessingPipeline([step]))
+    backend.query_expression = "{state[site]}{query}"
+    backend.state_defaults = {"site": ""}
+    assert backend.convert(collection(LOGIN, correlation()), "yara_l") == [
+        expected_rule([LOGIN_TYPES, f"({site}{LOGIN_QUERY})", GROUP_LINE], "#event1 >= 10")
     ]

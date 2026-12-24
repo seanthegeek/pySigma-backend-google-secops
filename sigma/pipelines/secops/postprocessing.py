@@ -578,7 +578,12 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         this before the pipeline runs. scope and the other list keys are not rewritten by pySigma and are
         checked when the meta: block is written.
         """
-        YaraLPostprocessingTransformation._list_field(rule, "fields", (str,), "strings")
+        YaraLPostprocessingTransformation.checked_fields(rule)
+
+    @classmethod
+    def checked_fields(cls, rule: SigmaRule | SigmaCorrelationRule) -> list[str]:
+        """Return the rule's fields as a list, empty for None, or raise SigmaTransformationError as _list_field does."""
+        return [str(name) for name in cls._list_field(rule, "fields", (str,), "strings")]
 
     @staticmethod
     def _rule_name(title: object, source: SigmaRuleLocation | None) -> str:

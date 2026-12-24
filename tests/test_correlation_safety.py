@@ -21,7 +21,12 @@ from sigma.correlations import (
     SigmaCorrelationType,
     SigmaRuleReference,
 )
-from sigma.exceptions import SigmaError, SigmaFeatureNotSupportedByBackendError, SigmaTransformationError
+from sigma.exceptions import (
+    SigmaConversionError,
+    SigmaError,
+    SigmaFeatureNotSupportedByBackendError,
+    SigmaTransformationError,
+)
 from sigma.pipelines.secops.yara_l_sections import (
     aggregate_line,
     alternatives_line,
@@ -31,6 +36,7 @@ from sigma.pipelines.secops.yara_l_sections import (
     match_line,
     placeholder_line,
 )
+from sigma.policy import SigmaPolicy
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline, QueryPostprocessingItem
 from sigma.processing.postprocessing import QueryPostprocessingTransformation
 from sigma.processing.transformations import (
@@ -336,8 +342,8 @@ def test_a_callback_that_changes_a_temporal_rule_is_refused():
 
 
 def test_a_rule_key_cant_supply_the_recorded_sections():
-    extra = "_secops_correlation_body: evil\n_secops_log_source: evil\n_correlation_plan: evil\n"
-    rules = collection(LOGIN.replace("detection:", "_secops_log_source: evil\ndetection:"), correlation(extra=extra))
+    extra = "_secops_correlation_body: evil\n_secops_original: evil\n_correlation_plan: evil\n"
+    rules = collection(LOGIN.replace("detection:", "_secops_original: evil\ndetection:"), correlation(extra=extra))
     assert new_backend().convert(rules, "yara_l") == [CORRELATED]
 
 
@@ -414,6 +420,52 @@ def _alias(name: Any, mapping: Any) -> SigmaCorrelationFieldAlias:
 )
 def test_a_value_of_the_wrong_type_is_refused(change: Callable[[SigmaCorrelationRule], Any], message: str):
     assert _error(change) == (SigmaTransformationError, message)
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ("abc", "Rule field 'fields' must be a list, not str"),
+        ([1, 2], "Rule field 'fields' must be a list of strings, but has an item that is a int"),
+        (["target.ip", None], "Rule field 'fields' must be a list of strings, but has an item that is a NoneType"),
+    ],
+)
+@pytest.mark.parametrize("of_base", [False, True], ids=["correlation-rule", "base-rule"])
+def test_fields_of_the_wrong_type_are_refused(fields: Any, message: str, of_base: bool):
+    # A caller can change a base rule's fields after it was converted and before the correlation rule is.
+    rules = collection(LOGIN, correlation())
+    backend = new_backend()
+    backend.convert_rule(rules.rules[0], "yara_l")
+    rules.rules[0 if of_base else 1].fields = fields
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        backend.convert_correlation_rule(correlation_of(rules), "yara_l")
+    assert str(excinfo.value) == message
+
+
+def test_a_base_rule_whose_fields_were_set_to_none_adds_no_outcome_line():
+    rules = collection(LOGIN.replace("detection:", "fields: [target.ip]\ndetection:"), correlation())
+    backend = new_backend()
+    backend.convert_rule(rules.rules[0], "yara_l")
+    rules.rules[0].fields = None  # type: ignore
+    assert backend.convert_correlation_rule(correlation_of(rules), "yara_l") == [CORRELATED]
+
+
+@pytest.mark.parametrize("limit", [len(LOGIN_QUERY), len(LOGIN_QUERY) - 1])
+def test_the_policys_limit_on_the_length_of_the_base_queries_applies(limit: int):
+    backend = new_backend()
+    backend.processing_pipeline.policy = SigmaPolicy(max_correlation_query_length=limit)
+    rules = collection(LOGIN, correlation())
+    if limit == len(LOGIN_QUERY):
+        assert backend.convert(rules, "yara_l") == [CORRELATED]
+        return
+    with pytest.raises(SigmaConversionError) as excinfo:
+        backend.convert(rules, "yara_l")
+    # str() of this error also has the whole rule object in it.
+    assert excinfo.value.rule is correlation_of(rules)
+    assert excinfo.value.args == (
+        f"Queries of the rules referenced by the correlation rule exceed the maximum total length of {limit} "
+        "characters.",
+    )
 
 
 @pytest.mark.parametrize(
@@ -657,13 +709,14 @@ def test_pysigmas_methods_for_a_type_cant_be_called_alone():
 
 @dataclass
 class _NotImplemented(PreprocessingTransformation):
-    """A step that can't handle a correlation rule, or a base rule's copy (the backend's look-up of a field)."""
+    """A step that can't handle a correlation rule, or a base rule's copy (the backend's look-up of a field), which
+    has the group-by field in its fields."""
 
     of_correlation: bool = True
 
     def apply(self, rule: Any) -> None:
-        is_probe = not isinstance(rule, SigmaCorrelationRule) and list(rule.detection.detections) == ["probe"]
-        if isinstance(rule, SigmaCorrelationRule) if self.of_correlation else is_probe:
+        is_copy = not isinstance(rule, SigmaCorrelationRule) and "principal.ip" in rule.fields
+        if isinstance(rule, SigmaCorrelationRule) if self.of_correlation else is_copy:
             raise NotImplementedError("no support")
 
 

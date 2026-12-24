@@ -43,13 +43,12 @@ def has_no_bare_or(rule: SigmaRule, query: str) -> bool:
 
 @contextmanager
 def separate_record(rule: SigmaRule) -> Iterator[None]:
-    """Start with nothing recorded for the rule, and put its own record back at the end.
+    """Put the rule's own record back at the end, whatever is recorded for it meanwhile.
 
     The backend writes a rule's queries again when a correlation rule refers to it (#97). What it records meanwhile
     mustn't stay with the rule, which keeps the record of its own conversion.
     """
     recorded = getattr(rule, RECORDED_QUERIES_ATTRIBUTE, frozenset())
-    clear_recorded_queries(rule)
     try:
         yield
     finally:

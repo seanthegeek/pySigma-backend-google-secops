@@ -104,16 +104,35 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       (`$field_target_ip_event2`).
     - `convert_correlation_rule` first makes a `_CorrelationPlan` (`_planned_correlation`), before pySigma's pipeline
       pass renames the rule's fields without a log source. `checked_correlation` (`correlation.py`) checks every value
-      of the rule and copies it into an immutable `CorrelationInput`; nothing after that reads the rule's correlation
-      section again.
+      of the rule and copies it into an immutable `CorrelationInput`, and what the backend writes of the rule's
+      correlation section comes only from that. pySigma still reads the section: its method for a correlation rule reads
+      `type` and `condition` to choose which of its methods to call, all of which call
+      `convert_correlation_rule_from_template`, and its `check_correlation_referenced_queries_length` reads
+      `referenced_rules` to add up the lengths of the base queries.
     - `_check_converted` refuses a base rule that failed to convert, has no query, or whose stored queries aren't what
       the backend writes for it (a callback changed or dropped one). `convert_rule` clears a rule's earlier result
       first, so a failed conversion can't leave an old one behind.
-    - `_names_from_pipeline` finds a field's UDM name in a base rule: it runs the pipeline on a copy of that rule which
-      lists the field in `fields`, with the log source the rule had before the pipeline. pySigma maps `fields` as it
-      maps detection fields. `grouping_field` and `counted_field` (`correlation.py`) then accept only a field in the
-      UDM schema of a supported kind, and refuse a grouped alias, because `$event1.hostname` doesn't compile,
-      `$event1.grouped.hostname` finds no events, and a match variable can't be assigned inside an `or` (#55, C1).
+    - `_names_from_pipeline` finds the UDM names of the correlation rule's fields in a base rule with one pipeline run
+      per base rule, however many names there are (`field_lookup.py`). `convert_rule` calls `keep_original`, which
+      keeps a copy of a rule from before its conversion, detection included, on a plain attribute, only when a
+      correlation rule refers to it (`_backreferences`). `mapped_lists` runs the pipeline on a copy of that copy, with
+      the wanted names in `fields`, because pySigma maps `fields` as it maps detection fields. So a step that depends
+      on the rule's detection gives a group-by field the name it gives the rule's own fields.
+      - A marker with a random token is put before each name and after the last, and what is between two markers is what
+        became of that name. The result is used only when every marker is there once, in order, with something between
+        each two. Otherwise (a caller's step raised an error for a marker, or sorted, replaced or dropped names) the
+        pipeline runs once for each name in that base rule, alone. The correlation rule's own `fields` count as one
+        name in both cases, because only the whole list is needed. None of this package's steps does any of that, so a
+        rule file can't cause the extra runs by itself; keep it so when adding a step.
+      - One difference remains: a step whose condition looks in the rule's `fields` also finds the looked-up names.
+      - `_names_in_rules` stops when the names alone are longer than `MAX_RULE_CHARACTERS`, and `check_group_name`
+        refuses a group-by name that is too long before any look-up.
+      - The copy of the first conversion is kept when a rule is converted again, for example to YARA-L after the default
+        format. It is replaced after a failed conversion or when the rule has another detection object.
+      - A base rule that was converted before any correlation rule referred to it has no copy and is refused.
+    - `grouping_field` and `counted_field` (`correlation.py`) then accept only a field in the UDM schema of a supported
+      kind, and refuse a grouped alias, because `$event1.hostname` doesn't compile, `$event1.grouped.hostname` finds no
+      events, and a match variable can't be assigned inside an `or` (#55, C1).
     - For the four types that look at a field's values, `field_is_set_line` adds `$event1.<field> != ""` (or `!= 0`) to
       `events:`, because an event without the field reads as `""` or 0 (#55): a group whose events all lack it would
       meet a condition such as `lt: 100`. Events that really hold 0 are left out too. So on an unsigned field the
@@ -311,6 +330,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
 - `sigma/backends/secops/correlation.py`: reads and checks a correlation rule for the backend (`checked_correlation`,
   `check_reachable`, `grouping_field`, `check_comparable` and `counted_field`), and holds the messages for what can't
   be converted. It imports nothing from `secops.py`.
+- `sigma/backends/secops/field_lookup.py`: finds the names a pipeline gives to fields in a base rule of a correlation
+  rule (`keep_original` and `mapped_lists`). It imports nothing from `secops.py`.
 - `sigma/pipelines/secops/secops.py`: `secops_udm_pipeline(prepend_metadata=True)`. In order, it:
   1. removes the empty text parts earlier steps left in string values (`DropEmptyTextTransformation`, #164, #165):
      pySigma's `map_str_parts` keeps a part whose new text is `""`, and this package reads a value's parts expecting
@@ -597,10 +618,8 @@ third. Read the detail page, not only an overview, because overviews leave out e
     1,000,000 rule limit counts characters or UTF-8 bytes (M7 in #55; the backend counts characters, so a rule with
     non-ASCII text could pass it and be rejected by SecOps if SecOps counts bytes), whether
     an unparenthesised query line, with no `OR` outside parentheses, under an unparenthesised event-type line
-    compiles and gives the same results as the parenthesised form (#102), whether three events joined by one group
-    variable compile (C7), whether a group variable can hold an `int32` field in one event and a `uint64` field in
-    another, whether an enum group variable can be shared by two events (C8), and whether events join when their group
-    values differ only in letter case (C9; all tracked in #55).
+    compiles and gives the same results as the parenthesised form (#102), and whether
+    events join when their group values differ only in letter case (C9; all tracked in #55).
   - Settled on a SecOps tenant (#55): `!=` with a `/regex/` literal works in UDM search and YARA-L; an unanchored
     regular expression matches anywhere in the value (a substring match); `\/` inside a `/regex/` literal is read as
     a plain `/`; `//` inside a double-quoted string doesn't start a comment; and rule names made of lower-case ASCII
@@ -623,7 +642,9 @@ third. Read the detail page, not only an overview, because overviews leave out e
     `or` doesn't compile (C1); a `strings.coalesce` assignment to a group variable compiles (C3; the backend doesn't
     use it); IP address, port and enum group variables compile (C4); a fractional threshold doesn't compile (T5, C5);
     `or` and `and !` between events compile in a rule with two events, and `or` and N OF don't compile with three
-    (C6); and two events joined by a group variable compile, with and without the line comparing their timestamps (T6).
+    (C6); two events joined by a group variable compile, with and without the line comparing their timestamps (T6);
+    three events joined by one group variable compile (C7); and a group variable shared by two events compiles when it
+    is an `int32` field in one and a `uint64` field in the other, and when it is an enum field in both (C8).
   - Confirmed by the maintainer: a YARA-L `meta:` key can't repeat, so the backend writes one line per key and joins
     several values in that line with a comma and a space (`", "`).
 - **Sigma** (the input format): the [Sigma specification](https://github.com/SigmaHQ/sigma-specification) is the
@@ -966,7 +987,8 @@ These rules come from bugs that reviews found in this package.
 ### Limits and guards worth knowing
 
 - **No size limits or timeouts:** the package has no limits on rule size or conversion time, apart from rejecting a
-  finished YARA-L rule longer than `MAX_RULE_CHARACTERS`, the length SecOps accepts.
+  finished YARA-L rule longer than `MAX_RULE_CHARACTERS`, the length SecOps accepts, and a correlation rule whose field
+  names alone would take more than that, before the rule is written (`_names_in_rules`).
 - **Regular expressions:** pySigma 2.x compiles every rule regex with the RE2 engine by default (`SigmaPolicy`),
   which rejects syntax RE2 doesn't support, such as lookarounds and backreferences. RE2 doesn't reject patterns that
   would backtrack heavily in other engines; those pass through to the query unchanged. The one place this package

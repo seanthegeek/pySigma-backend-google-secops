@@ -111,7 +111,8 @@ count_distinct and sum are on Google's outcome page, "Aggregations"
 (https://docs.cloud.google.com/chronicle/docs/yara-l/outcome-syntax), and window.avg and window.median on the functions
 page (https://docs.cloud.google.com/chronicle/docs/yara-l/functions): "Setting the optional second argument to true
 ignores zero values", which an event that doesn't have the field has. field_is_set_line() already leaves those events
-out."""
+out. The same page says of window.median: "If there are 2 median values, only 1 will be non-deterministically chosen as
+the return value", so with an even number of values the result isn't always the mean of the middle two."""
 
 COMPARISONS: Mapping[SigmaCorrelationConditionOperator, str] = MappingProxyType(
     {
@@ -354,12 +355,25 @@ def placeholder_name(text: str, taken: set[str]) -> str:
     only [a-z0-9_] of it. Placeholders and outcome variables are written the same way ($name), so they share taken.
     """
     if len(_unique_name(_base_name(_GROUP_PREFIX, text), taken)) > MAX_VARIABLE_NAME_LENGTH:
-        raise SigmaFeatureNotSupportedByBackendError(
-            f"The group-by field {text!r} is too long to name a YARA-L variable after ({MAX_VARIABLE_NAME_LENGTH} "
-            "characters at most, with the prefix group_). Give the field a shorter name in the correlation rule's "
-            "aliases and group by that name"
-        )
+        raise _group_name_too_long(text)
     return variable_name(_GROUP_PREFIX, text, taken, "placeholder")
+
+
+def check_group_name(text: str) -> None:
+    """Raise what placeholder_name() raises for a name that is too long whatever the other names are.
+
+    The backend calls this before it looks up any field. placeholder_name() still checks a name with its suffix.
+    """
+    if len(_base_name(_GROUP_PREFIX, text)) > MAX_VARIABLE_NAME_LENGTH:
+        raise _group_name_too_long(text)
+
+
+def _group_name_too_long(text: str) -> SigmaFeatureNotSupportedByBackendError:
+    return SigmaFeatureNotSupportedByBackendError(
+        f"The group-by field {text!r} is too long to name a YARA-L variable after ({MAX_VARIABLE_NAME_LENGTH} "
+        "characters at most, with the prefix group_). Give the field a shorter name in the correlation rule's "
+        "aliases and group by that name"
+    )
 
 
 def _checked_variable(name: str) -> str:
@@ -391,9 +405,12 @@ def field_is_set_line(n: int, field: str, number: bool) -> str:
 
     A field an event doesn't have reads as the zero value of its type
     (https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax); on a tenant target.port = 0 finds events
-    without a port (#55). count_distinct could count that as one more value, and a sum, average or median below a
-    number would hold for a group whose events all lack the field. An ordinary |lt on a number field has the same
-    != 0 (#83). An event that really holds 0 is left out too, because SecOps can't tell it from one without the field.
+    without a port (#55). "If a field is missing in some events, count_distinct counts the default zero value as an
+    additional item", says Google's statistics page
+    (https://docs.cloud.google.com/chronicle/docs/investigation/statistics-aggregations-in-udm-search), and a sum,
+    average or median below a number would hold for a group whose events all lack the field. An ordinary |lt on a
+    number field has the same != 0 (#83). An event that really holds 0 is left out too, because SecOps can't tell it
+    from one without the field.
     """
     return f"{event_field(n, field)} != " + ("0" if number else '""')
 

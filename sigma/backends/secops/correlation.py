@@ -38,7 +38,7 @@ from sigma.exceptions import (
 )
 from sigma.pipelines.secops.field_types import INTEGER_MAXIMUMS, INTEGER_MINIMUMS, UDMFieldType, udm_field_type
 from sigma.pipelines.secops.postprocessing import YaraLPostprocessingTransformation
-from sigma.pipelines.secops.yara_l_sections import AGGREGATES, whole_number_text, window_text
+from sigma.pipelines.secops.yara_l_sections import AGGREGATES, check_group_name, whole_number_text, window_text
 from sigma.rule import SigmaRule
 
 TEMPORAL_TYPES = frozenset({SigmaCorrelationType.TEMPORAL, SigmaCorrelationType.TEMPORAL_ORDERED})
@@ -96,6 +96,7 @@ class CorrelationInput:
     - aliases maps an alias to the field it stands for in each of rules, in the same order, with None for a rule the
       alias doesn't mention.
     - field is the field whose values a value_* type looks at, or None for event_count.
+    - fields are the correlation rule's own fields, in its order.
     - window is the timespan as a YARA-L match window.
     - threshold is the condition of a type that counts events or looks at a field's values. It is None for
       TEMPORAL_TYPES, whose condition is always that every one of rules matches (see _check_every_rule_must_match).
@@ -133,10 +134,8 @@ def checked_correlation(rule: SigmaCorrelationRule) -> CorrelationInput:
     if not isinstance(timespan, SigmaCorrelationTimespan):
         raise SigmaTransformationError(f"The timespan must be a Sigma timespan, not {type(timespan).__name__}")
     window = window_text(timespan.spec, timespan.count, timespan.unit)
-    YaraLPostprocessingTransformation.check_fields_before_pipeline(rule)
-    return CorrelationInput(
-        correlation_type, rules, group_by, aliases, field, tuple(rule.fields or ()), window, threshold
-    )
+    fields = tuple(YaraLPostprocessingTransformation.checked_fields(rule))
+    return CorrelationInput(correlation_type, rules, group_by, aliases, field, fields, window, threshold)
 
 
 def _check_parse_errors(rule: SigmaCorrelationRule) -> None:
@@ -253,6 +252,8 @@ def _checked_group_by(group_by: object) -> tuple[str, ...]:
     for name in group_by:
         if not isinstance(name, str):
             raise SigmaTransformationError(f"group-by must be a list of field names, but has a {type(name).__name__}")
+        check_group_name(name)
+    # An entry listed again would add nothing to the YARA-L rule either way, but it would be looked up in every rule.
     return tuple(dict.fromkeys(group_by))
 
 

@@ -20,6 +20,7 @@ from sigma.backends.secops.correlation import (
     counted_field,
     grouping_field,
 )
+from sigma.backends.secops.field_lookup import has_original, keep_original, mapped_lists
 from sigma.conditions import (
     ConditionAND,
     ConditionFieldEqualsValueExpression,
@@ -67,7 +68,6 @@ from sigma.pipelines.secops.quoting import _check_value_text, quoted_string
 from sigma.pipelines.secops.transformations import DropEmptyTextTransformation
 from sigma.pipelines.secops.yara_l import yara_l_pipeline
 from sigma.pipelines.secops.yara_l_sections import (
-    AGGREGATES,
     MAX_OUTCOME_VARIABLES,
     MAX_RULE_CHARACTERS,
     aggregate_condition,
@@ -88,7 +88,7 @@ from sigma.pipelines.secops.yara_l_sections import (
 )
 from sigma.policy.regex_engine import RE2RegexEngine
 from sigma.processing.pipeline import ProcessingItem, ProcessingItemBase, ProcessingPipeline
-from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaDetections, SigmaLevel, SigmaLogSource, SigmaRule
+from sigma.rule import SigmaLevel, SigmaRule
 from sigma.types import (
     CompareOperators,
     SigmaBool,
@@ -460,6 +460,19 @@ class _Group:
 
 
 @dataclass(frozen=True)
+class _RuleNames:
+    """What the pipeline calls the fields a correlation rule needs in one of its rules, without the event variable.
+
+    - looked_up maps each group-by field and the condition's field, as named for this rule, to its names: one, or
+      several or none when the correlation rule can't be converted.
+    - own has the names of the correlation rule's own fields.
+    """
+
+    looked_up: dict[str, list[str]]
+    own: list[str]
+
+
+@dataclass(frozen=True)
 class _CorrelationPlan:
     """What SecOpsBackend.convert_correlation_rule worked out before pySigma's conversion.
 
@@ -473,11 +486,6 @@ class _CorrelationPlan:
     counted: tuple[str, UDMFieldType] | None
     fields: tuple[tuple[int, str], ...]
 
-
-# Name of the plain Python attribute that holds the log source a rule had before the pipeline ran. A step of the
-# caller's pipeline can change the log source, and steps after it can depend on that, so looking up a field again
-# (SecOpsBackend._names_from_pipeline) must start from the first one.
-_LOG_SOURCE_ATTRIBUTE = "_secops_log_source"
 
 _Step = TypeVar("_Step", bound=ProcessingItemBase)
 _Pipeline = TypeVar("_Pipeline", bound=ProcessingPipeline | None)
@@ -571,8 +579,8 @@ class SecOpsBackend(TextQueryBackend):
       joined with AND (an OR of values written value by value, as on an enum, numeric or bool field, is an AND of
       its negated values instead). A condition with no opposite form can't be written.
     - A correlation rule (#97) is converted to a YARA-L rule with a match: section (see convert_correlation_rule):
-      every type but value_percentile, and a temporal type only when all its rules must match. UDM search can't express
-      one, so the default format refuses it.
+      every type but value_percentile, and a temporal type only when all its rules must match. The backend doesn't
+      write one as a UDM search, so the default format refuses it.
     - A rule the backend can't express (a keyword, a field reference, a negated condition with no opposite form, a
       value_percentile correlation rule, and so on) raises SigmaFeatureNotSupportedByBackendError, which the backend
       collects when collect_errors is on, so sigma-cli's -s option skips the rule. pySigma raises and collects that
@@ -726,15 +734,15 @@ class SecOpsBackend(TextQueryBackend):
         """Convert one rule, reporting a NotImplementedError as a SigmaFeatureNotSupportedByBackendError.
 
         The query texts finish_query records for the rule's previous conversion are forgotten first, and so is that
-        conversion's result, so a correlation rule can tell that a rule it refers to failed this time (#97). The
-        rule's log source is kept as it was before the pipeline (see _LOG_SOURCE_ATTRIBUTE). A rule whose
+        conversion's result, so a correlation rule can tell that a rule it refers to failed this time (#97). For a
+        rule that a correlation rule refers to, a copy from before the pipeline is kept (keep_original). A rule whose
         fields value isn't a list or tuple of strings is rejected before the pipeline runs, because pySigma's
         field mapping rebuilds that value by iterating it (a string would become one name per character). The
         error is collected when collect_errors is on, as pySigma does for its own errors.
         """
         clear_recorded_queries(rule)
+        keep_original(rule)
         rule._conversion_result = None
-        setattr(rule, _LOG_SOURCE_ATTRIBUTE, rule.logsource)
         try:
             YaraLPostprocessingTransformation.check_fields_before_pipeline(rule)
         except SigmaTransformationError as error:
@@ -801,13 +809,16 @@ class SecOpsBackend(TextQueryBackend):
         field in each slot if the fields can be compared. Every other type looks at the events of all its rules
         together, so the rules share one slot, and a group-by field or counted field must have one UDM name for all of
         them.
+
+        The pipeline runs once for each rule, for all the names it needs (_names_from_pipeline).
         """
         if (output_format or self.default_format) != "yara_l":
             raise SigmaFeatureNotSupportedByBackendError(
-                "Correlation rules can be converted only to YARA-L rules, because UDM search can't count or compare "
-                "events over time: use the output format yara_l"
+                "The SecOps backend converts correlation rules only to YARA-L rules, not to UDM searches: use the "
+                "output format yara_l"
             )
         if getattr(self, "last_processing_pipeline", None) is None:
+            # The rules were converted by another backend object.
             self.init_processing_pipeline(output_format)
         asked = checked_correlation(rule)
         for base in asked.rules:
@@ -817,23 +828,50 @@ class SecOpsBackend(TextQueryBackend):
             slots = tuple(_Slot(position + 1, (position,)) for position in positions)
         else:
             slots = (_Slot(1, positions),)
+        names = self._names_in_rules(asked, slots)
         groups: dict[tuple[str, ...], _Group] = {}
         for entry in asked.group_by:
-            found = [(asked.rules[slot.positions[0]].label, *self._group_field(asked, entry, slot)) for slot in slots]
+            found = [
+                (asked.rules[slot.positions[0]].label, *self._group_field(asked, entry, slot, names)) for slot in slots
+            ]
             check_comparable(entry, found)
             fields = tuple(field for _, field, _ in found)
             # Two entries that are the same field everywhere (User and TargetUserName, say) group by it once.
             groups.setdefault(fields, _Group(entry, fields))
-        counted = self._counted_field(asked, asked.field, slots[0]) if asked.field is not None else None
+        counted = self._counted_field(asked, asked.field, slots[0], names) if asked.field is not None else None
         if asked.threshold is not None:
             check_reachable(asked.type, asked.threshold, counted[1] if counted is not None else None)
         own_fields = dict.fromkeys(
-            (slot.number, name)
-            for slot in slots
-            for position in slot.positions
-            for name in self._names_from_pipeline(asked.rules[position].rule, asked.fields)
+            (slot.number, name) for slot in slots for position in slot.positions for name in names[position].own
         )
         return _CorrelationPlan(asked, slots, tuple(groups.values()), counted, tuple(own_fields))
+
+    def _names_in_rules(self, asked: CorrelationInput, slots: Sequence[_Slot]) -> list[_RuleNames]:
+        """Look up the correlation rule's fields in each of its rules, in their order (_names_from_pipeline).
+
+        This stops when the names alone are more text than SecOps accepts in a rule. A temporal type has a line for each
+        group-by field, and the correlation rule's own fields in meta:, once for each event, so the text grows with the
+        fields times the rules. finalize_query_yara_l checks the exact length.
+        """
+        names: list[_RuleNames] = []
+        length = 0
+        for slot in slots:
+            written: set[tuple[str, str]] = set()
+            for position in slot.positions:
+                found = self._names_from_pipeline(asked, position)
+                names.append(found)
+                new = {("own", name) for name in found.own}
+                new.update(("looked_up", name) for each in found.looked_up.values() for name in each)
+                new -= written
+                written |= new
+                length += sum(len(EVENT_VARIABLE_PREFIX) + len(name) for _, name in new)
+                if length > MAX_RULE_CHARACTERS:
+                    raise SigmaFeatureNotSupportedByBackendError(
+                        f"The YARA-L rule would be longer than the {MAX_RULE_CHARACTERS:,} characters SecOps accepts "
+                        "in a rule, because it writes the correlation rule's group-by fields and its own fields for "
+                        "each event: use fewer fields or fewer rules"
+                    )
+        return names
 
     def _check_converted(self, base: BaseRule) -> None:
         """Refuse a rule that has no query of its own, or whose queries aren't what the backend writes for it.
@@ -850,6 +888,11 @@ class SecOpsBackend(TextQueryBackend):
             raise SigmaTransformationError(
                 f"The rule {base.label!r}, which the correlation rule refers to, has no query"
             )
+        if not has_original(base.rule):
+            raise SigmaTransformationError(
+                f"The rule {base.label!r} was converted before a correlation rule referred to it: convert the "
+                "correlation rule in one collection with the rules it refers to"
+            )
         if [query for query, _ in self._slot_queries(base.rule, 1)] != stored:
             raise SigmaTransformationError(
                 f"The query of the rule {base.label!r}, which the correlation rule refers to, isn't what the SecOps "
@@ -857,65 +900,76 @@ class SecOpsBackend(TextQueryBackend):
                 "must leave it unchanged"
             )
 
-    def _names_from_pipeline(self, base: SigmaRule, names: Sequence[str]) -> list[str]:
-        """The names the pipeline gives fields in the rule base, without the event variable.
+    def _names_from_pipeline(self, asked: CorrelationInput, position: int) -> _RuleNames:
+        """The names the pipeline gives the fields the correlation rule needs in one of its rules.
 
-        A Sigma field can have another UDM name for each log source, so the pipeline is run on a copy of the base rule
-        that lists the names in its fields. pySigma maps that list as it maps detection fields
-        (FieldMappingTransformationBase in sigma/processing/transformations/base.py, pySigma 2.5.0). The copy keeps
-        everything a pipeline step's condition can look at, such as level and tags, and the event source the pipeline
-        recorded for the base rule, which its event IDs may have decided. It has the log source from before the
-        pipeline, and an empty detection in place of the base rule's, which the pipeline has already changed.
-
-        This resets the pipeline's state, which pySigma's next conversion resets anyway.
+        See field_lookup.py for how they are found: by running the pipeline once, on a copy of the rule from before
+        its conversion.
         """
-        if not names:
-            return []
-        probe = copy.copy(base)
-        probe.fields = list(names)
-        probe.logsource = cast(SigmaLogSource, getattr(base, _LOG_SOURCE_ATTRIBUTE, base.logsource))
-        probe.detection = SigmaDetections({"probe": SigmaDetection([SigmaDetectionItem(None, [], [])])}, ["probe"])
-        probe.custom_attributes = dict(base.custom_attributes)
-        probe.applied_processing_items = set()
-        self.last_processing_pipeline.apply(probe)
-        for name in probe.fields:
+        needed = dict.fromkeys(self._group_name(asked, entry, position) for entry in asked.group_by)
+        if asked.field is not None:
+            needed[asked.field] = None
+        # Each looked-up field is a list of its own, so what it became is known. The rule's own fields are one list.
+        lists = [[name] for name in needed]
+        if asked.fields:
+            lists.append(list(asked.fields))
+        mapped = mapped_lists(self.last_processing_pipeline, asked.rules[position].rule, lists)
+        for name in (name for names in mapped for name in names):
             if not name.startswith(EVENT_VARIABLE_PREFIX):
                 raise SigmaTransformationError(
                     f"The pipeline gave the field name {name!r} without the event variable {EVENT_VARIABLE_PREFIX!r}, "
                     "so it can't be used in a correlation rule"
                 )
-        return [strip_event_variable(name) for name in probe.fields]
+        plain = [[strip_event_variable(name) for name in names] for names in mapped]
+        own = plain.pop() if asked.fields else []
+        return _RuleNames(dict(zip(needed, plain, strict=True)), own)
 
-    def _group_field(self, asked: CorrelationInput, entry: str, slot: _Slot) -> tuple[str, UDMFieldType]:
-        """The UDM field a group-by entry stands for in the slot's rules, the same in all of them, and its type."""
+    @staticmethod
+    def _group_name(asked: CorrelationInput, entry: str, position: int) -> str:
+        """The field a group-by entry names in one of the rules: the entry itself, or what the alias says."""
+        if entry not in asked.aliases:
+            return entry
+        name = asked.aliases[entry][position]
+        if name is None:
+            raise SigmaTransformationError(
+                f"The alias {entry!r} names no field for the rule {asked.rules[position].label!r}"
+            )
+        return name
+
+    def _group_field(
+        self, asked: CorrelationInput, entry: str, slot: _Slot, names: Sequence[_RuleNames]
+    ) -> tuple[str, UDMFieldType]:
+        """The UDM field a group-by entry stands for in the slot's rules, the same in all of them, and its type.
+
+        names has the names found in each rule.
+        """
         found: dict[str, str] = {}
         types: dict[str, UDMFieldType] = {}
         for position in slot.positions:
             base = asked.rules[position]
-            name: str | None = entry
+            name = self._group_name(asked, entry, position)
             described = f"The group-by field {entry!r}"
             if entry in asked.aliases:
-                name = asked.aliases[entry][position]
-                if name is None:
-                    raise SigmaTransformationError(f"The alias {entry!r} names no field for the rule {base.label!r}")
                 described = f"The field {name!r} of the alias {entry!r}"
             use = FieldUse(name, f"{described} (in the rule {base.label!r})")
-            # One field at a time, so a field with several names can't be mistaken for several fields.
-            names = self._names_from_pipeline(base.rule, [name])
-            field, types[field] = grouping_field(use, names, self.udm_schema)
+            field, types[field] = grouping_field(use, names[position].looked_up[name], self.udm_schema)
             found.setdefault(field, base.label)
         field = self._same_field(f"The group-by field {entry!r}", asked.type, found)
         return field, types[field]
 
-    def _counted_field(self, asked: CorrelationInput, name: str, slot: _Slot) -> tuple[str, UDMFieldType]:
-        """The UDM field the condition's field stands for in the slot's rules, the same in all of them, and its type."""
+    def _counted_field(
+        self, asked: CorrelationInput, name: str, slot: _Slot, names: Sequence[_RuleNames]
+    ) -> tuple[str, UDMFieldType]:
+        """The UDM field the condition's field stands for in the slot's rules, the same in all of them, and its type.
+
+        names has the names found in each rule.
+        """
         found: dict[str, str] = {}
         types: dict[str, UDMFieldType] = {}
         for position in slot.positions:
             base = asked.rules[position]
             use = FieldUse(name, f"The condition's field {name!r} (in the rule {base.label!r})")
-            names = self._names_from_pipeline(base.rule, [name])
-            field, types[field] = counted_field(use, names, self.udm_schema, asked.type)
+            field, types[field] = counted_field(use, names[position].looked_up[name], self.udm_schema, asked.type)
             found.setdefault(field, base.label)
         field = self._same_field(f"The condition's field {name!r}", asked.type, found)
         return field, types[field]
@@ -956,6 +1010,7 @@ class SecOpsBackend(TextQueryBackend):
         states = base.get_conversion_states()
         with self._writing_event(number), separate_record(base):
             for condition, old_state in zip(base.detection.parsed_condition, states, strict=True):
+                # finish_query can write the pipeline's state into the text, from a subclass's query template.
                 state = ConversionState(processing_state=dict(old_state.processing_state))
                 written = self.convert_condition(condition.parsed, state)
                 if written is None:
@@ -1022,10 +1077,12 @@ class SecOpsBackend(TextQueryBackend):
         - condition: compares the number of events or the counted value, or for a temporal type needs every slot's
           event.
 
-        Placeholders and outcome variables are both written $name, so their names are all kept apart.
+        Placeholders and outcome variables are both written $name, so all the names that come from the rule are kept
+        apart in one set. Their prefixes, group_ and field_, keep them apart from $risk_score and the names in
+        AGGREGATES.
         """
         asked = plan.asked
-        taken = {"risk_score", *(name for name, _ in AGGREGATES.values())}
+        taken: set[str] = set()
         placeholders = [placeholder_name(group.entry, taken) for group in plan.groups]
         events: list[str] = []
         for index, slot in enumerate(plan.slots):
@@ -1053,7 +1110,7 @@ class SecOpsBackend(TextQueryBackend):
             (slot.number, strip_event_variable(name))
             for slot in plan.slots
             for position in slot.positions
-            for name in asked.rules[position].rule.fields
+            for name in YaraLPostprocessingTransformation.checked_fields(asked.rules[position].rule)
         ]
         grouped = [(slot.number, group.fields[index]) for index, slot in enumerate(plan.slots) for group in plan.groups]
         room = MAX_OUTCOME_VARIABLES - len(outcome)
