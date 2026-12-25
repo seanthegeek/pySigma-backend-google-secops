@@ -41,5 +41,6 @@ front of the field name.
     matches the first name too, so `*` writes every name once, and `^$` writes only `field = "FIRST"`.
 - These are errors (`SigmaFeatureNotSupportedByBackendError`): a value that
   matches none of the field's names, and a number, comparison (`|lt`, `|gt` and so on), boolean, `|cidr` or field
-  reference value.
+  reference value. The one exception is a boolean on `network.direction`, which Sysmon's `Initiated` field maps to
+  (see [Initiated](field-values.md#initiated)).
 - A list of values on an enum field is written as separate conditions, not as one regular expression.

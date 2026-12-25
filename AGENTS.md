@@ -454,7 +454,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      names from IANA's registry into their numbers, ignoring case (`ConvertDnsRecordTypeTransformation`, using
      `dns_record_types` in `mappings.py`, #98). It handles other values as step 8 does, because both are subclasses of
      `_ConvertNamesToNumbersTransformation`;
-  10. converts enum values;
+  10. converts enum values (`ConvertEnumValueTransformation`, using `enum_mappings` in `mappings.py`, which has only
+     `network.direction`, Sysmon's `Initiated`): a boolean is looked up as `"true"` or `"false"` (#89), a plain string
+     ignoring case, and a `|cased` string or `|re` pattern by its exact text. Any other value type goes on to the
+     backend;
   11. in string values of the field `hash` (mapped from `Hashes`, `md5`, `sha1` and `sha256`, or written
      as `hash` or `grouped.hash`), removes the algorithm prefix (`RemoveHashAlgoFromValueTransformation`,
      #110), working on the value's parts so wildcards, `|cased` and escapes are kept (#15): `ALGO|value` keeps the

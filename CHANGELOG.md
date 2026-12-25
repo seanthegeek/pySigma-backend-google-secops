@@ -297,14 +297,21 @@ by AttackIQ as `pysigma-backend-secops`.
     uses each enum field's first name the same way;
   - a value that matches none of the field's names, a plain or wildcard value with a non-ASCII character that isn't
     `|cased` (a `|re` pattern follows RE2's matching instead), and a number, comparison, boolean, `|cidr` or field
-    reference value on an enum field raise `SigmaFeatureNotSupportedByBackendError`.
+    reference value on an enum field raise `SigmaFeatureNotSupportedByBackendError` (a boolean on
+    `network.direction` is converted, as the next entry says).
 
   On SigmaHQ's `rules/` directory, two rules change: `net_connection_win_office_outbound_non_local_ip.yml` and
   `net_connection_win_rdp_outbound_over_non_standard_tools.yml`, where `network.ip_protocol != "tcp"` or `"udp"`
-  becomes `"TCP"` or `"UDP"`, in both output formats. `net_connection_win_adws_unusual_connection.yml` failed before
-  and still fails with `SigmaFeatureNotSupportedByBackendError` (a boolean value
-  on `network.direction`; its cause is
-  [#89](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/89)).
+  becomes `"TCP"` or `"UDP"`, in both output formats.
+- `true` and `false` on `network.direction` (Sigma's `Initiated`) are written as `"OUTBOUND"` and `"INBOUND"`, with or
+  without quotes and in any case ([#89](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/89)). 1.0.0
+  refused them without quotes, and wrote `network.direction = "True"` for `'True'`. With `|cased` or `|re`, the quoted
+  text must be in lower case. A `|windash` value is matched with the field's names, and a comparison, `|cidr` or field
+  reference value is refused with the message for enum fields. SigmaHQ's
+  `net_connection_win_adws_unusual_connection.yml`, which writes `Initiated: true`, converts. On Sysmon logs, Google's
+  parser page says `network.direction` is `OUTBOUND` for every network connection event
+  ([field values](docs/field-values.md#initiated),
+  [#109](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/109)).
 - Conditions on numeric fields, the fields whose type in the UDM schema is `int32`, `int64`, `uint32`, `uint64`,
   `float` or `double`, such as `target.port` (Sigma's `DestinationPort`), are written as `field <operator> <number>`,
   in plain decimal digits, never quoted, never as a regular expression and never with `nocase`
