@@ -18,6 +18,9 @@ those mappings from today's `mappings.py`, so this checks which field group is c
 change to a group's fields, such as `record_type`, `answers` and `answer` in `network` (#98), is checked elsewhere
 (`tests/test_dns_record_types.py`).
 
+A registry rename rule maps `TargetObject` to `src.registry.registry_key` (#69), and `category: registry_rename` has
+the registry mappings (#68). Both are listed below and written out by hand.
+
 Where Google's WINEVTLOG page gives a type that 1.0.0 didn't have or named wrongly (#57, #31), the expected types
 come from `GOOGLE_WINEVTLOG_TYPES`, written out here from the page rather than read from `winevtlog_event_types.json`.
 """
@@ -321,6 +324,23 @@ def intended_change(combination: Combination) -> tuple[str, str]:
     return EXACT, ""
 
 
+# #69: where `TargetObject`, a rename's old name, goes in a registry rename rule.
+RENAME_MAPPING = {"TargetObject": "src.registry.registry_key"}
+
+
+def requires_only_event_14(combination: Combination) -> bool:
+    """#69: the combination's condition requires `EventID: 14` and no other ID. A list of maps with the one ID is such a
+    condition; `selection or other` and `selection and not filter` don't require it."""
+    return combination.event_ids == ("14",) and combination.shape in ("selection", "list_of_maps")
+
+
+def expected_mapping(combination: Combination, mapping_before_69: dict[str, str]) -> dict[str, str]:
+    """The field mappings the combination must get, from those it would get without #69."""
+    if requires_only_event_14(combination):
+        return {**mapping_before_69, **RENAME_MAPPING}
+    return mapping_before_69
+
+
 def _combinations() -> list[Combination]:
     combinations: list[Combination] = []
     for name in sorted(set(OLD_MERGED)):
@@ -398,13 +418,13 @@ def test_resolution_matches_main_except_intended_changes(combination):
     new_types, new_mapping = new_resolution(combination)
     allowed, reason = intended_change(combination)
     if allowed == EXACT:
-        assert (new_types, new_mapping) == (main_types, main_mapping)
+        assert (new_types, new_mapping) == (main_types, expected_mapping(combination, main_mapping))
     elif allowed == TYPES_ONLY:
-        assert new_mapping == main_mapping
+        assert new_mapping == expected_mapping(combination, main_mapping)
         assert new_types != main_types
     elif allowed == GOOGLE_TYPES:
         # #57: Google's types, which may equal main's (4624 and 4672 both give USER_LOGIN), and main's mappings.
-        assert new_mapping == main_mapping
+        assert new_mapping == expected_mapping(combination, main_mapping)
         assert new_types == google_types(combination)
     elif reason.startswith("#51"):
         # Each name in these combinations is one 1.0.0 knew only as another kind (or a service that is now only a
@@ -419,7 +439,7 @@ def test_resolution_matches_main_except_intended_changes(combination):
         # here because #20's lookup is what gives their result, which the two assertions pin down.
         assert reason.startswith("#20")
         top_level = dataclasses.replace(combination, shape="selection")
-        assert new_mapping == main_resolution(top_level)[1]
+        assert new_mapping == expected_mapping(combination, main_resolution(top_level)[1])
         assert new_types == new_resolution(top_level)[0]
 
 
@@ -431,6 +451,11 @@ def test_allow_list_counts():
     for combination in COMBINATIONS:
         counts[intended_change(combination)[0]] += 1
     assert counts == EXPECTED_COUNTS
+    # #69: how many combinations get the rename mapping, whichever way their types may change.
+    assert sum(requires_only_event_14(combination) for combination in COMBINATIONS) == EXPECTED_RENAME_ONLY
+
+
+EXPECTED_RENAME_ONLY = 11
 
 
 EXPECTED_COUNTS = {EXACT: 281, TYPES_ONLY: 1323, TYPES_AND_MAPPINGS: 251, GOOGLE_TYPES: 138}
@@ -442,3 +467,26 @@ def test_categories_moved_from_the_service_table_are_unchanged(name):
         combination = Combination(product=product, category=name)
         assert intended_change(combination)[0] == EXACT
         assert new_resolution(combination) == main_resolution(combination)
+
+
+@pytest.mark.parametrize("product", PRODUCTS)
+def test_the_registry_rename_category_is_new(product):
+    # #68: 1.0.0 didn't know the category, so it gave no type and only the common mappings. It now has the registry
+    # mappings, with `TargetObject` in `src` (#69).
+    combination = Combination(product=product, category="registry_rename")
+    common = dict(get_field_mappings()["common"])
+    assert main_resolution(combination) == (frozenset(), common)
+    types, mapping = new_resolution(combination)
+    assert types == (frozenset({"REGISTRY_MODIFICATION"}) if product == "windows" else frozenset())
+    assert mapping == {
+        **common,
+        "TargetObject": "src.registry.registry_key",
+        "Details": "target.registry.registry_value_data",
+        "EventType": "metadata.event_type",
+        "Image": "principal.process.file.full_path",
+        "ProcessId": "principal.process.pid",
+        "User": "principal.user.userid",
+        "ObjectName": "target.registry.registry_key",
+        "ObjectValueName": "target.registry.registry_value_name",
+        "NewName": "target.registry.registry_key",
+    }

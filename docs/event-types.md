@@ -7,7 +7,8 @@ query is in parentheses when it could have an `OR` outside them, so that the `OR
 `metadata.event_type = "PROCESS_LAUNCH" AND (... OR ...)`. The rule's field mappings (which UDM field each Sigma field
 becomes) are chosen separately, so a rule that gets no filter keeps its field mappings. `resolve_event_types` and
 `resolve_field_groups` in `sigma/pipelines/secops/event_types.py` make the two choices. A rule's own `event_types` key
-replaces both; `SetRuleEventSourceTransformation` in `sigma/pipelines/secops/transformations.py` handles it.
+replaces both; `SetRuleEventSourceTransformation` in `sigma/pipelines/secops/transformations.py` handles it. What that
+means for a rename is under [Registry renames](field-mappings.md#registry-renames).
 
 The field mappings are on [Field mappings](field-mappings.md), and the conversion of Sysmon `EventType` values is on
 [Field values](field-values.md).

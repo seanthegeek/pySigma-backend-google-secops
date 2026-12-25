@@ -39,6 +39,7 @@ FILTER = {
 }
 
 KEY = 'target.registry.registry_key = "k" nocase'
+RENAMED_KEY = 'src.registry.registry_key = "k" nocase'
 ERROR_TAIL = (
     "which is not one of the Sysmon registry event types CreateKey, CreateValue, DeleteKey, DeleteValue, RenameKey "
     "and SetValue. Write it as one of them, without wildcards, regular expressions or the cased modifier"
@@ -84,10 +85,12 @@ def _both(query_default: str, query_yara_l: str, filter_types: list[str]) -> lis
     ],
 )
 def test_each_sysmon_event_type_becomes_its_udm_name(value, udm_name, output_format):
+    # A rule that requires RenameKey is a registry rename rule, whose old name (TargetObject) is in `src` (#69).
+    key = RENAMED_KEY if value == "RenameKey" else KEY
     expected = _expected(
         FILTER["registry_event"],
-        f'metadata.event_type = "{udm_name}" AND {KEY}',
-        f'$event1.metadata.event_type = "{udm_name}" AND $event1.{KEY}',
+        f'metadata.event_type = "{udm_name}" AND {key}',
+        f'$event1.metadata.event_type = "{udm_name}" AND $event1.{key}',
     )
     assert _convert(RULE.format(category="registry_event", value=value), output_format) == expected[output_format]
 

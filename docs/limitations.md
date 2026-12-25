@@ -1,8 +1,16 @@
 # Google SecOps limitations
 
-These come from how Google SecOps stores and searches events, not from this backend, so a converted query can't work
-around them.
+Most of these come from how Google SecOps stores and searches events, not from this backend, so a converted query
+can't work around them.
 
+- **A `registry_event` rule doesn't find a rename by its old name, unless it is a registry rename rule.** Google's
+  [WINDOWS_SYSMON parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)
+  stores `TargetObject` in `target.registry.registry_key` for Sysmon EventIDs 12 and 13, but in
+  `src.registry.registry_key` for EventID 14, a rename. A `registry_event` rule covers all three, and this backend
+  writes one UDM field for each Sigma field. Unless it is a [registry rename](field-mappings.md#registry-renames) rule,
+  it writes `target.registry.registry_key`, so a rule with `TargetObject: X` doesn't find a rename whose old name is X.
+  It does find a rename whose new name is X, because Google stores `NewName` in `target.registry.registry_key`. To match
+  old names, write a registry rename rule.
 - **A UDM search doesn't find a value that SecOps added by aliasing.** SecOps can show a value it added from its
   asset or user data (aliasing), such as `principal.hostname`, on an event that didn't contain it. A UDM
   search on that field matches only values stored in the event itself, so it doesn't find events whose value came only
