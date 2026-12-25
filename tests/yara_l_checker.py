@@ -1,8 +1,8 @@
 """Check that a YARA-L rule is put together correctly, by reading its text.
 
-rule_problems() reads a whole rule without the backend's code and returns what is wrong with it, one line of text for
-each problem. The checks come from Google's pages on the sections of a rule
-(https://docs.cloud.google.com/chronicle/docs/yara-l/events-syntax and its neighbors) and from what compiled on a
+rule_problems() reads a whole rule and returns what is wrong with it, one line of text for each problem. The only code
+of this package it uses is is_repeated(), for "all" and "any". The checks come from Google's pages on the sections of a
+rule (https://docs.cloud.google.com/chronicle/docs/yara-l/events-syntax and its neighbors) and from what compiled on a
 tenant (#55):
 
 - the sections are meta:, events:, match:, outcome: and condition:, in that order, and each of them has lines. match:
@@ -19,6 +19,10 @@ tenant (#55):
   exist, match: ties its window to one event, which is declared and must exist ("the pivot event variable must be
   involved in at least one bounded condition", condition page), and no line of outcome: and no comparison of times reads
   the event that must not exist, whose fields are all zero values;
+- "all" and "any" are written only in events:, right before a field that can hold several values ("any and all operators
+  are only compatible with repeated fields (not scalar fields)",
+  https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields; #55). Which fields those are comes from the
+  bundled UDM field schema. A missing "all" or "any" isn't reported;
 - there are at most 20 outcome variables, and in a rule with a match: section each is an aggregation;
 - numbers in outcome: and condition: are whole (#55, T5 and C5).
 
@@ -26,13 +30,22 @@ A string or a regular expression in a query can hold any text, such as "$event1.
 tokens first and only the tokens are looked at. Text that isn't a token the backend writes raises UnreadableRule.
 """
 
+import json
 import re
 from dataclasses import dataclass
+from importlib import resources
+
+from sigma.pipelines.secops.field_types import is_repeated
 
 MAX_OUTCOME_VARIABLES = 20
 SECTIONS = ("meta", "events", "match", "outcome", "condition")
 AGGREGATIONS = frozenset(
     {"max", "min", "sum", "count", "count_distinct", "array", "array_distinct", "window.avg", "window.median"}
+)
+
+
+UDM_SCHEMA = json.loads(
+    resources.files("sigma.pipelines.secops").joinpath("udm_field_schema.json").read_text(encoding="utf-8")
 )
 
 
@@ -187,6 +200,21 @@ def _absence_problems(sections: dict[str, list[Line]], event_variables: list[str
     return problems
 
 
+def _modifier_problems(sections: dict[str, list[Line]]) -> list[str]:
+    """The problems of "all" and "any"."""
+    problems: list[str] = []
+    for name in ("events", "match", "outcome", "condition"):
+        for line in sections.get(name, []):
+            for token, following in zip(line.tokens, [*line.tokens[1:], Token("", "")], strict=True):
+                if token.kind != "word" or token.text.lower() not in ("all", "any"):
+                    continue
+                if name != "events" or following.kind != "variable" or not following.path:
+                    problems.append(f"'{token.text}' isn't before a field in events:: {line.text}")
+                elif not is_repeated(following.path, UDM_SCHEMA):
+                    problems.append(f"'{token.text}' is before {following.path}, which holds one value")
+    return problems
+
+
 def _parentheses_match(line: Line) -> bool:
     depth = 0
     for token in line.tokens:
@@ -272,6 +300,7 @@ def rule_problems(rule: str) -> list[str]:
         problems.append(f"{name} is used in condition: but not declared")
     problems += [f"{name} isn't named in condition:" for name in event_variables if name not in in_condition]
     problems += _absence_problems(sections, event_variables, pivots)
+    problems += _modifier_problems(sections)
     for line in [*outcome, *condition]:
         numbers = [token.text for token in line.tokens if token.kind == "number"]
         problems += [f"{number} isn't a whole number" for number in numbers if not number.isdigit()]

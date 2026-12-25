@@ -56,6 +56,8 @@ def test_a_schema_matches_itself() -> None:
         "changed_first_values": [],
         "enum_field_names": {"removed": [], "added": []},
         "grouped_fields": {"removed": [], "added": [], "changed": {}},
+        "records_repeated": {"old": False, "new": False},
+        "changed_repeated": {"now_repeated": [], "no_longer_repeated": []},
     }
     assert not cmp.has_removals(comparison)
 
@@ -129,6 +131,8 @@ def test_lists_every_difference() -> None:
             "added": [],
             "changed": {"hostname": {"removed": ["principal.hostname"], "added": ["target.hostname"]}},
         },
+        "records_repeated": {"old": False, "new": False},
+        "changed_repeated": {"now_repeated": [], "no_longer_repeated": []},
     }
     assert cmp.has_removals(comparison)
 
@@ -311,3 +315,81 @@ def test_the_bundled_schema_compared_with_itself_reports_nothing() -> None:
     assert comparison["added_fields"] == []
     assert comparison["changed_field_types"] == []
     assert not cmp.has_removals(comparison)
+
+
+# Repeated fields (#75): fields that can hold several values.
+
+
+def marked_schema() -> dict[str, Any]:
+    """The small schema, recording some repeated fields the way the generator does."""
+    marked = schema()
+    marked["TopLevelFields"]["security_result"]["about"] = "@noun"
+    marked["Subtypes"]["noun"] = {"hostname": "string", "ip": "string"}
+    marked["RepeatedEventFields"] = ["security_result"]
+    marked["RepeatedTopLevelFields"] = {"noun": ["process"]}
+    marked["RepeatedFields"] = {"process": ["file"], "noun": ["ip"]}
+    return marked
+
+
+def test_reports_fields_that_start_and_stop_being_repeated() -> None:
+    old = marked_schema()
+    new = copy.deepcopy(old)
+    new["RepeatedEventFields"] = ["metadata"]
+    new["RepeatedTopLevelFields"] = {"noun": ["platform"], "metadata": ["product_name"]}
+    new["RepeatedFields"] = {"process": ["file", "pid"]}
+
+    forward = cmp.compare_schemas(old, new)
+    backward = cmp.compare_schemas(new, old)
+
+    # The noun fields are reported once, under the first noun; "@noun" below security_result is Subtypes["noun"].
+    now = ["metadata", "metadata.product_name", "principal.platform", "principal.process.pid"]
+    no_longer = ["principal.process", "security_result", "security_result.about.ip"]
+    assert forward["changed_repeated"] == {"now_repeated": now, "no_longer_repeated": no_longer}
+    assert backward["changed_repeated"] == {"now_repeated": no_longer, "no_longer_repeated": now}
+    assert forward["records_repeated"] == {"old": True, "new": True}
+    assert forward["removed_fields"] == forward["added_fields"] == forward["changed_field_types"] == []
+    assert not cmp.has_removals(forward)
+
+
+def test_a_field_only_one_schema_has_is_not_listed_as_repeated() -> None:
+    old = marked_schema()
+    new = copy.deepcopy(old)
+    new["Subtypes"]["file"]["names"] = "string"
+    new["RepeatedFields"]["file"] = ["names"]
+
+    comparison = cmp.compare_schemas(old, new)
+
+    assert comparison["added_fields"] == ["principal.process.file.names"]
+    assert comparison["changed_repeated"] == {"now_repeated": [], "no_longer_repeated": []}
+
+
+def test_a_schema_that_records_no_repeated_fields_counts_as_marking_none() -> None:
+    new = marked_schema()
+    old = copy.deepcopy(new)
+    for key in ("RepeatedEventFields", "RepeatedTopLevelFields", "RepeatedFields"):
+        del old[key]
+    marked = ["principal.process", "principal.process.file", "security_result", "security_result.about.ip"]
+
+    forward = cmp.compare_schemas(old, new)
+    backward = cmp.compare_schemas(new, old)
+
+    assert forward["records_repeated"] == {"old": False, "new": True}
+    assert forward["changed_repeated"] == {"now_repeated": marked, "no_longer_repeated": []}
+    assert backward["records_repeated"] == {"old": True, "new": False}
+    assert backward["changed_repeated"] == {"now_repeated": [], "no_longer_repeated": marked}
+
+
+def test_main_exits_0_when_only_repeated_fields_changed(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = marked_schema()
+    new = copy.deepcopy(old)
+    new["RepeatedEventFields"] = []
+    (tmp_path / "old.json").write_text(json.dumps(old), encoding="utf-8")
+    (tmp_path / "new.json").write_text(json.dumps(new), encoding="utf-8")
+
+    status = cmp.main([str(tmp_path / "old.json"), str(tmp_path / "new.json")])
+
+    assert status == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["changed_repeated"] == {"now_repeated": [], "no_longer_repeated": ["security_result"]}

@@ -3,6 +3,7 @@
 The schema (``udm_field_schema.json``) gives every field a type, such as ``string``,
 ``uint64``, ``@enum:network.ip_protocol`` or ``@network`` (a message with fields of its own).
 ``udm_field_type`` walks a dotted field name through the schema and returns that type.
+``is_repeated`` says, from the same walk, whether the name can stand for several values.
 ``is_valid_udm_field`` in ``validators.py`` uses it too, so field names are checked and typed
 by the same walk. (``utils/compare_udm_schemas.py`` still walks the schema itself.)
 """
@@ -138,6 +139,15 @@ def value_kind(field_path: str, udm_schema: dict[str, Any]) -> FieldKind | None:
     return None if field_type is None else field_type.kind
 
 
+def _top_level_key(name: str, udm_schema: dict[str, Any]) -> str | None:
+    """The entry of ``TopLevelFields`` that holds the fields under the first part ``name``, or ``None``."""
+    if name in udm_schema["Nouns"]:
+        return "noun"
+    if name != "noun" and name in udm_schema["TopLevelFields"]:
+        return name
+    return None
+
+
 def top_level_fields_of(name: str, udm_schema: dict[str, Any]) -> dict[str, Any] | None:
     """Return the fields directly under the first part ``name`` of a field name, or ``None``.
 
@@ -146,11 +156,8 @@ def top_level_fields_of(name: str, udm_schema: dict[str, Any]) -> dict[str, Any]
     (``metadata``, ``network`` ...) has its own entry. ``noun`` itself is the schema's name for the shared noun
     fields, not a field SecOps has, so it gives ``None``, as does any name the schema doesn't list.
     """
-    if name in udm_schema["Nouns"]:
-        return udm_schema["TopLevelFields"]["noun"]
-    if name != "noun" and name in udm_schema["TopLevelFields"]:
-        return udm_schema["TopLevelFields"][name]
-    return None
+    key = _top_level_key(name, udm_schema)
+    return None if key is None else udm_schema["TopLevelFields"][key]
 
 
 def udm_field_type(field_path: str, udm_schema: dict[str, Any]) -> UDMFieldType | None:
@@ -162,21 +169,57 @@ def udm_field_type(field_path: str, udm_schema: dict[str, Any]) -> UDMFieldType 
     ends the path, so any part after it makes the name unknown. The name must not carry the
     ``$event1.`` prefix: use ``strip_event_variable`` first.
     """
+    walked = _walk(field_path, udm_schema)
+    return None if walked is None else walked[0]
+
+
+def is_repeated(field_path: str, udm_schema: dict[str, Any]) -> bool:
+    """Whether a UDM field name can stand for several values in one event.
+
+    True when the field itself, or any part of its name on the way to it, is repeated:
+    ``intermediary.hostname`` is, because an event can have several ``intermediary`` entries, each
+    with its own ``hostname``. The schema's ``RepeatedEventFields``, ``RepeatedTopLevelFields`` and
+    ``RepeatedFields`` say which fields are, from the "Label" column of Google's UDM field list page.
+
+    False for every other name, which includes:
+
+    - a grouped name (``ip``, ``hash`` and the others in the schema's ``GroupedFields``). It is an
+      alias and not a UDM field with a label of its own, and its members differ (``principal.ip`` is
+      repeated, ``principal.hostname`` isn't), so ask about each member;
+    - a name the schema doesn't have, such as one that still carries the ``$event1.`` prefix: use
+      ``strip_event_variable`` first;
+    - every name, in a schema that records no repeated fields (one from an older generator).
+    """
+    walked = _walk(field_path, udm_schema)
+    return walked is not None and walked[1]
+
+
+def _walk(field_path: str, udm_schema: dict[str, Any]) -> tuple[UDMFieldType, bool] | None:
+    """The field's type and whether any part of its name is repeated; ``None`` if the schema has no such field.
+
+    The one walk behind ``udm_field_type`` and ``is_repeated``.
+    """
     parts = field_path.split(".")
     subtypes = udm_schema["Subtypes"]
 
     if len(parts) == 1 and parts[0] in udm_schema["GroupedFields"]:
-        return UDMFieldType("group", "group")
+        return UDMFieldType("group", "group"), False
 
-    current_level = top_level_fields_of(parts[0], udm_schema)
-    if current_level is None:
+    key = _top_level_key(parts[0], udm_schema)
+    if key is None:
         return None
+    current_level = udm_schema["TopLevelFields"][key]
+    # The repeated fields of the current level. An older schema has none of these lists.
+    repeated_here = udm_schema.get("RepeatedTopLevelFields", {}).get(key, ())
+    repeated = parts[0] in udm_schema.get("RepeatedEventFields", ())
 
     result = UDMFieldType("message", "message")
     for part in parts[1:]:
         if current_level is None or part not in current_level:
             return None
         field_type = current_level[part]
+        repeated = repeated or part in repeated_here
+        repeated_here = ()
         if isinstance(field_type, dict):
             # Fields listed inline in the schema.
             current_level = field_type
@@ -191,7 +234,8 @@ def udm_field_type(field_path: str, udm_schema: dict[str, Any]) -> UDMFieldType 
                 # A message type, written "@name" or "name", has its fields in "Subtypes".
                 # Primitive types such as "string" have no entry there.
                 current_level = subtypes.get(field_type.removeprefix("@"))
+                repeated_here = udm_schema.get("RepeatedFields", {}).get(field_type.removeprefix("@"), ())
                 result = UDMFieldType(kind, field_type)
         else:
             return None
-    return result
+    return result, repeated

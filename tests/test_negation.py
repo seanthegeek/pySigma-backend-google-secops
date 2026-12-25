@@ -658,6 +658,9 @@ def _expected(query: str, output_format: str, proved: bool = True) -> str:
     it hasn't (proved=False, for plain text such as a query expression) (#102).
     """
     prefix = "" if output_format == "default" else "$event1."
+    if output_format == "yara_l":
+        # target.ip can hold several addresses, and NOT must mean that none is in the network (#75).
+        query = query.replace("NOT net.ip_in_range_cidr(IP", "NOT net.ip_in_range_cidr(any IP")
     written = _fields(query, prefix)
     line = f"({written})" if not proved or has_or_outside_parentheses(written) else written
     if output_format == "default":

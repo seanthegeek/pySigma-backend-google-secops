@@ -29,6 +29,15 @@ for the same type. This script compares what matters to the pipeline instead:
   writes null, an empty string and ``exists`` on an enum field with the type's first value,
   which ``utils/get_field_schema_from_docs.py`` requires to be the one numbered 0, so a change
   here changes those queries. Other changes in the order of values aren't reported.
+- **Repeated fields** (fields that can hold several values). A field both schemas accept that only
+  one of them marks repeated, under ``changed_repeated`` as ``now_repeated`` or
+  ``no_longer_repeated``. Only the marked field is listed, not the names below it, which can hold
+  several values because of it; as with field types, a type used in many places is reported under
+  the first name that reaches it. A field only one schema has is listed as added or removed, not
+  here. ``records_repeated`` says which of the two schemas records repeated fields at all. One from
+  an older generator doesn't, and counts as marking none, which is how
+  ``sigma.pipelines.secops.field_types.is_repeated`` reads it, so comparing it with a newer schema
+  lists every repeated field. Such a change can change the generated queries.
 - **Enumerated type names that are also field names.** Many enumerated types are named like a
   field (``network.ip_protocol``), and this lists the type names that are also valid field
   names. The backend decides which fields are enum fields from each field's type, not from
@@ -40,7 +49,9 @@ for the same type. This script compares what matters to the pipeline instead:
 
 It prints the report to standard output as JSON, and exits with 1 when the new schema
 rejects anything the old one accepted (a removed field name, enumerated type or value),
-and 0 otherwise. Removals aren't necessarily wrong, but each one needs a reason.
+and 0 otherwise. Removals aren't necessarily wrong, but each one needs a reason. A change in
+which fields are repeated rejects nothing, so it doesn't change the exit status: read
+``changed_repeated``.
 """
 
 import argparse
@@ -95,6 +106,16 @@ class Counts(TypedDict):
     event_types: int
 
 
+class RepeatedChange(TypedDict):
+    now_repeated: list[str]
+    no_longer_repeated: list[str]
+
+
+class RepeatedRecords(TypedDict):
+    old: bool
+    new: bool
+
+
 class GroupedChange(TypedDict):
     removed: list[str]
     added: list[str]
@@ -112,6 +133,8 @@ class SchemaComparison(TypedDict):
     changed_first_values: list[FirstValueChange]
     enum_field_names: EnumChange
     grouped_fields: GroupedChange
+    records_repeated: RepeatedRecords
+    changed_repeated: RepeatedChange
 
 
 def _first_parts(schema: dict[str, Any]) -> set[str]:
@@ -135,6 +158,17 @@ def _next_level(schema: dict[str, Any], field_type: Any) -> Level:
     if isinstance(field_type, str) and not field_type.startswith("@enum:"):
         return schema["Subtypes"].get(field_type.removeprefix("@"))
     return None
+
+
+def _repeated_by_level(schema: dict[str, Any]) -> dict[int, frozenset[str]]:
+    """The repeated fields of each level of the schema that has any, keyed by the level's ``id``."""
+    tables = (("TopLevelFields", "RepeatedTopLevelFields"), ("Subtypes", "RepeatedFields"))
+    return {
+        id(schema[levels][name]): frozenset(fields)
+        for levels, repeated in tables
+        for name, fields in schema.get(repeated, {}).items()
+        if name in schema[levels]
+    }
 
 
 def _type_meaning(schema: dict[str, Any], field_type: Any) -> str:
@@ -177,6 +211,13 @@ def compare_schemas(old: dict[str, Any], new: dict[str, Any]) -> SchemaCompariso
     removed: list[str] = []
     added: list[str] = []
     changed_types: list[TypeChange] = []
+    repeated: RepeatedChange = {"now_repeated": [], "no_longer_repeated": []}
+    old_repeated = _repeated_by_level(old)
+    new_repeated = _repeated_by_level(new)
+
+    def note_repeated(path: str, was: bool, is_now: bool) -> None:
+        if was != is_now:
+            repeated["now_repeated" if is_now else "no_longer_repeated"].append(path)
 
     # Single-part names: grouped fields (accepted on their own), nouns and top-level fields.
     queue: deque[tuple[str, Level, Level]] = deque()
@@ -193,6 +234,8 @@ def compare_schemas(old: dict[str, Any], new: dict[str, Any]) -> SchemaCompariso
     # the "noun" entry of TopLevelFields (which the validator doesn't accept as a field name).
     shared = _first_parts(old) & _first_parts(new)
     nouns = sorted(set(old["Nouns"]) & set(new["Nouns"]))
+    for name in shared:
+        note_repeated(name, name in old.get("RepeatedEventFields", ()), name in new.get("RepeatedEventFields", ()))
     for name in nouns + sorted(shared - set(nouns)):
         queue.append((name, _first_level(old, name), _first_level(new, name)))
 
@@ -214,6 +257,11 @@ def compare_schemas(old: dict[str, Any], new: dict[str, Any]) -> SchemaCompariso
                 continue
             old_meaning = _type_meaning(old, old_fields[field])
             new_meaning = _type_meaning(new, new_fields[field])
+            note_repeated(
+                f"{path}.{field}",
+                field in old_repeated.get(id(old_level), ()),
+                field in new_repeated.get(id(new_level), ()),
+            )
             if old_meaning != new_meaning:
                 changed_types.append({"field": f"{path}.{field}", "old": old_meaning, "new": new_meaning})
             queue.append((f"{path}.{field}", _next_level(old, old_fields[field]), _next_level(new, new_fields[field])))
@@ -250,6 +298,11 @@ def compare_schemas(old: dict[str, Any], new: dict[str, Any]) -> SchemaCompariso
         "changed_first_values": changed_first_values,
         "enum_field_names": _diff_names(enum_field_names(old), enum_field_names(new)),
         "grouped_fields": _grouped_changes(old["GroupedFields"], new["GroupedFields"]),
+        "records_repeated": {"old": "RepeatedEventFields" in old, "new": "RepeatedEventFields" in new},
+        "changed_repeated": {
+            "now_repeated": sorted(repeated["now_repeated"]),
+            "no_longer_repeated": sorted(repeated["no_longer_repeated"]),
+        },
     }
 
 

@@ -69,8 +69,9 @@ it:
     `hostname: ['a', null]` is `(hostname = "a" nocase OR hostname = "")` in the default format;
   - a list with an empty value (`''`), in both formats. On a grouped field it means that no member is set, which `^$` in
     a regular expression doesn't say. `hostname: ['', 'b.c']` is `(hostname = "" nocase OR hostname = "b.c" nocase)` in
-    the default format, and the same conditions written for each member in YARA-L
-    ([#161](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/161));
+    the default format, and the conditions for each value written for each member in YARA-L
+    ([#161](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/161)).
+    In YARA-L this also applies to any other field that can hold several values;
   - a list that mixes `|cased` and other values, in both formats and on any string field, because one regular expression
     either ignores case or doesn't (#29);
   - in YARA-L, a list on a grouped field with a member that holds numbers, an enum or true/false, which can't take a
@@ -81,7 +82,11 @@ it:
   on `hash` the one YARA-L writes for a member leaves out the values that go only to other members. The error for a
   comparison such as `|gt` names the grouped field; the errors for a field reference and a boolean, which come from
   pySigma, name no field.
-- In a rule, `!=` on a member that can hold several values may match an event where only some of its values differ
+- Some members can hold several values in one event, such as `principal.ip`, and others only one, such as
+  `principal.artifact.ip`. Under `not`, and for `null`, an empty string and `|exists: false`, YARA-L needs an extra word
+  for the first kind, so `ip: 10.0.0.1` under `not` has `all $event1.principal.ip != "10.0.0.1" nocase` and
+  `$event1.principal.artifact.ip != "10.0.0.1" nocase` among its conditions. See
+  [Fields that can hold several values](usage.md#fields-that-can-hold-several-values)
   ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)).
 - A grouped field gets no line in `outcome:`; it stays in the `meta:` `fields` line (see [Usage](usage.md)).
 

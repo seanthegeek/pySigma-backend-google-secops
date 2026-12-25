@@ -251,3 +251,31 @@ def test_generator_grouped_fields_match_googles_table() -> None:
 
 def test_bundled_schema_has_googles_grouped_fields() -> None:
     assert SCHEMA["GroupedFields"] == GROUPED_FIELDS
+
+
+def test_bundled_schema_records_the_repeated_fields() -> None:
+    # The 136 rows labeled "repeated" on Google's page on 2026-12-24, without those in its "UDM Entity data model"
+    # section, which the schema leaves out (#75): the event fields, then each type's.
+    assert SCHEMA["RepeatedEventFields"] == ["about", "intermediary", "security_result"]
+    assert len(SCHEMA["RepeatedFields"]) == 47
+    assert sum(len(names) for names in SCHEMA["RepeatedFields"].values()) == 133
+    assert [
+        (of, name)
+        for of, names in SCHEMA["RepeatedFields"].items()
+        for name in names
+        if name not in SCHEMA["Subtypes"][of]
+    ] == []
+
+
+def test_bundled_top_level_repeated_fields_match_the_types_they_copy() -> None:
+    # TopLevelFields holds copies of types' fields under other names; the repeated lists are copied with them.
+    nouns = [*SCHEMA["Nouns"], "noun"]
+    types = {**dict.fromkeys(nouns, "noun"), "grouped": "grouped_fields"}
+    expected = {
+        name: SCHEMA["RepeatedFields"][types.get(name, name)]
+        for name in SCHEMA["TopLevelFields"]
+        if types.get(name, name) in SCHEMA["RepeatedFields"]
+    }
+
+    assert SCHEMA["RepeatedTopLevelFields"] == expected
+    assert sorted(expected) == sorted([*nouns, "grouped", "metadata", "security_result"])

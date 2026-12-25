@@ -20,6 +20,7 @@ from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import ValueListPlaceholderTransformation
 from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaRule
 from sigma.types import SigmaString
+from tests.repeated_fields import every_value
 
 RULE = """
 title: Hash values
@@ -394,7 +395,7 @@ def _any(algorithm: str | None, text: str) -> str:
 
 
 def _none(algorithm: str | None, text: str) -> str:
-    return " AND ".join(_members(algorithm, text))
+    return every_value(" AND ".join(_members(algorithm, text)))
 
 
 YARA_L_IMPORT = f"$event1.{IMPORT_HASH}"

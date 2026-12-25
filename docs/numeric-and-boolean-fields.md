@@ -8,7 +8,9 @@ on a Google SecOps tenant a quoted value and a regular expression on a numeric f
 ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55),
 [#83](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/83)). So on a numeric field the backend
 writes every condition as `field <operator> <number>`, never quoted, never a regular expression and never with
-`nocase`.
+`nocase`. In YARA-L, a condition on a numeric or boolean
+[field that can hold several values](usage.md#fields-that-can-hold-several-values) can also have `all` in front of the
+field name.
 
 | Rule | Query (`prepend_metadata=False`) |
 | --- | --- |
@@ -64,7 +66,9 @@ writes every condition as `field <operator> <number>`, never quoted, never a reg
   match an event that doesn't have the field. So the backend treats 0 as "not set" in a comparison:
   - A comparison whose range includes 0 also requires `field != 0`: `|lt` with a number above 0, `|lte` and
     `|gte: 0` add `AND field != 0`, and under `not` they include `field = 0`. On an unsigned field `|gte: 0` is
-    written `field != 0` alone, because every value the field can hold is at least 0.
+    written `field != 0` alone, because every value the field can hold is at least 0. In YARA-L, one that adds
+    `AND field != 0` can't be negated on a
+    [field that can hold several values](usage.md#fields-that-can-hold-several-values) and is an error.
   - **A field that holds a real 0 is treated as unset** by these comparisons, because a query can't tell the two
     apart. On a field where 0 is an ordinary value this matters: `target.resource.scheduled_task.hour|lt: 6`
     becomes `(target.resource.scheduled_task.hour < 6 AND target.resource.scheduled_task.hour != 0)`, which leaves

@@ -62,6 +62,9 @@ NUMERIC_FIELDS = (INT32, INT64, UINT32, UINT64, FLOAT, DOUBLE, LATITUDE, HOUR)
 # A grouped field, whose members are all strings, so it keeps the writers for strings.
 PROCESS_ID = "process_id"
 USER = 'principal.user.userid = "alice" nocase'
+# In front of a condition that is about every value of a field that can hold several (#75): "all" in YARA-L, and nothing
+# in the default format. FLOAT and DOUBLE are such fields, because an event can have several security_result entries.
+ALL = "<all>"
 
 
 def _convert(sel: str, condition: str, output_format: str) -> str:
@@ -90,6 +93,7 @@ def _process_id_texts(text: str, output_format: str) -> tuple[str, str]:
 
 
 def _expected(query: str, output_format: str) -> str:
+    query = query.replace(ALL, "" if output_format == "default" else "all ")
     if output_format == "default":
         return f'metadata.event_type = "NETWORK_CONNECTION" AND {query_line(query)}'
     return YARA_L.format(query=query_line(_FIELD_NAMES.sub(r"$event1.\1", query)))
@@ -107,7 +111,7 @@ def _under(condition: str, positive: str, negated: str) -> str:
 
 def _is(field: str, number: str) -> tuple[str, str]:
     """The positive and negated text for field = number."""
-    return f"{field} = {number}", f"{field} != {number}"
+    return f"{field} = {number}", f"{ALL if field in (FLOAT, DOUBLE) else ''}{field} != {number}"
 
 
 # The sel section, and the text written for sel and for not sel.
@@ -152,14 +156,10 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
     "gt 0": ("DestinationPort|gt: 0", (f"{INT32} > 0", f"{INT32} <= 0")),
     "gte": ("DestinationPort|gte: 1024", (f"{INT32} >= 1024", f"{INT32} < 1024")),
     "gte 1": ("DestinationPort|gte: 1", (f"{INT32} >= 1", f"{INT32} < 1")),
-    "comparison on a float field": ("security_result.risk_score|gt: 0.5", (f"{FLOAT} > 0.5", f"{FLOAT} <= 0.5")),
+    "comparison on a float field": ("security_result.risk_score|gt: 0.5", (f"{FLOAT} > 0.5", f"{ALL}{FLOAT} <= 0.5")),
     "lt on a float field": (
-        "security_result.risk_score|lt: 0.5",
-        (f"({FLOAT} < 0.5 AND {FLOAT} != 0)", f"({FLOAT} >= 0.5 OR {FLOAT} = 0)"),
-    ),
-    "gte 0 on a double field": (
-        f"{DOUBLE}|gte: 0",
-        (f"({DOUBLE} >= 0 AND {DOUBLE} != 0)", f"({DOUBLE} < 0 OR {DOUBLE} = 0)"),
+        f"{LATITUDE}|lt: 0.5",
+        (f"({LATITUDE} < 0.5 AND {LATITUDE} != 0)", f"({LATITUDE} >= 0.5 OR {LATITUDE} = 0)"),
     ),
     # An unsigned field holds no negative values, so |gte: 0 is every value but 0.
     "gte 0 on an unsigned field": (f"{UINT32}|gte: 0", (f"{UINT32} != 0", f"{UINT32} = 0")),
@@ -204,7 +204,7 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
     "empty string": ("DestinationPort: ''", _is(INT32, "0")),
     "exists false": ("DestinationPort|exists: false", _is(INT32, "0")),
     "exists true": ("DestinationPort|exists: true", (f"{INT32} != 0", f"{INT32} = 0")),
-    "null on a float field": ("security_result.risk_score: null", _is(FLOAT, "0")),
+    "null on a float field": ("security_result.risk_score: null", (f"{ALL}{FLOAT} = 0", f"{FLOAT} != 0")),
     # An expansion is written value by value; |windash leaves a value without a dash as it is.
     "windash": ("DestinationPort|windash: '443'", _is(INT32, "443")),
     # The largest value of each integer type. int64's and uint64's are quoted: unquoted, pySigma reads them as
@@ -257,6 +257,23 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
 def test_number_is_written_without_quotes(row: str, condition: str, output_format: str) -> None:
     sel, (positive, negated) = WRITTEN[row]
     assert _convert(sel, condition, output_format) == _expected(_under(condition, positive, negated), output_format)
+
+
+@pytest.mark.parametrize(
+    ("sel", "positive", "negated"),
+    [
+        (f"{FLOAT}|lt: 0.5", f"({FLOAT} < 0.5 AND {FLOAT} != 0)", f"({FLOAT} >= 0.5 OR {FLOAT} = 0)"),
+        (f"{DOUBLE}|gte: 0", f"({DOUBLE} >= 0 AND {DOUBLE} != 0)", f"({DOUBLE} < 0 OR {DOUBLE} = 0)"),
+    ],
+)
+def test_a_range_with_0_on_a_field_that_can_hold_several_values(sel: str, positive: str, negated: str) -> None:
+    # The negated form can't be written in YARA-L there and is refused (#75, tests/test_repeated_fields.py).
+    for output_format in ("default", "yara_l"):
+        assert _convert(sel, "sel", output_format) == _expected(positive, output_format)
+        assert _convert(sel, "not not sel", output_format) == _expected(positive, output_format)
+    assert _convert(sel, "not sel", "default") == _expected(negated, "default")
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="can't be negated in a YARA-L rule"):
+        _convert(sel, "not sel", "yara_l")
 
 
 @FORMATS

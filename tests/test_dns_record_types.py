@@ -33,6 +33,9 @@ detection:
 """
 
 FIELD = "network.dns.questions.type"
+# In front of a condition that is about every value of the field: "all" in YARA-L, because an event can have several
+# questions and answers (#75), and nothing in the default format.
+ALL = "<all>"
 NAME = 'network.dns.questions.name = "a" nocase'
 ANSWERS = "network.dns.answers.data"
 PAGE = Path(__file__).resolve().parent.parent / "docs" / "field-values.md"
@@ -52,6 +55,7 @@ def _convert(
 
 
 def _expected(query: str, output_format: str, prepend_metadata: bool = True) -> str:
+    query = query.replace(ALL, "" if output_format == "default" else "all ")
     if output_format == "default":
         return f'metadata.event_type = "NETWORK_DNS" AND {query_line(query)}' if prepend_metadata else query
     query = query_line(re.sub(r"\b(network\.\w+(?:\.\w+)*)", r"$event1.\1", query))
@@ -78,41 +82,41 @@ def test_every_name_becomes_its_number_in_any_case(name: str) -> None:
 
 
 CASES = [
-    ("record_type: TXT", f"{FIELD} = 16", f"{FIELD} != 16"),
-    ("record_type: tXt", f"{FIELD} = 16", f"{FIELD} != 16"),
-    ("record_type: nsap-ptr", f"{FIELD} = 23", f"{FIELD} != 23"),
-    (f"{FIELD}: TXT", f"{FIELD} = 16", f"{FIELD} != 16"),
-    ("record_type: 16", f"{FIELD} = 16", f"{FIELD} != 16"),
-    ("record_type: '16'", f"{FIELD} = 16", f"{FIELD} != 16"),
+    ("record_type: TXT", f"{FIELD} = 16", f"{ALL}{FIELD} != 16"),
+    ("record_type: tXt", f"{FIELD} = 16", f"{ALL}{FIELD} != 16"),
+    ("record_type: nsap-ptr", f"{FIELD} = 23", f"{ALL}{FIELD} != 23"),
+    (f"{FIELD}: TXT", f"{FIELD} = 16", f"{ALL}{FIELD} != 16"),
+    ("record_type: 16", f"{FIELD} = 16", f"{ALL}{FIELD} != 16"),
+    ("record_type: '16'", f"{FIELD} = 16", f"{ALL}{FIELD} != 16"),
     # ANY's number is written, and so is a number no type has.
-    ("record_type: 255", f"{FIELD} = 255", f"{FIELD} != 255"),
-    ("record_type: 54", f"{FIELD} = 54", f"{FIELD} != 54"),
+    ("record_type: 255", f"{FIELD} = 255", f"{ALL}{FIELD} != 255"),
+    ("record_type: 54", f"{FIELD} = 54", f"{ALL}{FIELD} != 54"),
     # Quoted, NULL is the record type 10. Unquoted, YAML reads it as null: the field isn't set.
-    ("record_type: 'NULL'", f"{FIELD} = 10", f"{FIELD} != 10"),
-    ("record_type: NULL", f"{FIELD} = 0", f"{FIELD} != 0"),
-    ("record_type: ''", f"{FIELD} = 0", f"{FIELD} != 0"),
-    ("record_type|cased: ''", f"{FIELD} = 0", f"{FIELD} != 0"),
-    ("record_type|exists: true", f"{FIELD} != 0", f"{FIELD} = 0"),
+    ("record_type: 'NULL'", f"{FIELD} = 10", f"{ALL}{FIELD} != 10"),
+    ("record_type: NULL", f"{ALL}{FIELD} = 0", f"{FIELD} != 0"),
+    ("record_type: ''", f"{ALL}{FIELD} = 0", f"{FIELD} != 0"),
+    ("record_type|cased: ''", f"{ALL}{FIELD} = 0", f"{FIELD} != 0"),
+    ("record_type|exists: true", f"{FIELD} != 0", f"{ALL}{FIELD} = 0"),
     (
         "record_type: [TXT, 16, 'NULL']",
         f"({FIELD} = 16 OR {FIELD} = 10)",
-        f"{FIELD} != 16 AND {FIELD} != 10",
+        f"{ALL}{FIELD} != 16 AND {ALL}{FIELD} != 10",
     ),
     (
         "record_type: [txt, AAAA]",
         f"({FIELD} = 16 OR {FIELD} = 28)",
-        f"{FIELD} != 16 AND {FIELD} != 28",
+        f"{ALL}{FIELD} != 16 AND {ALL}{FIELD} != 28",
     ),
-    ("record_type: [TXT, '16', 16, 16.0, txt]", f"{FIELD} = 16", f"{FIELD} != 16"),
-    ("record_type|all: [TXT, 16]", f"{FIELD} = 16", f"{FIELD} != 16"),
+    ("record_type: [TXT, '16', 16, 16.0, txt]", f"{FIELD} = 16", f"{ALL}{FIELD} != 16"),
+    ("record_type|all: [TXT, 16]", f"{FIELD} = 16", f"{ALL}{FIELD} != 16"),
     (
         "record_type|all: [TXT, A]",
         f"{FIELD} = 16 AND {FIELD} = 1",
-        f"({FIELD} != 16) OR ({FIELD} != 1)",
+        f"({ALL}{FIELD} != 16) OR ({ALL}{FIELD} != 1)",
     ),
-    ("answers: x", f'{ANSWERS} = "x" nocase', f'{ANSWERS} != "x" nocase'),
-    ("answer: x", f'{ANSWERS} = "x" nocase', f'{ANSWERS} != "x" nocase'),
-    ("answer|contains: x", f"{ANSWERS} = /x/ nocase", f"{ANSWERS} != /x/ nocase"),
+    ("answers: x", f'{ANSWERS} = "x" nocase', f'{ALL}{ANSWERS} != "x" nocase'),
+    ("answer: x", f'{ANSWERS} = "x" nocase', f'{ALL}{ANSWERS} != "x" nocase'),
+    ("answer|contains: x", f"{ANSWERS} = /x/ nocase", f"{ALL}{ANSWERS} != /x/ nocase"),
 ]
 
 
@@ -140,13 +144,13 @@ def test_conversion_and_negation(
 @FORMATS
 @pytest.mark.parametrize("condition", ["other and sel", "other or not sel"])
 def test_joined_with_another_field(condition: str, output_format: str) -> None:
-    expected = _under(condition, f"{FIELD} = 16", f"{FIELD} != 16")
+    expected = _under(condition, f"{FIELD} = 16", f"{ALL}{FIELD} != 16")
     assert _convert("record_type: TXT", condition, output_format) == _expected(expected, output_format)
 
 
 @FORMATS
 def test_the_neq_modifier_and_comparisons(output_format: str) -> None:
-    assert _convert("record_type|neq: TXT", "sel", output_format) == _expected(f"{FIELD} != 16", output_format)
+    assert _convert("record_type|neq: TXT", "sel", output_format) == _expected(f"{ALL}{FIELD} != 16", output_format)
     assert _convert("record_type|gte: 16", "sel", output_format) == _expected(f"{FIELD} >= 16", output_format)
 
 

@@ -37,6 +37,13 @@ around them.
   counted.
 - **A condition compares whole numbers only.** A SecOps tenant compiled `> 500` and rejected `> 500.5`
   ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), checks T5 and C5).
+- **Some negated comparisons can't be written in YARA-L on a field that can hold several values.** SecOps reads a
+  numeric field that isn't set as 0, so `not` with `|lt: 5` means that every value is either at least 5 or 0.
+  YARA-L's `all` applies to one comparison, not to a choice between two, so the backend refuses it on such a field, for
+  example `network.dns.questions.type`
+  ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)). The same goes for any other
+  comparison under `not` that also adds `field != 0` (see [Numeric and boolean fields](numeric-and-boolean-fields.md)
+  and [Fields that can hold several values](usage.md#fields-that-can-hold-several-values)).
 - **`or` and "N of" work between two events only.** On a SecOps tenant, a rule with two events compiled `or` and
   `and !` in `condition:`, and one with three events compiled neither `or` nor `2 of`
   ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), check C6). So the backend writes
