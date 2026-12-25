@@ -4,7 +4,7 @@ Field mappings are chosen as in version 1.0.0, apart from the changes the [chang
 
 1. The rule's own `event_types` key, if it has one: each type's group, from the table `EVENT_TYPE_FIELD_GROUPS` in
    `sigma/pipelines/secops/event_types.py`. Types not in that table have no group. A
-   [registry rename](#registry-renames) rule with the `registry` group also gets `registry_rename` in front.
+   [registry rename](#registry-renames) rule also gets `registry_rename` in front.
 2. Otherwise the category, the service or the product, the first found in the first table below. Each name is looked
    up only among names of its own kind.
 3. Otherwise the EventIDs in sections whose names start with `sel`: in each, the first top-level `EventID` item with a
@@ -30,19 +30,31 @@ Sysmon EventID 14 records a registry key or value being renamed, from `TargetObj
 stores `TargetObject` in `src.registry.registry_key` for EventID 14 and in `target.registry.registry_key` for EventIDs
 12 and 13, and stores `NewName` in `target.registry.registry_key`.
 
-So in a rule that has the `registry` mappings, `TargetObject` maps to `src.registry.registry_key` when any of these
-holds:
+A registry rename rule is a rule that has the `registry` mappings and meets one of the conditions below. The mappings
+can come from any of the three steps above:
 
-- its category is `registry_rename`;
+- the log source: `category: registry_add`, `registry_delete`, `registry_set`, `registry_event` or `registry_rename`;
+- EventID 12, 13 or 14 in the `sel...` sections;
+- a registry type, such as `REGISTRY_MODIFICATION`, in the rule's own `event_types`.
+
+A rule with its own `event_types` has only the mappings of those types. If none of them is a registry type, it gets no
+rename mapping, even with `category: registry_rename`.
+
+The conditions are:
+
+- the rule's category is `registry_rename`;
 - its condition requires `EventID: 14` and no other ID;
 - its condition requires `EventType: RenameKey` and no other type.
 
-The `registry_rename` group holds that one mapping and goes in front of the others. "Requires" is meant as for the
-[event-type filter](event-types.md#how-the-filter-is-chosen): every way the condition can match tests the field against
-plain values, and `not` counts for nothing. So `EventID: [13, 14]`, `EventID: 14` in only one branch of an `or` and
-`EventID|re: '^14$'` don't count, even where the rule can only match renames. Every other registry rule, including a
-`registry_event` rule that covers EventIDs 12, 13 and 14 together, maps `TargetObject` to
-`target.registry.registry_key` (see [Limitations](limitations.md)).
+"Requires" is meant as for the [event-type filter](event-types.md#how-the-filter-is-chosen): every way the condition can
+match tests the field against plain values, and `not` counts for nothing. So `EventID: [13, 14]`, `EventID: 14` in only
+one branch of an `or` and `EventID|re: '^14$'` don't count, and neither does `EventID: [13, 14]` with 13 excluded by a
+`not`, although some of these can only match renames.
+
+In a registry rename rule, `TargetObject` maps to `src.registry.registry_key`. The `registry_rename` group holds that
+one mapping and goes in front of the others. Every other rule with the `registry` mappings, including a `registry_event`
+rule that covers EventIDs 12, 13 and 14 together, maps `TargetObject` to `target.registry.registry_key` (see
+[Limitations](limitations.md)).
 
 ## Tables
 

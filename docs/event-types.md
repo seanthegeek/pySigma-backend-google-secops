@@ -7,8 +7,8 @@ query is in parentheses when it could have an `OR` outside them, so that the `OR
 `metadata.event_type = "PROCESS_LAUNCH" AND (... OR ...)`. The rule's field mappings (which UDM field each Sigma field
 becomes) are chosen separately, so a rule that gets no filter keeps its field mappings. `resolve_event_types` and
 `resolve_field_groups` in `sigma/pipelines/secops/event_types.py` make the two choices. A rule's own `event_types` key
-replaces both, except that a [registry rename](field-mappings.md#registry-renames) rule still gets the rename mapping;
-`SetRuleEventSourceTransformation` in `sigma/pipelines/secops/transformations.py` handles the key.
+replaces both; `SetRuleEventSourceTransformation` in `sigma/pipelines/secops/transformations.py` handles it. What that
+means for a rename is under [Registry renames](field-mappings.md#registry-renames).
 
 The field mappings are on [Field mappings](field-mappings.md), and the conversion of Sysmon `EventType` values is on
 [Field values](field-values.md).
@@ -17,8 +17,7 @@ The field mappings are on [Field mappings](field-mappings.md), and the conversio
 
 1. **The rule's own `event_types` key.** If the rule has a top-level `event_types` value (a name or a list of names
    from the UDM `metadata.event_type` list), it replaces everything below, and the field mappings follow the types it
-   names (a [registry rename](field-mappings.md#registry-renames) rule with a registry type also gets the rename
-   mapping). A name that isn't a UDM event type is an error. For example, `event_types: SERVICE_CREATION` gives only the
+   names. A name that isn't a UDM event type is an error. For example, `event_types: SERVICE_CREATION` gives only the
    common field mappings, because no field group belongs to that type.
 2. **Otherwise, the first of these that applies**, looked up in the tables below:
    1. the Windows category, for `product: windows`;

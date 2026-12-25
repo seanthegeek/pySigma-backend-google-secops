@@ -85,7 +85,7 @@ def _both(query_default: str, query_yara_l: str, filter_types: list[str]) -> lis
     ],
 )
 def test_each_sysmon_event_type_becomes_its_udm_name(value, udm_name, output_format):
-    # A rule that requires RenameKey can only match a rename, whose old name (TargetObject) is in `src` (#69).
+    # A rule that requires RenameKey is a registry rename rule, whose old name (TargetObject) is in `src` (#69).
     key = RENAMED_KEY if value == "RenameKey" else KEY
     expected = _expected(
         FILTER["registry_event"],

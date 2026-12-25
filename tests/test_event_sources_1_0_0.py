@@ -18,8 +18,8 @@ those mappings from today's `mappings.py`, so this checks which field group is c
 change to a group's fields, such as `record_type`, `answers` and `answer` in `network` (#98), is checked elsewhere
 (`tests/test_dns_record_types.py`).
 
-A rule that can only match a registry rename, Sysmon event 14, maps `TargetObject` to `src.registry.registry_key`
-(#69), and `category: registry_rename` has the registry mappings (#68). Both are listed below and written out by hand.
+A registry rename rule maps `TargetObject` to `src.registry.registry_key` (#69), and `category: registry_rename` has
+the registry mappings (#68). Both are listed below and written out by hand.
 
 Where Google's WINEVTLOG page gives a type that 1.0.0 didn't have or named wrongly (#57, #31), the expected types
 come from `GOOGLE_WINEVTLOG_TYPES`, written out here from the page rather than read from `winevtlog_event_types.json`.
@@ -324,7 +324,7 @@ def intended_change(combination: Combination) -> tuple[str, str]:
     return EXACT, ""
 
 
-# #69: where `TargetObject`, a rename's old name, goes in a rule that can only match event 14.
+# #69: where `TargetObject`, a rename's old name, goes in a registry rename rule.
 RENAME_MAPPING = {"TargetObject": "src.registry.registry_key"}
 
 

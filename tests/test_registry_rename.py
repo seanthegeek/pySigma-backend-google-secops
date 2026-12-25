@@ -11,6 +11,7 @@ import pytest
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
 from sigma.pipelines.secops import secops_udm_pipeline
+from sigma.pipelines.secops.errors import InvalidUDMFieldError
 from sigma.pipelines.secops.event_types import resolve_field_groups
 from sigma.rule import SigmaRule
 from tests.correlation_helpers import collection, correlation, expected_rule, new_backend
@@ -109,7 +110,7 @@ def test_a_rename_rule_looks_for_the_old_name_in_src(shape, output_format):
     assert resolve_field_groups(SigmaRule.from_yaml(_yaml(logsource, detection))) == RENAME
 
 
-# Rules that can also match events 12 or 13: the output is the same as before #68.
+# Rules that aren't registry rename rules: the output is the same as before #68.
 KEEPS_TARGET = {
     "registry_event": (REGISTRY_EVENT, "  sel:\n    TargetObject: old\n  condition: sel\n", THREE, TARGET_OLD),
     "event-13-or-14": (
@@ -275,3 +276,24 @@ def test_the_rename_mapping_keeps_the_other_groups(shape, output_format):
     detection, extra, types, query = OTHER_GROUPS[shape]
     yaml_text = _yaml(SYSMON, detection, extra)
     assert _convert(yaml_text, output_format) == _expected(types, query)[output_format]
+
+
+# One rule for each way of saying it is a rename, with `TargetObject` first. Its own event types include no registry
+# type, so it has no registry mappings and the rename mapping isn't added.
+WITHOUT_REGISTRY_TYPE = {
+    "category": (RENAME_CATEGORY, "  sel:\n    TargetObject: old\n  condition: sel\n"),
+    "event-14": (SYSMON, "  sel:\n    TargetObject: old\n    EventID: 14\n  condition: sel\n"),
+    "RenameKey": (REGISTRY_EVENT, "  sel:\n    TargetObject: old\n    EventType: RenameKey\n  condition: sel\n"),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(WITHOUT_REGISTRY_TYPE))
+def test_own_event_types_without_a_registry_type_add_no_rename_mapping(shape):
+    logsource, detection = WITHOUT_REGISTRY_TYPE[shape]
+    rule = SigmaRule.from_yaml(_yaml(logsource, detection, "event_types: [PROCESS_LAUNCH, SERVICE_CREATION]\n"))
+    with pytest.raises(InvalidUDMFieldError) as error:
+        secops_udm_pipeline().apply(rule)
+    assert str(error.value) == (
+        "Field 'TargetObject' isn't a UDM field, and the secops_udm pipeline didn't map it to one"
+    )
+    assert vars(rule)["_secops_event_source"].field_groups == ("process",)

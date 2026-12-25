@@ -700,14 +700,13 @@ by AttackIQ as `pysigma-backend-secops`.
   rule and converts the rest
   ([#107](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/107)). The error is
   `InvalidUDMFieldError`, a `SigmaTransformationError`.
-- Registry rename rules (Sysmon event 14) convert, and look for the old name where Google stores it. `category:
-  registry_rename` had no registry field mappings, so a rule for it that used `TargetObject` or `NewName` failed with
-  `InvalidUDMFieldError` ([#68](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/68)), and
-  `TargetObject` was always written as `target.registry.registry_key`, the field of the new name on a rename
-  ([#69](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/69)). In a rule of that category, or one
-  whose condition requires `EventID: 14` alone or `EventType: RenameKey` alone, `TargetObject` is
-  `src.registry.registry_key`. Other `registry_event` rules keep `target.registry.registry_key`; see
-  [Limitations](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/limitations.md).
+- Registry rename rules convert, and look for the old name where Google stores it. `category: registry_rename` had no
+  registry field mappings, so a rule for it that used `TargetObject` or `NewName` failed with `InvalidUDMFieldError`
+  ([#68](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/68)), and `TargetObject` was always
+  written as `target.registry.registry_key`, the field of the new name on a rename
+  ([#69](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/69)). In a registry rename rule it is
+  `src.registry.registry_key`. Which rules those are is under
+  [Registry renames](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md#registry-renames).
 
 ### Added
 

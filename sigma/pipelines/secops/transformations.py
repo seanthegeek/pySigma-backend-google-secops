@@ -488,8 +488,8 @@ class SetRuleEventSourceTransformation(PreprocessingTransformation):
         if own_value is not None:
             event_types = self._validated_event_types(own_value)
             # The field groups come from the types themselves, the alphabetically first type's winning (#3). A
-            # registry rename rule gets its group in front (#69). On a second pass the rule's fields
-            # are already renamed, so that group can be missing then, with nothing left for it to map.
+            # registry rename rule gets its group in front (#69). On a second pass the rule's fields are already
+            # renamed, so that group can be missing then, with nothing left for it to map.
             field_groups = field_groups_for_event_types(event_types)
             if isinstance(rule, SigmaRule):
                 field_groups = add_registry_rename_group(rule, field_groups)

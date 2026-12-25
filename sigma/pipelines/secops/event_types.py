@@ -26,13 +26,14 @@ the other:
   before this module (the same lookup as AttackIQ's 1.0.0, with the groups merged in sorted order, #3), from the
   `*_FIELD_GROUPS` tables below, which are 1.0.0's tables. It changes that choice only where an issue requires it:
   #51 (a name is only looked up among names of its own kind, and `firewall`, `proxy` and `webserver` are categories,
-  not services), #20 (event IDs inside a list of maps are read when the rule has no others), and #68 and #69 (a
-  registry rename rule, Sysmon event 14, gets the `registry_rename` group in front of its others, see
-  `add_registry_rename_group`, and `category: registry_rename` is known). The filter decision never removes field
-  mappings. `tests/test_event_sources_1_0_0.py` checks both against a copy of 1.0.0's tables.
+  not services), #20 (event IDs inside a list of maps are read when the rule has no others), and #68 and #69
+  (`category: registry_rename` is known, and a registry rename rule gets the `registry_rename` group in front of its
+  others; which rules those are is under "Registry renames" in `docs/field-mappings.md`). The filter decision never
+  removes field mappings. `tests/test_event_sources_1_0_0.py` checks both against a copy of 1.0.0's tables.
 
-`resolve_event_source` returns both. A rule's own top-level `event_types` value replaces them, except that a registry
-rename rule still gets `registry_rename` in front (see `SetRuleEventSourceTransformation` in `transformations.py`).
+`resolve_event_source` returns both. A rule's own top-level `event_types` value replaces them (see
+`SetRuleEventSourceTransformation` in `transformations.py`, which also puts `registry_rename` in front for a registry
+rename rule).
 """
 
 import json

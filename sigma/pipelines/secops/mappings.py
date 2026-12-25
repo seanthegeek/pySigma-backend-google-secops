@@ -120,8 +120,7 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             "ObjectValueName": "target.registry.registry_value_name",
             "NewName": "target.registry.registry_key",
         },
-        # For a registry rename rule (Sysmon EventID 14; see `add_registry_rename_group`), in front of `registry` (#68,
-        # #69). There
+        # For a registry rename rule, in front of `registry` (#68, #69; `add_registry_rename_group`). There
         # `TargetObject` is the old name and `NewName` the new one, which Google's WINDOWS_SYSMON parser page
         # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon) stores in different
         # fields:
