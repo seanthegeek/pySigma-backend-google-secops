@@ -110,7 +110,9 @@ by AttackIQ as `pysigma-backend-secops`.
   conversion on the same backend. An output format that doesn't exist raises `KeyError`, as `convert()` does, and the
   backend can still be used. `convert()`, which sigma-cli uses, wasn't affected by the format of an earlier call.
   Backend objects that share one `secops_udm_pipeline()` can also take turns with `convert_rule()`; in 1.0.0 one
-  backend's conversion could spoil another's next one.
+  backend's conversion could spoil another's next one. A conversion callback can convert other rules, in any output
+  format and with the same backend object or one that shares its pipeline, without changing the result of the conversion
+  that called it.
 - A DNS rule that uses `record_type`, `answers` or `answer` converts
   ([#98](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/98)). With the `network` field mappings,
   `record_type` is `network.dns.questions.type`, and `answers` and `answer` are `network.dns.answers.data`; 1.0.0

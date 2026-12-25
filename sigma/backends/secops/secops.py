@@ -21,6 +21,7 @@ from sigma.backends.secops.correlation import (
     grouping_field,
 )
 from sigma.backends.secops.field_lookup import has_original, keep_original, mapped_lists
+from sigma.collection import SigmaCollection
 from sigma.conditions import (
     ConditionAND,
     ConditionFieldEqualsValueExpression,
@@ -549,6 +550,9 @@ _RENAMED_ATTRIBUTE = "_secops_fields_renamed"
 
 _Step = TypeVar("_Step", bound=ProcessingItemBase)
 _Pipeline = TypeVar("_Pipeline", bound=ProcessingPipeline | None)
+# A function pySigma calls after it writes each query, with the rule, the output format, the index of the condition or
+# query, that condition or query, and the text written so far. The text it returns is used instead.
+_ConversionCallback = Callable[[SigmaRule | SigmaCorrelationRule, str | None, int, Any, Any], Any]
 
 # The value of SecOpsBackend.output_format_processing_pipeline. Everything that uses the class shares these pipelines.
 _OUTPUT_FORMAT_PIPELINES = {
@@ -600,17 +604,17 @@ def _own_steps_copied(pipeline: _Pipeline) -> _Pipeline:
     return new
 
 
-def _steps_attached(pipeline: ProcessingPipeline) -> bool:
-    """Whether every step of the pipeline is still attached to it.
+def _take_steps_back(pipeline: ProcessingPipeline) -> None:
+    """Attach every step of the pipeline, with its transformation and conditions, to the pipeline again.
 
     A step reads and writes the state of the pipeline it is attached to. pySigma's + detaches the steps of both
-    pipelines and attaches them to the one it makes, so any later combination that reuses a step, such as a conversion
-    by another backend object with the same secops_udm_pipeline(), leaves this pipeline unusable
-    (ProcessingPipeline.__add__, _clear_pipeline and set_pipeline in sigma/processing/pipeline.py, pySigma 2.4.1 and
-    2.5.0).
+    pipelines and attaches them to the one it makes, so a later combination that reuses a step, such as a conversion by
+    another backend object with the same secops_udm_pipeline(), takes it away from this pipeline
+    (ProcessingPipeline.__add__, _clear_pipeline and set_pipeline in sigma/processing/pipeline.py, the same in pySigma
+    2.4.1 and 2.5.0). The steps are detached first because set_pipeline refuses a step that is attached.
     """
-    steps = (*pipeline.items, *pipeline.postprocessing_items, *pipeline.finalizers)
-    return all(step._pipeline is pipeline for step in steps)
+    pipeline._clear_pipeline()
+    pipeline.set_pipeline()
 
 
 class SecOpsBackend(TextQueryBackend):
@@ -685,8 +689,9 @@ class SecOpsBackend(TextQueryBackend):
         resources.files("sigma.pipelines.secops").joinpath("udm_field_schema.json").read_text(encoding="utf-8")
     )
 
-    # Read whenever a pipeline is built: at each convert(), and in convert_rule() when the format changes or the kept
-    # pipeline can't be used. A change to this table or to a pipeline in it then also applies to existing backends.
+    # Read whenever a pipeline is built: at each convert(), and in convert_rule() and convert_correlation_rule() when
+    # there is no pipeline yet, when the kept one is for another format, and at each call from a conversion callback. A
+    # change to this table or to a pipeline in it then also applies to existing backends.
     output_format_processing_pipeline: ClassVar[dict[str, ProcessingPipeline]] = _OUTPUT_FORMAT_PIPELINES
 
     requires_pipeline: bool = True
@@ -743,6 +748,10 @@ class SecOpsBackend(TextQueryBackend):
     _event_number: int | None = None
     # What convert_correlation_rule worked out for the correlation rule being converted, or None.
     _correlation_plan: _CorrelationPlan | None = None
+    # Whether convert() is running, and whether a conversion callback is. convert() sets the second one to False for its
+    # own conversions, so both describe the innermost of the conversions that are running (_use_pipeline_for).
+    _in_convert: bool = False
+    _in_callback: bool = False
 
     def __init__(self, processing_pipeline=None, **kwargs):
         super().__init__(processing_pipeline, **kwargs)
@@ -773,15 +782,60 @@ class SecOpsBackend(TextQueryBackend):
         """Make sure the pipeline is usable and built for this output format, before a rule is converted (#5).
 
         pySigma's convert_rule builds a pipeline only when there is none, so without this a call for another format
-        would keep the pipeline of the first. The pipeline is rebuilt when there is none, when it was built for another
-        format, or when one of its steps has since been moved to another pipeline (_steps_attached), which another
-        backend object sharing a pipeline does, and so does a failed rebuild. It is kept otherwise, so convert() still
-        builds it once. An unknown format raises a KeyError.
+        would keep the pipeline of the first. A pipeline is built when there is none, when the kept one is for another
+        format, and at each call from a conversion callback, because the conversion that called it still needs its own
+        (_own_pipeline_kept). An unknown format raises a KeyError.
+
+        Otherwise the pipeline is kept. Its steps may have been taken since the last call, by another backend object
+        that shares them or by a failed attempt to build a pipeline, so it takes them back. For the rules of a
+        collection convert() has just built the pipeline, also in a callback, so nothing is built or taken back.
         """
         output_format = output_format or self.default_format
         current = getattr(self, "last_processing_pipeline", None)
-        if current is None or current.vars.get("output_format") != output_format or not _steps_attached(current):
+        if current is None or current.vars.get("output_format") != output_format or self._in_callback:
             self.init_processing_pipeline(output_format)
+        elif not self._in_convert:
+            _take_steps_back(current)
+
+    def _own_pipeline_kept(self, callback: _ConversionCallback | None) -> _ConversionCallback | None:
+        """Wrap a conversion callback so that what it converts can't change the pipeline of this conversion.
+
+        pySigma reads last_processing_pipeline again after the callback, to finish the query. So a conversion this
+        backend starts in the callback gets a pipeline of its own (_use_pipeline_for). Afterwards, also when the
+        callback raises, this conversion's pipeline is put back and takes its steps back, which that conversion, or one
+        by another backend object that shares steps, may have taken.
+        """
+        if callback is None:
+            return None
+
+        def call(
+            rule: SigmaRule | SigmaCorrelationRule, output_format: str | None, index: int, cond: Any, result: Any
+        ) -> Any:
+            pipeline, in_callback = self.last_processing_pipeline, self._in_callback
+            self._in_callback = True
+            try:
+                return callback(rule, output_format, index, cond, result)
+            finally:
+                self._in_callback = in_callback
+                self.last_processing_pipeline = pipeline
+                _take_steps_back(pipeline)
+
+        return call
+
+    def convert(
+        self,
+        rule_collection: SigmaCollection,
+        output_format: str | None = None,
+        correlation_method: str | None = None,
+        callback: _ConversionCallback | None = None,
+    ) -> Any:
+        """Convert a collection as pySigma does, noting meanwhile that convert() is running (_use_pipeline_for)."""
+        before = self._in_convert, self._in_callback
+        self._in_convert, self._in_callback = True, False
+        try:
+            return super().convert(rule_collection, output_format, correlation_method, callback)
+        finally:
+            self._in_convert, self._in_callback = before
 
     # Since pySigma 2.4.1, SigmaFeatureNotSupportedByBackendError is also a NotImplementedError, and pySigma raises
     # it itself, locating and collecting it (sigma/conversion/base.py, the `except SigmaError` handlers in
@@ -823,33 +877,37 @@ class SecOpsBackend(TextQueryBackend):
         self,
         rule: SigmaRule,
         output_format: str | None = None,
-        callback: Callable[[SigmaRule | SigmaCorrelationRule, str | None, int, Any, Any], Any] | None = None,
+        callback: _ConversionCallback | None = None,
     ) -> list[Any]:
         """Convert one rule, reporting a NotImplementedError as a SigmaFeatureNotSupportedByBackendError.
 
         The pipeline is the one for this output format, whatever format the backend converted to before
-        (_use_pipeline_for).
+        (_use_pipeline_for), and a conversion the callback starts leaves it as it was (_own_pipeline_kept).
 
         The query texts finish_query records for the rule's previous conversion are forgotten first, and so is that
         conversion's result, so a correlation rule can tell that a rule it refers to failed this time (#97). For a
         rule that a correlation rule refers to, a copy from before the pipeline is kept (keep_original). A rule whose
         fields value isn't a list or tuple of strings is rejected before the pipeline runs, because pySigma's
-        field mapping rebuilds that value by iterating it (a string would become one name per character). The
-        error is collected when collect_errors is on, as pySigma does for its own errors.
+        field mapping rebuilds that value by iterating it (a string would become one name per character). That error,
+        and a pySigma error raised while the pipeline is built, gets the rule's file if it names none, and is collected
+        when collect_errors is on, as pySigma does for its own errors (Backend.convert_rule in sigma/conversion/base.py,
+        the same in pySigma 2.4.1 and 2.5.0).
         """
         clear_recorded_queries(rule)
         keep_original(rule)
         rule._conversion_result = None
         try:
             YaraLPostprocessingTransformation.check_fields_before_pipeline(rule)
-        except SigmaTransformationError as error:
+            self._use_pipeline_for(output_format)
+        except SigmaError as error:
+            if error.source is None:
+                error.source = rule.source
             if self.collect_errors:
                 self.errors.append((rule, error))
                 return []
             raise
-        self._use_pipeline_for(output_format)
         try:
-            return super().convert_rule(rule, output_format, callback)
+            return super().convert_rule(rule, output_format, self._own_pipeline_kept(callback))
         except SigmaError:
             # SigmaFeatureNotSupportedByBackendError is also a NotImplementedError (pySigma 2.4.1 and later). pySigma's
             # convert_rule has already collected such an error or filled in the rule's file, so it must pass through
@@ -863,7 +921,7 @@ class SecOpsBackend(TextQueryBackend):
         rule: SigmaCorrelationRule,
         output_format: str | None = None,
         method: str | None = None,
-        callback: Callable[[SigmaRule | SigmaCorrelationRule, str | None, int, Any, Any], Any] | None = None,
+        callback: _ConversionCallback | None = None,
     ) -> list[Any]:
         """Convert a correlation rule to one YARA-L rule (#97).
 
@@ -879,7 +937,7 @@ class SecOpsBackend(TextQueryBackend):
           builds the rule's sections from the plan. YaraLPostprocessingTransformation puts them in the rule template.
 
         That pipeline pass leaves the rule without its own field names, so a rule that has been through it is refused.
-        The result of an earlier conversion is forgotten first, as in convert_rule.
+        The result of an earlier conversion is forgotten first, and the callback is wrapped, as in convert_rule.
         """
         rule._conversion_result = None
         try:
@@ -898,7 +956,7 @@ class SecOpsBackend(TextQueryBackend):
         applied_before = self.last_processing_pipeline.applied
         self._correlation_plan = plan
         try:
-            return super().convert_correlation_rule(rule, output_format, method, callback)
+            return super().convert_correlation_rule(rule, output_format, method, self._own_pipeline_kept(callback))
         except SigmaError:
             # Already located by pySigma; see convert_rule.
             raise

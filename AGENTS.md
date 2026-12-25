@@ -82,9 +82,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     pySigma has already filled in the rule's file and, under `collect_errors`, collected it (so a file is named once).
     It turns a plain `NotImplementedError` into a `SigmaFeatureNotSupportedByBackendError` through `_unsupported`,
     which drops the one "(while ... rule ...)" suffix pySigma added and, under `collect_errors`, collects the error and
-    returns no queries. `convert_correlation_rule` does the same for a correlation rule, and it also locates and
-    collects the errors it raises itself before it calls pySigma's method. Nothing else is caught (see "Errors" under
-    "Python coding standards").
+    returns no queries. `convert_correlation_rule` does the same for a correlation rule. Both also locate and collect
+    the pySigma errors raised before they call pySigma's method. Nothing else is caught (see "Errors" under "Python
+    coding standards").
   - Correlation rules (#97), in YARA-L only: every type but `value_percentile`. For `event_count`, `value_count`,
     `value_sum`, `value_avg` and `value_median`, all the rules a correlation rule refers to share the event variable
     `$event1`. For the temporal types (`TEMPORAL_TYPES`), each group of rules the condition needs an event of has its
@@ -379,10 +379,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     YARA-L pipeline's own steps after it. An empty part left by a step added after it in an output format pipeline isn't
     covered, a pipeline put in the table in place of one of these has the drop step only if it includes it, and a value
     built in Python and given to a writer method without a pipeline isn't covered either.
-    The class attribute is a plain table, read whenever a pipeline is built (at each `convert()`, and in
-    `convert_rule()` when the format changes or the kept pipeline can't be used), so a step appended to one of its
-    pipelines, a pipeline assigned into it or a replaced table then applies to every backend object that uses the table,
-    whenever the object was created.
+    The class attribute is a plain table, read whenever a pipeline is built: at each `convert()`, and in
+    `convert_rule()` and `convert_correlation_rule()` when there is no pipeline yet, when the kept one is for another
+    format, and at each call from a conversion callback. So a step appended to one of its pipelines, a pipeline assigned
+    into it or a replaced table then applies to every backend object that uses the table, whenever the object was
+    created.
     Backends in different threads can't share a step: pySigma's `ProcessingPipeline.__add__`, which combines the
     pipelines for each conversion, detaches each step and attaches it to the combined pipeline, and raises "Pipeline
     for processing item was already set." when another thread attached it in between. So the `init_processing_pipeline`
@@ -648,12 +649,20 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   on a field whose type in the schema is an enum (see "Enum fields" under Architecture).
 - **Pipelines change the rule objects they convert.** Parse a rule again for each conversion instead of reusing a
   converted `SigmaRule` or `SigmaCollection`.
-- **Each conversion uses a usable pipeline for its own output format.** pySigma's `convert_rule` builds a pipeline
-  only when there is none, so `_use_pipeline_for` rebuilds it when the format changes, before `convert_rule` and
-  `convert_correlation_rule` use it
-  ([#5](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/5)). It also rebuilds it when a step has
-  moved to another pipeline, because pySigma's `+` detaches the steps it combines (two backend objects sharing one
-  `secops_udm_pipeline()`, for example). A new method that starts a conversion must call it too.
+- **Each conversion uses a usable pipeline for its own output format**
+  ([#5](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/5)). pySigma's `convert_rule` builds a
+  pipeline only when there is none, so `convert_rule` and `convert_correlation_rule` first call `_use_pipeline_for`,
+  which builds one when the format changes. A new method that starts a conversion must call it too.
+  - pySigma's `+` detaches the steps it combines and attaches them to the new pipeline, so another conversion can take
+    a kept pipeline's steps (two backend objects sharing one `secops_udm_pipeline()`, for example). The backend doesn't
+    try to detect that: a kept pipeline takes its steps back at each direct call (`_take_steps_back`). For the rules of
+    a collection it doesn't, because `convert()` has just built the pipeline.
+  - pySigma reads `last_processing_pipeline` again after a conversion callback, to finish the query. So a conversion
+    that the same backend starts in a callback gets a pipeline of its own, and `_own_pipeline_kept`, which wraps every
+    callback, puts the first conversion's pipeline and its steps back afterwards, also when the callback raises. A new
+    method that passes a callback to pySigma must wrap it too.
+  - A pySigma error raised while the pipeline is built is collected by `convert_rule` and `convert_correlation_rule`
+    when `collect_errors` is on. `convert()` raises it, because it builds the pipeline before it starts on a rule.
 - **Negation is written by structure** (see "Negation" under Architecture), and the backend writes `!=` rather than
   `NOT` wherever it can (see the class docstring). `tests/test_negation.py` pins the output for each value shape
   under each kind of negated condition, and checks each query against the rule on sample events
