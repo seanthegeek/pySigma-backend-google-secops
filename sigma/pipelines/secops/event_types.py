@@ -26,13 +26,13 @@ the other:
   before this module (the same lookup as AttackIQ's 1.0.0, with the groups merged in sorted order, #3), from the
   `*_FIELD_GROUPS` tables below, which are 1.0.0's tables. It changes that choice only where an issue requires it:
   #51 (a name is only looked up among names of its own kind, and `firewall`, `proxy` and `webserver` are categories,
-  not services), #20 (event IDs inside a list of maps are read when the rule has no others), and #68 and #69 (a rule
-  that can only match a registry rename, Sysmon event 14, gets the `registry_rename` group in front of its others,
-  and `category: registry_rename` is known). The filter decision never removes field mappings.
-  `tests/test_event_sources_1_0_0.py` checks both against a copy of 1.0.0's tables.
+  not services), #20 (event IDs inside a list of maps are read when the rule has no others), and #68 and #69 (a
+  registry rename rule, Sysmon event 14, gets the `registry_rename` group in front of its others, see
+  `add_registry_rename_group`, and `category: registry_rename` is known). The filter decision never removes field
+  mappings. `tests/test_event_sources_1_0_0.py` checks both against a copy of 1.0.0's tables.
 
-`resolve_event_source` returns both. A rule's own top-level `event_types` value replaces them (see
-`SetRuleEventSourceTransformation` in `transformations.py`).
+`resolve_event_source` returns both. A rule's own top-level `event_types` value replaces them, except that a registry
+rename rule still gets `registry_rename` in front (see `SetRuleEventSourceTransformation` in `transformations.py`).
 """
 
 import json
@@ -700,10 +700,10 @@ def _requires_only(rule: SigmaRule, field: str, value: str, *, ascii_only: bool 
 
 
 def add_registry_rename_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
-    """Put the `registry_rename` group in front of `field_groups` when they include `registry` and the rule can only
-    match a registry rename: its category is `registry_rename`, or its condition requires `EventID: 14` and no other
-    ID, or `EventType: RenameKey` and no other type (#68, #69). The first group wins, so `TargetObject`, the old name
-    of a rename, maps to `src.registry.registry_key`."""
+    """Put the `registry_rename` group in front of `field_groups` when they include `registry` and the rule is a
+    registry rename rule: its category is `registry_rename`, or its condition requires `EventID: 14` and no other ID,
+    or `EventType: RenameKey` and no other type, in plain values as `pinned_values` reads them (#68, #69). The first
+    group wins, so `TargetObject`, the old name of a rename, maps to `src.registry.registry_key`."""
     if "registry" in field_groups and (
         rule.logsource.category == "registry_rename"
         or _requires_only(rule, "EventID", "14")
@@ -715,7 +715,7 @@ def add_registry_rename_group(rule: SigmaRule, field_groups: tuple[str, ...]) ->
 
 def resolve_field_groups(rule: SigmaRule) -> tuple[str, ...]:
     """Return the field groups for a rule's field mappings: those of `_log_source_field_groups`, with `registry_rename`
-    in front for a rule that can only match a registry rename (`add_registry_rename_group`)."""
+    in front for a registry rename rule (`add_registry_rename_group`)."""
     return add_registry_rename_group(rule, _log_source_field_groups(rule))
 
 

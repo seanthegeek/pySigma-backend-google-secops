@@ -7,9 +7,10 @@ can't work around them.
   [WINDOWS_SYSMON parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)
   stores `TargetObject` in `target.registry.registry_key` for Sysmon EventIDs 12 and 13, but in
   `src.registry.registry_key` for EventID 14, a rename. A `registry_event` rule covers all three, and this backend
-  writes one UDM field for each Sigma field. Unless the rule can only match a rename (see
-  [Registry renames](field-mappings.md#registry-renames)), it writes `target.registry.registry_key`, so a rule with
-  `TargetObject: X` doesn't find a rename whose old name is X. To match renames, write a `registry_rename` rule.
+  writes one UDM field for each Sigma field. Unless the condition requires `EventID: 14` or `EventType: RenameKey`
+  alone (see [Registry renames](field-mappings.md#registry-renames)), it writes `target.registry.registry_key`, so a
+  rule with `TargetObject: X` doesn't find a rename whose old name is X. It does find a rename whose new name is X,
+  because Google stores `NewName` in `target.registry.registry_key`. To match old names, write a `registry_rename` rule.
 
 - **A UDM search doesn't find a value that SecOps added by aliasing.** SecOps can show a value it added from its
   asset or user data (aliasing), such as `principal.hostname`, on an event that didn't contain it. A UDM

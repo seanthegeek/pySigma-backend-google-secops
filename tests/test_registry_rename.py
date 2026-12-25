@@ -40,7 +40,7 @@ def _convert(yaml_text: str, output_format: str) -> list[str]:
 
 def _prefixed(query: str) -> str:
     """The yara_l form of a query: `$event1.` in front of every field. The queries here name only these fields."""
-    for field in ("src.", "target.", "metadata."):
+    for field in ("src.", "target.", "principal.", "metadata."):
         query = query.replace(field, f"$event1.{field}")
     return query
 
@@ -248,3 +248,30 @@ def test_a_correlation_groups_renames_by_the_old_name(logsource, detection):
             match="$group_targetobject over 5m",
         )
     ]
+
+
+# The rename mapping goes in front of the rule's other groups, which all stay: here the process mappings, which come
+# before the registry ones, give CommandLine and Image.
+OTHER_GROUPS = {
+    "own-event-types": (
+        "  sel:\n    EventID: 14\n    Image: i\n    CommandLine: c\n    TargetObject: old\n  condition: sel\n",
+        "event_types: [PROCESS_LAUNCH, REGISTRY_MODIFICATION]\n",
+        ["PROCESS_LAUNCH", "REGISTRY_MODIFICATION"],
+        'metadata.product_event_type = "14" nocase AND target.process.file.full_path = "i" nocase'
+        f' AND target.process.command_line = "c" nocase AND {SRC_OLD}',
+    ),
+    "event-ids-of-two-groups": (
+        "  sel1:\n    EventID: 1\n  sel2:\n    EventID: 14\n    Image: i\n    TargetObject: old\n  condition: sel2\n",
+        "",
+        MODIFICATION,
+        f'metadata.product_event_type = "14" nocase AND target.process.file.full_path = "i" nocase AND {SRC_OLD}',
+    ),
+}
+
+
+@pytest.mark.parametrize("output_format", ["default", "yara_l"])
+@pytest.mark.parametrize("shape", sorted(OTHER_GROUPS))
+def test_the_rename_mapping_keeps_the_other_groups(shape, output_format):
+    detection, extra, types, query = OTHER_GROUPS[shape]
+    yaml_text = _yaml(SYSMON, detection, extra)
+    assert _convert(yaml_text, output_format) == _expected(types, query)[output_format]

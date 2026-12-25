@@ -428,8 +428,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      rule's condition requires (looked up under the provider the rule pins in `Provider_Name`, or else the channel's
      default; System and Application have none), and separately the field-mapping groups, chosen as in 1.0.0
      (`SetRuleEventSourceTransformation`, using `resolve_event_types` and `resolve_field_groups` in
-     `event_types.py`). A rule with the `registry` group that can only match a registry rename, Sysmon event 14 (its
-     category is `registry_rename`, or its condition requires `EventID: 14` alone or `EventType: RenameKey` alone),
+     `event_types.py`). A rule with the `registry` group whose category is `registry_rename`, or whose condition
+     requires `EventID: 14` (Sysmon's registry rename) alone or `EventType: RenameKey` alone, in plain values,
      gets the `registry_rename` group in front, which maps `TargetObject`, the old name, to
      `src.registry.registry_key` (`add_registry_rename_group`, #68, #69). Other registry rules, `registry_event`
      included, keep `target.registry.registry_key`;
@@ -567,8 +567,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     channels and their default providers, and `_winevtlog_provider` chooses the provider). `resolve_field_groups`
     chooses the field-mapping groups from 1.0.0's tables, changed only where #51, #20, #68 and #69 require, so the
     filter decision never removes field mappings; `tests/test_event_sources_1_0_0.py` enforces that. A rule's own
-    top-level `event_types` value replaces both; `SetRuleEventSourceTransformation` in `transformations.py` handles
-    that value;
+    top-level `event_types` value replaces both, except that a registry rename rule still gets `registry_rename` in
+    front; `SetRuleEventSourceTransformation` in `transformations.py` handles that value;
   - `utils.py`: `get_rule_detection_fields`;
   - `field_types.py`: `udm_field_type()`, which finds a UDM field's type (string, number, enum, and so on) in the
     schema, and the `$event1.` prefix helper; `validators.py` uses it to check field names. `value_type()` and

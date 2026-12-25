@@ -3,7 +3,8 @@
 Field mappings are chosen as in version 1.0.0, apart from the changes the [changelog](../CHANGELOG.md) lists:
 
 1. The rule's own `event_types` key, if it has one: each type's group, from the table `EVENT_TYPE_FIELD_GROUPS` in
-   `sigma/pipelines/secops/event_types.py`. Types not in that table have no group.
+   `sigma/pipelines/secops/event_types.py`. Types not in that table have no group. A
+   [registry rename](#registry-renames) rule with the `registry` group also gets `registry_rename` in front.
 2. Otherwise the category, the service or the product, the first found in the first table below. Each name is looked
    up only among names of its own kind.
 3. Otherwise the EventIDs in sections whose names start with `sel`: in each, the first top-level `EventID` item with a
@@ -29,17 +30,19 @@ Sysmon EventID 14 records a registry key or value being renamed, from `TargetObj
 stores `TargetObject` in `src.registry.registry_key` for EventID 14 and in `target.registry.registry_key` for EventIDs
 12 and 13, and stores `NewName` in `target.registry.registry_key`.
 
-So in a rule that has the `registry` mappings and can only match a rename, `TargetObject` maps to
-`src.registry.registry_key`. The `registry_rename` group holds that one mapping and goes in front of the others. A rule
-can only match a rename when any of these holds:
+So in a rule that has the `registry` mappings, `TargetObject` maps to `src.registry.registry_key` when any of these
+holds:
 
 - its category is `registry_rename`;
 - its condition requires `EventID: 14` and no other ID;
 - its condition requires `EventType: RenameKey` and no other type.
 
-"Requires" means every event the rule matches has that value: `EventID: [13, 14]`, or `EventID: 14` in only one branch
-of an `or`, doesn't count. Every other registry rule, including a `registry_event` rule that covers EventIDs 12, 13 and
-14 together, maps `TargetObject` to `target.registry.registry_key` (see [Limitations](limitations.md)).
+The `registry_rename` group holds that one mapping and goes in front of the others. "Requires" is meant as for the
+[event-type filter](event-types.md#how-the-filter-is-chosen): every way the condition can match tests the field against
+plain values, and `not` counts for nothing. So `EventID: [13, 14]`, `EventID: 14` in only one branch of an `or` and
+`EventID|re: '^14$'` don't count, even where the rule can only match renames. Every other registry rule, including a
+`registry_event` rule that covers EventIDs 12, 13 and 14 together, maps `TargetObject` to
+`target.registry.registry_key` (see [Limitations](limitations.md)).
 
 ## Tables
 

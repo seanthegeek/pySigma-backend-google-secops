@@ -122,7 +122,8 @@ Details are in these pages:
 - [Grouped fields](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/grouped-fields.md): grouped fields such as `hash` and `user`, and how YARA-L writes them as their member fields.
 - [Enum fields](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/enum-fields.md): fields that hold one name from a fixed list.
 - [Numeric and boolean fields](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/numeric-and-boolean-fields.md): conversion of numbers and true or false values.
-- [Google SecOps limitations](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/limitations.md): what SecOps itself cannot do, whatever the query says.
+- [SecOps limitations](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/limitations.md):
+  what converted queries can't do, mostly because of how SecOps stores and searches events.
 
 ## Contributing
 

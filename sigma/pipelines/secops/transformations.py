@@ -434,9 +434,12 @@ class SetRuleEventSourceTransformation(PreprocessingTransformation):
     strings, and each one must be a name in the UDM `metadata.event_type` enum (`udm_schema["Enums"]`). Anything else
     raises `SigmaTransformationError`, including an empty list, an empty string, `0`, `false` and an empty mapping,
     because the names are written into the generated query and a value that is not a known UDM event type could
-    change the query's structure. Only a missing `event_types` key, or one set to `null`, means the rule sets none;
-    then `resolve_event_source` (`event_types.py`) works out the types and field groups from the rule's log source and,
-    for a Windows service, the event IDs its condition pins. Those types are checked against the enum too.
+    change the query's structure. The field groups of a rule's own value are those of its types, with `registry_rename`
+    in front for a registry rename rule (`add_registry_rename_group`).
+
+    Only a missing `event_types` key, or one set to `null`, means the rule sets none. Then `resolve_event_source`
+    (`event_types.py`) works out the types and field groups from the rule's log source and, for a Windows service, the
+    event IDs its condition pins. Those types are checked against the enum too.
 
     The rule's own value is copied to a plain attribute of the rule object the first time the rule is seen, and
     every later pass checks that copy. Changing `custom_attributes["event_types"]` in code after the first conversion
@@ -484,8 +487,8 @@ class SetRuleEventSourceTransformation(PreprocessingTransformation):
             setattr(rule, _OWN_EVENT_TYPES_ATTRIBUTE, own_value)
         if own_value is not None:
             event_types = self._validated_event_types(own_value)
-            # The field groups come from the types themselves, the alphabetically first type's winning (#3). A rule
-            # that can only match a registry rename gets its group in front (#69). On a second pass the rule's fields
+            # The field groups come from the types themselves, the alphabetically first type's winning (#3). A
+            # registry rename rule gets its group in front (#69). On a second pass the rule's fields
             # are already renamed, so that group can be missing then, with nothing left for it to map.
             field_groups = field_groups_for_event_types(event_types)
             if isinstance(rule, SigmaRule):
