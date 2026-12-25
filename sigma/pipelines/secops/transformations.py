@@ -89,8 +89,9 @@ class SetPrependMetadataTransformation(Transformation):
             self._pipeline.state["prepend_metadata"] = self.prepend_metadata
 
 
-# An algorithm prefix written ALGO=value: ASCII letters and digits, then "=" (#110).
-_HASH_PREFIX = re.compile(r"([A-Za-z0-9]+)=")
+# An algorithm prefix written ALGO=value: an ASCII letter or digit, then ASCII letters, digits, "-" and "_", then "="
+# (#110, #176).
+_HASH_PREFIX = re.compile(r"([A-Za-z0-9][A-Za-z0-9_-]*)=")
 # The text of a value as long as a SHA-512 digest: 128 ASCII hex digits (#158).
 _SHA512_DIGITS = re.compile(r"[0-9A-Fa-f]{128}")
 # How every error about searching for SHA-512 ends. UDM has sha512 fields, but the grouped field hash has none (#158).
@@ -108,10 +109,15 @@ def _shown(text: str) -> str:
     return repr(text) if len(text) <= _SHOWN_CHARACTERS else repr(text[:_SHOWN_CHARACTERS]) + "..."
 
 
+def _compared_name(name: str) -> str:
+    """The algorithm name a rule wrote, as it is compared: in lower case, without "-" and "_" (SHA-256 is sha256)."""
+    return name.replace("-", "").replace("_", "").lower()
+
+
 def _sha512_prefix_error(
     value: SigmaString, name: str, source: SigmaRuleLocation | None, import_hash: bool
 ) -> SigmaFeatureNotSupportedByBackendError:
-    """The error for a value whose prefix, name in any case followed by "=" or "|", names SHA-512."""
+    """The error for a value whose prefix, name followed by "=" or "|", names SHA-512 (_compared_name)."""
     reason = (
         f"its field, {IMPORT_HASH_FIELD}, holds only import hashes (IMPHASH). {_SEARCH_FOR_SHA512}"
         if import_hash
@@ -137,15 +143,16 @@ def _stripped_hash_value(value: SigmaString, source: SigmaRuleLocation | None, i
     """value without its algorithm prefix, with the algorithm recorded on it; value itself when it has no prefix.
 
     Wildcards in front of the prefix (from |contains or |endswith) and everything after it are kept, as are
-    |cased and the escaping of a literal * or ?. In order:
+    |cased and the escaping of a literal * or ?. An algorithm name is read in any case and without its "-" and "_"
+    (_compared_name), so SHA-256 and sha_256 name SHA256. In order:
 
     - ALGO|value: everything up to the last "|" is removed. The algorithm is recorded when the text before it is
-      MD5, SHA1, SHA256 or IMPHASH in any case. When that text is SHA512 in any case, the value raises
+      MD5, SHA1, SHA256 or IMPHASH. When that text is SHA512, the value raises
       SigmaFeatureNotSupportedByBackendError. Any other text is removed without an error, as it always was.
-    - ALGO=value at the start, after any leading * wildcards: MD5, SHA1, SHA256 or IMPHASH in any case is removed
-      and recorded. Any other letters and digits before "=" (SHA512=, FOO=) raise
-      SigmaFeatureNotSupportedByBackendError naming them: no field the value would be compared with holds that
-      algorithm's digest.
+    - ALGO=value at the start, after any leading * wildcards, where ALGO is an ASCII letter or digit followed by
+      ASCII letters, digits, "-" and "_": MD5, SHA1, SHA256 or IMPHASH is removed and recorded. Any other such name
+      (SHA512=, FOO=) raises SigmaFeatureNotSupportedByBackendError naming it: no field the value would be compared
+      with holds that algorithm's digest.
 
     A value of the hash field also raises when what is left to search for is 128 hex digits, with nothing but *
     wildcards around them: that is the length of a SHA-512 digest, and hash covers only MD5, SHA1 and SHA256 fields.
@@ -168,7 +175,7 @@ def _stripped_hash_value(value: SigmaString, source: SigmaRuleLocation | None, i
         if isinstance(part, str) and "|" in part:
             before, _, after = part.rpartition("|")
             prefix = [p for p in parts[lead:i] if isinstance(p, str)]
-            name = "".join([*prefix, before]).lower()
+            name = _compared_name("".join([*prefix, before]))
             if len(prefix) == i - lead:
                 if name == "sha512":
                     raise _sha512_prefix_error(value, "".join([*prefix, before]), source, import_hash)
@@ -181,7 +188,7 @@ def _stripped_hash_value(value: SigmaString, source: SigmaRuleLocation | None, i
     if isinstance(first, str):
         match = _HASH_PREFIX.match(first)
         if match is not None:
-            name = match[1].lower()
+            name = _compared_name(match[1])
             if name == "sha512":
                 raise _sha512_prefix_error(value, match[1], source, import_hash)
             if name not in KNOWN_ALGORITHMS:

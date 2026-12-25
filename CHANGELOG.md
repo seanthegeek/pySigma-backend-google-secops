@@ -176,26 +176,27 @@ by AttackIQ as `pysigma-backend-secops`.
   `<alias>` in both formats, because SecOps accepts `grouped.hash` but finds no events with it
   ([#148](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/148)). `grouped.namespace` is rejected
   as an unknown UDM field.
-- Hash values ([#110](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/110)): the prefixes
-  `MD5=`, `SHA1=`, `SHA256=` and `IMPHASH=` (any case) and `ALGO|` are removed, keeping wildcards and `|cased`.
-  1.0.0 removed only `ALGO|`, and lost the leading wildcard of `|contains`, so `Hashes|contains: 'SHA256|abc'` became
-  `hash = /^abc/ nocase` ([#15](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/15)). An
-  IMPHASH value, and the values of the Sigma fields `imphash` and `Imphash`, are searched for in
-  `target.process.file.file_metadata.pe.import_hash`, where Google's WINDOWS_SYSMON parser puts the import hash, in
-  both formats, with an `IMPHASH=` or `IMPHASH|` prefix removed there too; 1.0.0 mapped `imphash` to `hash` and
-  rejected `Imphash`. On `imphash` and `Imphash`, a prefix that names MD5, SHA1, SHA256 or SHA512, with `=` or `|`,
-  raises `SigmaFeatureNotSupportedByBackendError`. Any other `ALGO=` prefix, and a value with
-  nothing after its prefix, raise `SigmaFeatureNotSupportedByBackendError`. `hash` covers only MD5, SHA1 and SHA256
-  fields, so a search for SHA-512 there raises it too: a `SHA512=` or `SHA512|` prefix, or 128 hex digits (the length
-  of a SHA-512 digest) with or without `*` around them. The Sigma field `sha512` isn't mapped to a UDM field, so a
-  rule that matches on it is rejected; 1.0.0 mapped it to `hash`, which covers no `sha512` field
-  ([#158](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/158)). To search for SHA-512, write the
-  UDM field that the log source's parser fills, such as `principal.process.file.sha512`, or map `sha512` to it with a
-  pipeline of your own, as
+- Hash values ([#110](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/110)): the prefixes `MD5=`,
+  `SHA1=`, `SHA256=`, `IMPHASH=` and `ALGO|` are removed, keeping wildcards and `|cased`. An algorithm name is read in
+  any case, and `-` and `_` after its first character are ignored, so `SHA-256=` and `sha_256|` name SHA256
+  ([#176](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/176)). 1.0.0 removed only `ALGO|`, and
+  lost the leading wildcard of `|contains`, so `Hashes|contains: 'SHA256|abc'` became `hash = /^abc/ nocase`
+  ([#15](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/15)). An IMPHASH value, and the values of
+  the Sigma fields `imphash` and `Imphash`, are searched for in `target.process.file.file_metadata.pe.import_hash`,
+  where Google's WINDOWS_SYSMON parser puts the import hash, in both formats, with an `IMPHASH=` or `IMPHASH|` prefix
+  removed there too; 1.0.0 mapped `imphash` to `hash` and rejected `Imphash`. On `imphash` and `Imphash`, a prefix that
+  names MD5, SHA1, SHA256 or SHA512, with `=` or `|`, raises `SigmaFeatureNotSupportedByBackendError`. Any other
+  `ALGO=` prefix, and a value with nothing after its prefix, raise `SigmaFeatureNotSupportedByBackendError`. `hash`
+  covers only MD5, SHA1 and SHA256 fields, so a search for SHA-512 there raises it too: a `SHA512=` or `SHA512|`
+  prefix, or 128 hex digits (the length of a SHA-512 digest) with or without `*` around them. The Sigma field `sha512`
+  isn't mapped to a UDM field, so a rule that matches on it is rejected; 1.0.0 mapped it to `hash`, which covers no
+  `sha512` field ([#158](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/158)). To search for
+  SHA-512, write the UDM field that the log source's parser fills, such as `principal.process.file.sha512`, or map
+  `sha512` to it with a pipeline of your own, as
   [Field values](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-values.md#sha-512)
-  shows. In YARA-L a hash is compared only with the members for its algorithm (from its prefix, or from its length
-  when it is 32, 40 or 64 hex digits without wildcards), and with all 13 members otherwise. A `|re` pattern on a hash
-  field is a regular expression; 1.0.0 matched it as plain text
+  shows. In YARA-L a hash is compared only with the members for its algorithm (from its prefix, or from its length when
+  it is 32, 40 or 64 hex digits without wildcards), and with all 13 members otherwise. A `|re` pattern on a hash field
+  is a regular expression; 1.0.0 matched it as plain text
   ([#87](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/87)). A number, `null` or `|exists` on a
   hash field converts; 1.0.0 failed with an `AttributeError`
   ([#95](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/95)).

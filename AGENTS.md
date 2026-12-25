@@ -426,8 +426,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   11. in string values of the field `hash` (mapped from `Hashes`, `md5`, `sha1` and `sha256`, or written
      as `hash` or `grouped.hash`), removes the algorithm prefix (`RemoveHashAlgoFromValueTransformation`,
      #110), working on the value's parts so wildcards, `|cased` and escapes are kept (#15): `ALGO|value` keeps the
-     part after the last `|`, and `MD5=`, `SHA1=`, `SHA256=` and `IMPHASH=` (any case, after any leading `*`) are
-     removed. The algorithm (MD5, SHA1, SHA256 or IMPHASH, from either form) is recorded on the value as a plain
+     part after the last `|`, and `MD5=`, `SHA1=`, `SHA256=` and `IMPHASH=` (after any leading `*`) are removed. A
+     name is read in any case and without its `-` and `_` (`_compared_name`, #176), so `SHA-256` is `SHA256`; before
+     `=` it is an ASCII letter or digit followed by ASCII letters, digits, `-` and `_`. The algorithm
+     (MD5, SHA1, SHA256 or IMPHASH, from either form) is recorded on the value as a plain
      attribute (`with_hash_algorithm` in `hashes.py`). Any other `ALGO=` prefix, and a value with nothing left after
      its prefix (a `|expand` placeholder counts as something after it), raise
      `SigmaFeatureNotSupportedByBackendError`; the error repeats at most 64 characters of the value. `hash` covers no
