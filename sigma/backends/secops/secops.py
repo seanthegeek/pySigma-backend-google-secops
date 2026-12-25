@@ -313,7 +313,7 @@ class _Field:
       f != "", without a modifier.
 
     modified() is the only code that writes "all" or "any". A field that holds one value never gets them: SecOps answers
-    "cannot apply any/all on non-repeated fields" (#55). UDM search rejects them, and doesn't need them for !=, which
+    "cannot apply any/all on non-repeated fields" (#55). UDM search rejects "all", and doesn't need it for !=, which
     there means that no value matches (#55).
     """
 
@@ -642,7 +642,8 @@ class SecOpsBackend(TextQueryBackend):
       field name (all $event1.target.ip != "A"), so that no value may match, and a negated |cidr value "any" inside
       the call. null, an empty string and exists: false have "all" there too, because they mean that no value is set
       (#75, see _Field and _is_repeated). A negated comparison that also needs field != 0 can't be written on such a
-      field and is refused. UDM search needs none of this.
+      field and is refused. The default format has neither word: in UDM search != on such a field means that no value
+      matches (#55).
     - A correlation rule (#97) is converted to a YARA-L rule with a match: section (see convert_correlation_rule):
       every type but value_percentile, and a temporal type only when all its rules must match. The backend doesn't
       write one as a UDM search, so the default format refuses it.
@@ -1388,8 +1389,8 @@ class SecOpsBackend(TextQueryBackend):
 
         True only for a name with the event variable $event1. in front, which the yara_l pipeline adds, whose UDM field
         can hold several values in one event (is_repeated in field_types.py). A name without it is written in a UDM
-        search, which has neither word. A grouped alias gives False: each of its members is asked about by itself. In a
-        correlation rule the name still has $event1. here; _field_text replaces it afterwards.
+        search, where the backend writes neither word. A grouped alias gives False: each of its members is asked about
+        by itself. In a correlation rule the name still has $event1. here; _field_text replaces it afterwards.
         """
         return field.startswith(EVENT_VARIABLE_PREFIX) and is_repeated(strip_event_variable(field), self.udm_schema)
 

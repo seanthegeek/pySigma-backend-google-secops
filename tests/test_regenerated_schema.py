@@ -254,7 +254,8 @@ def test_bundled_schema_has_googles_grouped_fields() -> None:
 
 
 def test_bundled_schema_records_the_repeated_fields() -> None:
-    # The 136 rows that Google's page labeled "repeated" on 2026-12-24 (#75): the event fields, then each type's.
+    # The 136 rows labeled "repeated" on Google's page on 2026-12-24, without those in its "UDM Entity data model"
+    # section, which the schema leaves out (#75): the event fields, then each type's.
     assert SCHEMA["RepeatedEventFields"] == ["about", "intermediary", "security_result"]
     assert len(SCHEMA["RepeatedFields"]) == 47
     assert sum(len(names) for names in SCHEMA["RepeatedFields"].values()) == 133

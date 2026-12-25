@@ -547,6 +547,23 @@ def test_records_the_repeated_fields_by_event_field_top_level_name_and_type() ->
     assert schema["RepeatedFields"] == {"noun": ["ip"], "network": ["questions"], "grouped_fields": ["ip"]}
 
 
+def test_a_field_listed_twice_counts_as_its_last_row_does() -> None:
+    html = repeated_page()
+    rows = {
+        "about": ("<td>about</td><td>Noun</td><td>repeated</td>", "<td>about</td><td>Noun</td><td></td>"),
+        "port": ("<td>port</td><td>int32</td><td>optional</td>", "<td>port</td><td>string</td><td>repeated</td>"),
+    }
+    for first, last in rows.values():
+        assert html.count(first) == 1
+        html = html.replace(first, f"{first}</tr><tr>{last}")
+    schema = gen.extract_udm_schema(html)
+
+    # about is repeated only in its first row, and port only in its last, which also has another type.
+    assert schema["RepeatedEventFields"] == []
+    assert schema["Subtypes"]["noun"] == {"hostname": "string", "ip": "string", "port": "string"}
+    assert schema["RepeatedFields"]["noun"] == ["ip", "port"]
+
+
 def test_the_new_keys_follow_the_old_ones() -> None:
     assert list(gen.extract_udm_schema(repeated_page())) == [
         "Nouns",

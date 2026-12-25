@@ -1,8 +1,8 @@
 """Random Sigma rules on fields with one and with several values, compared with the queries they convert to (#75).
 
-random_rule() writes a rule from every kind of value the backend converts, in lists and |all lists, with nested "and",
-"or" and "not", on fields that hold one value, repeated fields, fields inside a repeated message, and grouped aliases.
-compare() converts it to one output format and tests both the rule and the query on random events with
+random_rule() writes a rule from the fields, modifiers and values that _item() lists, with nested "and", "or" and "not".
+The fields hold one value, or are repeated, inside a repeated message, or grouped aliases.
+compare_rule() converts it to one output format and tests both the rule and the query on random events with
 tests/query_oracle.py. Everything comes from the caller's random.Random, so a seed always gives the same rules.
 """
 
@@ -58,7 +58,9 @@ REPEATED_MEMBERS = frozenset(
         "about.user.userid",
     }
 )
-# Fields whose UDM search text under "not" isn't settled for several values: <, >= and so on, and = with a bool.
+# Number and bool fields. What <, >= and so on, and = with a bool, mean for several values in a UDM search wasn't
+# checked on a tenant, so the default format's events have at most one value for these. For several values, NOT
+# net.ip_in_range_cidr(...) wasn't checked either: the evaluator assumes it means that no value is in the range.
 _UNSETTLED_IN_SEARCH = ("network.dns.questions.type", "security_result.verdict_info.pwn")
 
 
@@ -93,7 +95,7 @@ def _item(rng: random.Random) -> tuple[str, Any]:
     elif field in ("user", "namespace") or field not in ALIASES and {**ONE_VALUE, **SEVERAL_VALUES}[field] is TEXTS:
         choices = [
             ("", lambda: rng.choice(["a", "ab", "x", "a*", "*b", "?a", "*", 5])),
-            ("|cased", lambda: rng.choice(["a", "A", "a*"])),
+            ("|cased", lambda: rng.choice(["a", "A", "a*", ""])),
             ("|contains", lambda: rng.choice(["a", "b", ""])),
             ("|startswith", lambda: "a"),
             ("|windash", lambda: "-a"),
@@ -176,8 +178,8 @@ def _line(converted: str, output_format: str) -> str:
     return converted.split("\n  events:\n    ")[1].split("\n\n  condition:")[0]
 
 
-def compare(rng: random.Random, output_format: str, events: int) -> tuple[str, int]:
-    """Convert one random rule and test it on random events. Returns how it went, and on how many events they differ.
+def compare_rule(rule: dict[str, Any], rng: random.Random, output_format: str, events: int) -> tuple[str, int]:
+    """Convert one rule and test it on random events. Returns how it went, and on how many events they differ.
 
     - "same": the rule and the query agree on every event;
     - "refused": the negated comparison that YARA-L can't express on a repeated field;
@@ -188,7 +190,6 @@ def compare(rng: random.Random, output_format: str, events: int) -> tuple[str, i
 
     Any other difference raises AssertionError.
     """
-    rule = random_rule(rng)
     collection = SigmaCollection.from_dicts([rule])
     try:
         [converted] = SecOpsBackend(secops_udm_pipeline()).convert(collection, output_format)
@@ -216,12 +217,12 @@ def compare(rng: random.Random, output_format: str, events: int) -> tuple[str, i
 
 
 def compare_many(seed: int, rules: int, output_format: str, events: int = 25) -> tuple[Counter[str], int]:
-    """compare() for several rules: how many went each way, and on how many events #179 made a difference."""
+    """compare_rule() for random rules: how many went each way, and on how many events #179 made a difference."""
     rng = random.Random(seed)
     counts: Counter[str] = Counter()
     differences = 0
     for _ in range(rules):
-        how, differs = compare(rng, output_format, events)
+        how, differs = compare_rule(random_rule(rng), rng, output_format, events)
         counts[how] += 1
         differences += differs
     return counts, differences

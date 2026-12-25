@@ -245,8 +245,9 @@ by AttackIQ as `pysigma-backend-secops`.
   with `!=` also matches an event where only some of the values differ. So in YARA-L a negated condition on such a
   field is written with `all` (`all $event1.target.ip != "10.0.0.1" nocase`), a negated `|cidr` value as
   `(NOT net.ip_in_range_cidr(any $event1.target.ip, "..."))`, and `null`, an empty string and `|exists: false` as
-  `all $event1.target.ip = ""`. An empty string in a value list gets a condition of its own there. A negated
-  comparison whose range includes 0, such as `|lt: 5`, is an error there, because YARA-L can't express it
+  `all $event1.target.ip = ""`. An empty string in a value list gets a condition of its own there. On a numeric
+  field of this kind, `not` with `|lt: 5` is an error in YARA-L, and so is `not` with any other comparison that also
+  adds `field != 0`, because YARA-L can't express it
   ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)).
 - `|re` values no longer have every backslash doubled, so `\d+` is written as `/\d+/` instead of `/\\d+/`
   ([#27](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/27)). Each backslash pair is kept as

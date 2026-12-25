@@ -320,7 +320,7 @@ def _tokens(query: str, variable: str) -> tuple[list[re.Match[str]], bool]:
         raise UnsupportedQuery(f"Some fields have an event variable and some don't in {query!r}")
     in_rule = True in with_variable
     if not in_rule and any(token["m"] or token["cm"] for token in tokens):
-        raise UnsupportedQuery(f'UDM search has no "any" or "all" (#55): {query!r}')
+        raise UnsupportedQuery(f'The backend writes no "any" or "all" in a UDM search: {query!r}')
     return tokens, in_rule
 
 
@@ -354,9 +354,12 @@ def _joined_with_and(parts: list[_Node]) -> _Node:
         conflicts |= seen & part.single
         seen |= part.single
     atoms = [part.atom for part in parts if part.atom is not None]
-    if len(parts) == 2 and [f"{atom['op']} {atom['v']}" for atom in atoms][1:] == ["!= 0"]:
-        # (f < 5 AND f != 0) is one comparison of the rule, which is about one value.
-        conflicts = frozenset()
+    if len(parts) == len(atoms) == 2:
+        first, second = atoms
+        # Two single conditions conflict only when they name the same field.
+        if first["op"] in ("<", "<=", ">=") and (second["op"], second["v"]) == ("!=", "0"):
+            # (f < 5 AND f != 0) is one comparison of the rule, which is about one value.
+            conflicts = frozenset()
     return _Node(lambda copy, event: all(part.test(copy, event) for part in parts), seen, conflicts)
 
 

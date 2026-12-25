@@ -238,7 +238,7 @@ So on a field that can hold several values, a YARA-L rule gets one of the words 
 | --- | --- |
 | `10.0.0.1` | `$event1.target.ip = "10.0.0.1" nocase` |
 | the same under `not` | `all $event1.target.ip != "10.0.0.1" nocase` |
-| `['::1', '::2']` under `not` | `all $event1.target.ip != /^::1$/ nocase AND all $event1.target.ip != /^::2$/ nocase` |
+| `['::', '::1']` under `not` | `(all $event1.target.ip != /^::$/ nocase AND all $event1.target.ip != /^::1$/ nocase)` |
 | `\|cidr: 10.0.0.0/8` under `not` | `(NOT net.ip_in_range_cidr(any $event1.target.ip, "10.0.0.0/8"))` |
 | `null` | `all $event1.target.ip = ""` |
 | `null` under `not`, or `\|exists: true` | `$event1.target.ip != ""` |
@@ -247,8 +247,8 @@ So on a field that can hold several values, a YARA-L rule gets one of the words 
   extra word with it.
 - The backend finds these fields in the bundled UDM schema, which takes them from Google's UDM field list. A field with
   one value never gets the words, because SecOps rejects them there. The `default` format never has them.
-- A negated `|lt`, `|lte`, `|gt` or `|gte` is an error in YARA-L on such a field when its range includes 0, for example
-  `network.dns.questions.type|lt: 5` under `not` (see [Google SecOps limitations](limitations.md)).
+- `network.dns.questions.type|lt: 5` under `not` is an error in YARA-L, and so is any other comparison under `not` that
+  also adds `field != 0` on such a field (see [Google SecOps limitations](limitations.md)).
 
 ## Processing Pipelines
 

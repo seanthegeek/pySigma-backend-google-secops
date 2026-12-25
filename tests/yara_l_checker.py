@@ -1,8 +1,8 @@
 """Check that a YARA-L rule is put together correctly, by reading its text.
 
-rule_problems() reads a whole rule without the backend's code and returns what is wrong with it, one line of text for
-each problem. The checks come from Google's pages on the sections of a rule
-(https://docs.cloud.google.com/chronicle/docs/yara-l/events-syntax and its neighbors) and from what compiled on a
+rule_problems() reads a whole rule and returns what is wrong with it, one line of text for each problem. The only code
+of this package it uses is is_repeated(), for "all" and "any". The checks come from Google's pages on the sections of a
+rule (https://docs.cloud.google.com/chronicle/docs/yara-l/events-syntax and its neighbors) and from what compiled on a
 tenant (#55):
 
 - the sections are meta:, events:, match:, outcome: and condition:, in that order, and each of them has lines. match:
@@ -22,7 +22,7 @@ tenant (#55):
 - "all" and "any" are written only in events:, right before a field that can hold several values ("any and all operators
   are only compatible with repeated fields (not scalar fields)",
   https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields; #55). Which fields those are comes from the
-  bundled UDM field schema;
+  bundled UDM field schema. A missing "all" or "any" isn't reported;
 - there are at most 20 outcome variables, and in a rule with a match: section each is an aggregation;
 - numbers in outcome: and condition: are whole (#55, T5 and C5).
 

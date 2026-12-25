@@ -8,7 +8,9 @@ on a Google SecOps tenant a quoted value and a regular expression on a numeric f
 ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55),
 [#83](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/83)). So on a numeric field the backend
 writes every condition as `field <operator> <number>`, never quoted, never a regular expression and never with
-`nocase`.
+`nocase`. In YARA-L, a condition on a numeric or boolean
+[field that can hold several values](usage.md#fields-that-can-hold-several-values) can also have `all` in front of the
+field name.
 
 | Rule | Query (`prepend_metadata=False`) |
 | --- | --- |

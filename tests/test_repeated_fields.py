@@ -5,7 +5,7 @@ network.dns.questions.name, because an event can have several questions. A YARA-
 on one value at a time, so $event1.target.ip != "A" also finds an event that has A and another address, which a test on
 a SecOps tenant confirmed (#55). Sigma's "not" means that no value is A, so the backend writes "all" in front of the
 field name, and for null "all" too, which then means that no value is set
-(https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields). A UDM search has no "all" and its != already
+(https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields). UDM search rejects "all", and its != already
 means that no value matches (#55), so the default format has neither word.
 
 The expected text is written out here, and the queries are also compared with the rules' meaning on events that hold
@@ -14,6 +14,7 @@ lists (tests/query_oracle.py), for the rules below and for random ones (tests/ra
 
 import copy
 import itertools
+import random
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +29,7 @@ from sigma.processing.transformations import QueryExpressionPlaceholderTransform
 from sigma.rule import SigmaRule
 from tests.correlation_helpers import collection, correlation, expected_rule, new_backend
 from tests.query_oracle import Event, Scalar, UnsupportedQuery, compile_query, disagreements, query_line
-from tests.random_rules import ALIASES, compare_many
+from tests.random_rules import ALIASES, compare_many, compare_rule
 from tests.yara_l_checker import rule_problems
 
 RULE = """
@@ -81,6 +82,7 @@ TEXT_SHAPES: dict[str, tuple[str, str, str]] = {
     ),
     "null": ("{f}: null", '{a}{f} = ""', '{f} != ""'),
     "empty string": ("{f}: ''", '{a}{f} = "" nocase', '{f} != "" nocase'),
+    "cased empty string": ("{f}|cased: ''", '{a}{f} = ""', '{f} != ""'),
     "exists": ("{f}|exists: true", '{f} != ""', '{a}{f} = ""'),
     "not exists": ("{f}|exists: false", '{a}{f} = ""', '{f} != ""'),
     "list": ("{f}: [a, 'b*']", "{f} = /^a$|^b/ nocase", "({a}{f} != /^a$/ nocase AND {a}{f} != /^b/ nocase)"),
@@ -273,7 +275,7 @@ def test_a_condition_on_one_field_doesnt_change_the_next():
     )
 
 
-# A comparison whose range includes 0, which SecOps also reads for a field that isn't set.
+# A comparison that also needs field != 0, because SecOps reads 0 for a field that isn't set.
 
 
 def _refusal(field: str, comparison: str) -> str:
@@ -296,13 +298,13 @@ def _refusal(field: str, comparison: str) -> str:
         ("security_result.risk_score|gte: 0", "not sel", "gte: 0"),
     ],
 )
-def test_a_negated_range_that_includes_0_is_refused(sel: str, condition: str, comparison: str):
+def test_a_negated_comparison_that_also_needs_not_0_is_refused(sel: str, condition: str, comparison: str):
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
         _convert(sel, condition)
     assert str(error.value) == _refusal(sel.partition("|")[0], comparison)
 
 
-def test_a_range_that_includes_0_is_written_when_it_isnt_negated():
+def test_a_comparison_that_also_needs_not_0_is_written_when_it_isnt_negated():
     # Both comparisons are about the same value, so the text is right as it is, also under a double negation.
     f = f"$event1.{NUMBER}"
     for condition in ("sel", "not not sel"):
@@ -460,6 +462,7 @@ MEANING: dict[str, tuple[list[str], list[Scalar]]] = {
             "{f}|re: '^1'",
             "{f}: null",
             "{f}: ''",
+            "{f}|cased: ''",
             "{f}|exists: true",
             "{f}|exists: false",
             "{f}: '*'",
@@ -566,6 +569,23 @@ def test_two_conditions_on_one_field_have_to_match_one_value():
     assert compile_query(_tree_and_line(f"{REPEATED}: a", "not sel and not other")[1]).conflicts == frozenset()
 
 
+def test_two_conditions_of_a_rule_arent_taken_for_one_comparison():
+    # The backend writes f < 5 AND f != 0 for one comparison of the rule, about one value. f = 0 AND f != 0 is two
+    # conditions of the rule, which is #179.
+    f, port = f"$event1.{NUMBER}", "$event1.target.port"
+    detection = {"a": {NUMBER: 0}, "b": {f"{NUMBER}|exists": True}, "condition": "a and b"}
+    rule = {"title": "t", "logsource": {"product": "nosuch"}, "detection": detection}
+    how, differences = compare_rule(rule, random.Random(1), "yara_l", 200)
+    assert how == "one value for two conditions" and differences > 0
+    assert compile_query(f"{f} = 0 AND {f} != 0").conflicts == {NUMBER}
+    assert compile_query(f"{f} > 5 AND {f} != 0").conflicts == {NUMBER}
+    assert compile_query(f"{f} < 5 AND {port} != 0").conflicts == frozenset()
+    for operator in ("<", "<=", ">="):
+        assert compile_query(f"({f} {operator} 5 AND {f} != 0)").conflicts == frozenset()
+    # One written comparison and a second condition.
+    assert compile_query(f"({f} < 5 AND {f} != 0) AND {f} != 0").conflicts == {NUMBER}
+
+
 @pytest.mark.parametrize("output_format", ["default", "yara_l"])
 def test_random_rules_mean_what_their_queries_mean(output_format: str):
     # A larger run: python -c 'from tests.random_rules import compare_many; print(compare_many(7, 50000, "yara_l"))'
@@ -581,7 +601,7 @@ def test_random_rules_mean_what_their_queries_mean(output_format: str):
 @pytest.mark.parametrize(
     ("query", "message"),
     [
-        ('all a.b = "x"', 'UDM search has no "any" or "all" (#55): \'all a.b = "x"\''),
+        ('all a.b = "x"', 'The backend writes no "any" or "all" in a UDM search: \'all a.b = "x"\''),
         (
             '$event1.a.b = "x" AND c.d = "y"',
             'Some fields have an event variable and some don\'t in \'$event1.a.b = "x" AND c.d = "y"\'',
