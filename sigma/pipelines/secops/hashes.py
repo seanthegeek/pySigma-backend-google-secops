@@ -23,7 +23,8 @@ IMPORT_HASH_FIELD = "target.process.file.file_metadata.pe.import_hash"
 IMPHASH = "imphash"
 
 KNOWN_ALGORITHMS = frozenset({"md5", "sha1", "sha256", IMPHASH})
-"""The algorithms a prefix may name, in lower case. Any other ``ALGO=`` prefix is rejected, and so is ``SHA512|``."""
+"""The algorithms a prefix may name, in lower case. A prefix is compared with them in lower case and without ``-``
+and ``_``. Any other ``ALGO=`` prefix is rejected, and so is ``SHA512|``."""
 
 _ALGORITHM_ATTRIBUTE = "_secops_hash_algorithm"
 

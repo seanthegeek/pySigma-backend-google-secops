@@ -99,10 +99,15 @@ def test_a_split_imphash_condition_is_negated_by_de_morgan(condition: str, query
         ("Hashes: 'FOO|abc'", 'hash = "abc" nocase'),
         # Everything up to the last "|" is removed.
         ("Hashes: 'MD5|x|abc'", 'hash = "abc" nocase'),
-        # An ALGO= prefix is ASCII letters and digits only: full-width letters and "_" don't make one, so the value
-        # is kept as it is.
+        # An ALGO= prefix is an ASCII letter or digit, then ASCII letters, digits, "-" and "_": full-width letters, a
+        # "-" or "_" in front and a space don't make one, so the value is kept as it is.
         ("Hashes: '\uff2d\uff24\uff15=abc'", 'hash = "\uff2d\uff24\uff15=abc" nocase'),
-        ("Hashes: 'SHA_256=abc'", 'hash = "SHA_256=abc" nocase'),
+        ("Hashes: '-=abc'", 'hash = "-=abc" nocase'),
+        ("Hashes: '_=abc'", 'hash = "_=abc" nocase'),
+        ("Hashes: '-MD5=abc'", 'hash = "-MD5=abc" nocase'),
+        ("Hashes: 'SHA 256=abc'", 'hash = "SHA 256=abc" nocase'),
+        ("Hashes: 'SHA.256=abc'", 'hash = "SHA.256=abc" nocase'),
+        ("Hashes: 'SHA\uff12=abc'", 'hash = "SHA\uff12=abc" nocase'),
         # #87: a regular expression is left as it is, and written as one.
         ("Hashes|re: 'MD5=[a-f0-9]{32}|x'", "hash = /MD5=[a-f0-9]{32}|x/"),
         # #95: a number, null and exists reach the backend unchanged.
@@ -362,6 +367,130 @@ def test_an_imphash_prefix_is_removed_on_the_import_hash_field(detection: str, l
 )
 @pytest.mark.parametrize("output_format", ["default", "yara_l"])
 def test_another_algorithm_on_the_import_hash_field_is_rejected(detection: str, message: str, output_format: str):
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
+        _convert(detection, output_format=output_format)
+    assert str(error.value) == message
+
+
+def _yara_l_rule(line: str) -> str:
+    return (
+        'rule hash_values {\n  meta:\n    rule_name = "Hash values"\n    status = "test"\n\n  events:\n'
+        '    $event1.metadata.event_type = "PROCESS_LAUNCH"\n'
+        f"    {line}\n\n  condition:\n    $event1\n}}"
+    )
+
+
+def _members(algorithm: str | None, text: str) -> list[str]:
+    """One comparison for each member of hash that holds algorithm's digests, or for every member for None."""
+    return [
+        f"$event1.{member} {text}"
+        for member in HASH_MEMBERS
+        if algorithm is None or member.rsplit(".", 1)[-1] == algorithm
+    ]
+
+
+def _any(algorithm: str | None, text: str) -> str:
+    return "(" + " OR ".join(_members(algorithm, text)) + ")"
+
+
+def _none(algorithm: str | None, text: str) -> str:
+    return " AND ".join(_members(algorithm, text))
+
+
+YARA_L_IMPORT = f"$event1.{IMPORT_HASH}"
+AA = '"aa" nocase'
+
+
+@pytest.mark.parametrize(
+    ("detection", "condition", "default", "yara_l"),
+    [
+        # #176: "-" and "_" in an algorithm name are ignored, with "=" and with "|".
+        ("Hashes: 'SHA-256=abc'", "sel", 'hash = "abc" nocase', _any("sha256", '= "abc" nocase')),
+        ("Hashes: 'sha_256=abc'", "sel", 'hash = "abc" nocase', _any("sha256", '= "abc" nocase')),
+        ("Hashes: 'SHA-256|abc'", "sel", 'hash = "abc" nocase', _any("sha256", '= "abc" nocase')),
+        ("Hashes: 'sha_1|abc'", "sel", 'hash = "abc" nocase', _any("sha1", '= "abc" nocase')),
+        ("Hashes: 'S-H-A-1=abc'", "sel", 'hash = "abc" nocase', _any("sha1", '= "abc" nocase')),
+        ("Hashes: 'M_D_5=abc'", "sel", 'hash = "abc" nocase', _any("md5", '= "abc" nocase')),
+        ("Hashes: 'MD5-=abc'", "sel", 'hash = "abc" nocase', _any("md5", '= "abc" nocase')),
+        ("Hashes: '_MD5_|abc'", "sel", 'hash = "abc" nocase', _any("md5", '= "abc" nocase')),
+        ("Hashes|contains: 'Sha-1=abc'", "sel", "hash = /abc/ nocase", _any("sha1", "= /abc/ nocase")),
+        ("Hashes|contains: 'sha-256|abc'", "sel", "hash = /abc/ nocase", _any("sha256", "= /abc/ nocase")),
+        ("Hashes: 'SHA-256=abc'", "not sel", 'hash != "abc" nocase', _none("sha256", '!= "abc" nocase')),
+        ("Hashes: 'SHA_256|abc'", "not sel", 'hash != "abc" nocase', _none("sha256", '!= "abc" nocase')),
+        # A name that has nothing but "-" before "|" names no algorithm; it is removed, as any other text is.
+        ("Hashes: '-|abc'", "sel", 'hash = "abc" nocase', _any(None, '= "abc" nocase')),
+        (
+            "Hashes: 'IMP-HASH=abc'",
+            "sel",
+            f'{IMPORT_HASH} = "abc" nocase',
+            f'{YARA_L_IMPORT} = "abc" nocase',
+        ),
+        (
+            "Hashes: 'imp_hash|abc'",
+            "sel",
+            f'{IMPORT_HASH} = "abc" nocase',
+            f'{YARA_L_IMPORT} = "abc" nocase',
+        ),
+        (
+            "Hashes: ['SHA-256=aa', 'imp_hash=bb']",
+            "sel",
+            f'(hash = "aa" nocase OR {IMPORT_HASH} = "bb" nocase)',
+            f'({_any("sha256", f"= {AA}")} OR {YARA_L_IMPORT} = "bb" nocase)',
+        ),
+        (
+            "Hashes: ['SHA-256=aa', 'imp_hash=bb']",
+            "not sel",
+            f'hash != "aa" nocase AND {IMPORT_HASH} != "bb" nocase',
+            f'{_none("sha256", f"!= {AA}")} AND {YARA_L_IMPORT} != "bb" nocase',
+        ),
+    ],
+)
+def test_a_hyphen_or_underscore_in_an_algorithm_name_is_ignored(
+    detection: str, condition: str, default: str, yara_l: str
+):
+    assert _convert(detection, condition) == PREFIX + default
+    assert _convert(detection, condition, "yara_l") == _yara_l_rule(yara_l)
+
+
+def _unknown(value: str, name: str) -> str:
+    return (
+        f"The hash value '{value}' names the algorithm '{name}', which the SecOps backend can't search for: UDM "
+        "keeps MD5, SHA1 and SHA256 digests in the hash fields and the import hash (IMPHASH) in "
+        "target.process.file.file_metadata.pe.import_hash"
+    )
+
+
+def _sha512(value: str, name: str) -> str:
+    return (
+        f"The hash value '{value}' names the algorithm '{name}', but the grouped field hash covers only MD5, SHA1 "
+        "and SHA256 fields. To search for SHA-512, write the UDM field that the log source's parser fills, such as "
+        "principal.process.file.sha512"
+    )
+
+
+def _not_an_import_hash(value: str, algorithm: str) -> str:
+    return (
+        f"The hash value '{value}' names the algorithm '{algorithm}', but its field, {IMPORT_HASH}, holds only import "
+        "hashes (IMPHASH)"
+    )
+
+
+@pytest.mark.parametrize("output_format", ["default", "yara_l"])
+@pytest.mark.parametrize(
+    ("detection", "message"),
+    [
+        ("Hashes: 'SHA-512=abc'", _sha512("SHA-512=abc", "SHA-512")),
+        ("Hashes: 'sha_512|abc'", _sha512("sha_512|abc", "sha_512")),
+        ("Imphash: 'SHA-256=abc'", _not_an_import_hash("SHA-256=abc", "SHA256")),
+        ("imphash: 'sha_256|abc'", _not_an_import_hash("sha_256|abc", "SHA256")),
+        ("Hashes: 'SHA3-256=abc'", _unknown("SHA3-256=abc", "SHA3-256")),
+        ("Hashes: 'foo_1=abc'", _unknown("foo_1=abc", "foo_1")),
+        # A name may start with a digit, and may be one character long.
+        ("Hashes: '3DES=abc'", _unknown("3DES=abc", "3DES")),
+        ("Hashes: 'A=abc'", _unknown("A=abc", "A")),
+    ],
+)
+def test_a_name_of_another_algorithm_is_refused(detection: str, message: str, output_format: str):
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
         _convert(detection, output_format=output_format)
     assert str(error.value) == message
