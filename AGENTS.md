@@ -652,15 +652,18 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
 - **Each conversion uses a usable pipeline for its own output format**
   ([#5](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/5)). pySigma's `convert_rule` builds a
   pipeline only when there is none, so `convert_rule` and `convert_correlation_rule` first call `_use_pipeline_for`,
-  which builds one when the format changes. A new method that starts a conversion must call it too.
+  which builds one when the format changes. A new method that calls pySigma's version of either, rather than the
+  backend's own, must call it first too. `convert()` doesn't call it, because it converts each rule through the
+  backend's own two methods.
   - pySigma's `+` detaches the steps it combines and attaches them to the new pipeline, so another conversion can take
     a kept pipeline's steps (two backend objects sharing one `secops_udm_pipeline()`, for example). The backend doesn't
     try to detect that: a kept pipeline takes its steps back at each direct call (`_take_steps_back`). For the rules of
     a collection it doesn't, because `convert()` has just built the pipeline.
   - pySigma reads `last_processing_pipeline` again after a conversion callback, to finish the query. So a conversion
-    that the same backend starts in a callback gets a pipeline of its own, and `_own_pipeline_kept`, which wraps every
-    callback, puts the first conversion's pipeline and its steps back afterwards, also when the callback raises. A new
-    method that passes a callback to pySigma must wrap it too.
+    that the same backend starts in a callback gets a pipeline of its own, and `_own_pipeline_kept`, in which
+    `convert_rule` and `convert_correlation_rule` wrap the callback, puts the first conversion's pipeline and its steps
+    back afterwards, also when the callback raises. A new method that passes a callback to pySigma's version of either
+    must wrap it too. `convert()` passes the callback on as it is, because those two wrap it.
   - A pySigma error raised while the pipeline is built is collected by `convert_rule` and `convert_correlation_rule`
     when `collect_errors` is on. `convert()` raises it, because it builds the pipeline before it starts on a rule.
 - **Negation is written by structure** (see "Negation" under Architecture), and the backend writes `!=` rather than

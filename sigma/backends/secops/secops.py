@@ -551,7 +551,9 @@ _RENAMED_ATTRIBUTE = "_secops_fields_renamed"
 _Step = TypeVar("_Step", bound=ProcessingItemBase)
 _Pipeline = TypeVar("_Pipeline", bound=ProcessingPipeline | None)
 # A function pySigma calls after it writes each query, with the rule, the output format, the index of the condition or
-# query, that condition or query, and the text written so far. The text it returns is used instead.
+# query, that condition or query, and the text written so far, which is None when the condition gave no query. The text
+# it returns is used instead, and None leaves the query out (Backend.convert_rule and _convert_correlation_rule in
+# sigma/conversion/base.py, the same in pySigma 2.4.1 and 2.5.0).
 _ConversionCallback = Callable[[SigmaRule | SigmaCorrelationRule, str | None, int, Any, Any], Any]
 
 # The value of SecOpsBackend.output_format_processing_pipeline. Everything that uses the class shares these pipelines.
@@ -748,8 +750,10 @@ class SecOpsBackend(TextQueryBackend):
     _event_number: int | None = None
     # What convert_correlation_rule worked out for the correlation rule being converted, or None.
     _correlation_plan: _CorrelationPlan | None = None
-    # Whether convert() is running, and whether a conversion callback is. convert() sets the second one to False for its
-    # own conversions, so both describe the innermost of the conversions that are running (_use_pipeline_for).
+    # Whether convert() is running, and whether a conversion callback is. convert() sets the second one to False while
+    # it converts its own rules, also when a callback called it. In a callback of convert(), the first one stays True
+    # for a direct call of convert_rule(), which does no harm: _use_pipeline_for looks at _in_callback first and builds
+    # a pipeline.
     _in_convert: bool = False
     _in_callback: bool = False
 
@@ -789,6 +793,9 @@ class SecOpsBackend(TextQueryBackend):
         Otherwise the pipeline is kept. Its steps may have been taken since the last call, by another backend object
         that shares them or by a failed attempt to build a pipeline, so it takes them back. For the rules of a
         collection convert() has just built the pipeline, also in a callback, so nothing is built or taken back.
+
+        A pipeline assigned by hand to last_processing_pipeline is replaced if its vars["output_format"] isn't this
+        format, because that attribute is pySigma's own working state.
         """
         output_format = output_format or self.default_format
         current = getattr(self, "last_processing_pipeline", None)

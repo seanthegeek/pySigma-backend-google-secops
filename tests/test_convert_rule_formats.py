@@ -13,7 +13,12 @@ from typing import Any
 import pytest
 
 from sigma.backends.secops import SecOpsBackend
-from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaPolicyError, SigmaRuleLocation
+from sigma.exceptions import (
+    SigmaConversionError,
+    SigmaFeatureNotSupportedByBackendError,
+    SigmaPolicyError,
+    SigmaRuleLocation,
+)
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.policy import SigmaPolicy
 from sigma.processing.conditions import LogsourceCondition, RuleProcessingStateCondition
@@ -189,14 +194,24 @@ def test_default_conversion_between_a_base_rule_and_its_correlation_rule() -> No
     assert backend.convert_correlation_rule(correlation_of(rules), "yara_l") == [CORRELATED]
 
 
-@pytest.mark.parametrize("output_format", ["default", "yara_l"])
-def test_calls_in_one_format_share_a_pipeline(output_format: str) -> None:
+@pytest.mark.parametrize("output_format", [None, "default", "yara_l"])
+def test_calls_in_one_format_share_a_pipeline(output_format: str | None) -> None:
     backend = counting_backend()
     backend.convert_rule(process_rule(), output_format)
     pipeline = backend.last_processing_pipeline
     assert backend.convert_rule(process_rule(), output_format) == EXPECTED[output_format]
     assert backend.last_processing_pipeline is pipeline
-    assert backend.built == [output_format]
+    assert backend.built == [output_format or "default"]
+
+
+def test_convert_passes_the_correlation_method_on() -> None:
+    with pytest.raises(SigmaConversionError) as raised:
+        new_backend().convert(collection(*BASE_AND_CORRELATION), "yara_l", correlation_method="nope")
+    # str() of the error adds the whole rule.
+    assert raised.value.args == ("Correlation method 'nope' is not supported by backend 'Google SecOps UDM backend'.",)
+    assert new_backend().convert(collection(*BASE_AND_CORRELATION), "yara_l", correlation_method="default") == [
+        CORRELATED
+    ]
 
 
 @pytest.mark.parametrize("output_format", ["default", "yara_l"])
@@ -494,6 +509,29 @@ def test_a_callback_can_convert_again_after_a_conversion_in_it_failed(output_for
     assert results == [ELSEWHERE_EXPECTED[output_format]]
 
 
+def test_a_callback_can_convert_again_after_a_conversion_in_it_had_a_callback() -> None:
+    pipeline = noting_pipeline()
+    first, second = CheckedBackend(pipeline), CheckedBackend(pipeline)
+    inner_queries: list[str] = []
+    results: list[list[str]] = []
+
+    def inner_callback(rule: Any, output_format: str | None, index: int, condition: Any, query: Any) -> Any:
+        inner_queries.append(query)
+        return query
+
+    def callback(rule: Any, output_format: str | None, index: int, condition: Any, query: Any) -> Any:
+        results.append(first.convert_rule(fresh_rule(ELSEWHERE), "default", inner_callback))
+        # The second backend takes the steps of the first one's pipeline, and sets the state for a Windows rule.
+        results.append(second.convert_rule(process_rule(), "default"))
+        # The outer callback is still running, although the inner one has ended, so this gets its own pipeline too.
+        results.append(first.convert_rule(fresh_rule(ELSEWHERE), "default"))
+        return query
+
+    assert first.convert(collection(PROCESS), "default", callback=callback) == NOTED["default"]
+    assert results == [ELSEWHERE_EXPECTED["default"], NOTED["default"], ELSEWHERE_EXPECTED["default"]]
+    assert inner_queries == ELSEWHERE_EXPECTED["default"]
+
+
 def test_convert_in_a_callback_builds_one_pipeline_for_its_rules() -> None:
     backend = counting_backend()
     results: list[list[str]] = []
@@ -571,6 +609,42 @@ def test_an_error_while_building_the_pipeline_is_raised_without_collect_errors(b
     assert str(raised.value) == f"{POLICY_ERROR} in {LOCATION}"
     assert backend.errors == []
     assert backend.convert_rule(process_rule()) == [SEARCH]
+
+
+def located_correlation_rule() -> Any:
+    rules = collection(*BASE_AND_CORRELATION)
+    rules.resolve_rule_references()
+    rule = correlation_of(rules)
+    rule.source = LOCATION
+    return rule
+
+
+@pytest.mark.parametrize("before", [False, True])
+def test_an_error_while_building_the_pipeline_of_a_correlation_rule_is_collected_once(before: bool) -> None:
+    backend = unbuildable_backend(collect_errors=True)
+    if before:
+        assert backend.convert_rule(process_rule()) == [SEARCH]
+    rule = located_correlation_rule()
+    assert backend.convert_correlation_rule(rule, "yara_l") == []
+    [(refused, error)] = backend.errors
+    assert refused is rule
+    assert isinstance(error, SigmaPolicyError)
+    assert error.source is LOCATION
+    assert str(error) == f"{POLICY_ERROR} in {LOCATION}"
+
+
+@pytest.mark.parametrize("before", [False, True])
+def test_an_error_while_building_the_pipeline_of_a_correlation_rule_is_raised_without_collect_errors(
+    before: bool,
+) -> None:
+    backend = unbuildable_backend(collect_errors=False)
+    if before:
+        assert backend.convert_rule(process_rule()) == [SEARCH]
+    with pytest.raises(SigmaPolicyError) as raised:
+        backend.convert_correlation_rule(located_correlation_rule(), "yara_l")
+    assert raised.value.source is LOCATION
+    assert str(raised.value) == f"{POLICY_ERROR} in {LOCATION}"
+    assert backend.errors == []
 
 
 @pytest.mark.parametrize("collect_errors", [False, True])
