@@ -35,6 +35,30 @@ Microsoft's [Sysmon page](https://learn.microsoft.com/en-us/sysinternals/downloa
 Google's page maps Sysmon EventIDs 13 and 14 (value set, key and value rename) to `REGISTRY_MODIFICATION`. Treat these
 two as unverified until a SecOps tenant confirms them ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)).
 
+## Initiated
+
+Sysmon's `Initiated` field says whether the process opened the network connection. The pipeline maps it to
+`network.direction`, an [enum field](enum-fields.md), and turns its values into that field's names:
+
+| Rule | Query (`prepend_metadata=False`) |
+| --- | --- |
+| `Initiated: true` or `Initiated: 'TRUE'` | `network.direction = "OUTBOUND"` |
+| `Initiated: false` | `network.direction = "INBOUND"` |
+
+- `true` and `false` can be written with or without quotes, in any case
+  ([#89](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/89)). With the `cased` modifier or as a
+  `|re` pattern, the quoted text `true` or `false` must be in lower case.
+- `Inbound`, `Outbound` and `Broadcast` are accepted too.
+- A rule that writes `network.direction` directly gets the same values. A boolean on any other enum field is an error.
+- Any other value is treated as on any [enum field](enum-fields.md).
+
+**On Sysmon logs the result may not match what the rule means.** Google's
+[WINDOWS_SYSMON parser](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon) page
+says it stores `Initiated` in `additional.fields[Initiated]`, and sets `network.direction` to `OUTBOUND` for every
+event 3 (network connection). By that page, `Initiated: false` finds nothing on Sysmon logs, and `Initiated: true` also
+finds incoming connections ([#109](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/109)). This
+comes from the page and hasn't been checked on a tenant.
+
 ## IntegrityLevel
 
 UDM stores a process's integrity level as a number, the RID (the last part of the level's SID), in

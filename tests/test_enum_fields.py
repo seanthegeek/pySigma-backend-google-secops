@@ -4,7 +4,8 @@ SecOps rejects a regular expression on an enum field in UDM search and YARA-L (#
 backend matches the rule's value against the field's names and writes the names it matches as = comparisons: one
 name as field = "NAME", several as (field = "A" OR field = "B"), and negated as field != "A" AND field != "B". A
 plain value matches a name ignoring case, for ASCII text only (#77); a value that matches no name, and a value type
-other than strings, regular expressions, null and exists, is rejected.
+other than strings, regular expressions, null and exists, is rejected. The one exception is a boolean on
+network.direction (Sysmon's Initiated), which the pipeline turns into a name before the backend sees it (#89).
 
 Every expected query below is compared whole, in both output formats and under four conditions.
 """
@@ -18,8 +19,10 @@ from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaRuleLocation
 from sigma.pipelines.secops import secops_udm_pipeline
+from sigma.pipelines.secops.transformations import ConvertEnumValueTransformation
 from sigma.policy import SigmaPolicy
 from sigma.policy.profiles import TrustedPolicy
+from sigma.types import SigmaString
 from tests.query_oracle import query_line
 
 FORMATS = pytest.mark.parametrize("output_format", ["default", "yara_l"])
@@ -156,8 +159,24 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
     "list": ("Protocol: [tcp, udp]", _one_of(PROTOCOL, "TCP", "UDP")),
     # |windash expands a value with a dash into several; a value without one expands into itself.
     "windash": ("Protocol|windash: tcp", _one_of(PROTOCOL, "TCP")),
-    # Initiated is mapped to network.direction, and the pipeline turns 'true' into OUTBOUND.
+    # Initiated is mapped to network.direction, and the pipeline turns true into OUTBOUND and false into INBOUND,
+    # written as a YAML boolean or as a string in any case (#89).
+    "Initiated true": ("Initiated: true", _one_of(DIRECTION, "OUTBOUND")),
+    "Initiated false": ("Initiated: false", _one_of(DIRECTION, "INBOUND")),
+    "Initiated both booleans": ("Initiated: [true, false]", _one_of(DIRECTION, "OUTBOUND", "INBOUND")),
+    "Initiated boolean and string": ("Initiated: [true, 'true']", _one_of(DIRECTION, "OUTBOUND", "OUTBOUND")),
+    "Initiated neq": (
+        "Initiated|neq: true",
+        (f'{DIRECTION} != "OUTBOUND"', f'{DIRECTION} = "OUTBOUND"'),
+    ),
+    "boolean on the raw direction field": ("network.direction: false", _one_of(DIRECTION, "INBOUND")),
     "Initiated string": ("Initiated: 'true'", _one_of(DIRECTION, "OUTBOUND")),
+    "Initiated capitalized string": ("Initiated: 'True'", _one_of(DIRECTION, "OUTBOUND")),
+    "Initiated upper case string": ("Initiated: 'FALSE'", _one_of(DIRECTION, "INBOUND")),
+    "Initiated cased string": ("Initiated|cased: 'true'", _one_of(DIRECTION, "OUTBOUND")),
+    "Initiated re": ("Initiated|re: 'true'", _one_of(DIRECTION, "OUTBOUND")),
+    # A |windash expansion isn't looked up; the backend matches its value with the names.
+    "Initiated windash": ("Initiated|windash: Outbound", _one_of(DIRECTION, "OUTBOUND")),
     "Initiated lower case name": ("Initiated: outbound", _one_of(DIRECTION, "OUTBOUND")),
     # A UDM field name used directly, not through the pipeline's Sigma field mappings.
     "raw UDM field": ("network.ip_protocol: udp", _one_of(PROTOCOL, "UDP")),
@@ -223,6 +242,13 @@ def test_all_modifier_joins_the_values_with_and(condition: str, output_format: s
     assert _convert("Protocol|all: ['icmp*', '*6']", condition, output_format) == _expected(expected, output_format)
 
 
+def test_a_plain_string_is_looked_up_ignoring_case() -> None:
+    # The backend also ignores case when it matches names, so only the pipeline's own result shows the lookup.
+    result = ConvertEnumValueTransformation().apply_value(DIRECTION, SigmaString("oUTBOUND"))
+    assert isinstance(result, SigmaString)
+    assert result.to_plain() == "OUTBOUND"
+
+
 def test_yara_l_query_for_several_names_in_full() -> None:
     # One case written out without the helpers above.
     assert _convert("Protocol|re: '^IP|^PIM'", "other or not sel", "yara_l") == (
@@ -284,7 +310,16 @@ REJECTED: dict[str, tuple[str, str]] = {
     "number": ("Protocol: 6", _rejected_type("SigmaNumber")),
     "comparison": ("Protocol|gt: 5", _rejected_type("SigmaCompareExpression")),
     "cidr": ("Protocol|cidr: 10.0.0.0/8", _rejected_type("SigmaCIDRExpression")),
-    "boolean": ("Initiated: true", _rejected_type("SigmaBool", DIRECTION)),
+    "boolean": ("Protocol: true", _rejected_type("SigmaBool")),
+    # On network.direction, |cased needs the exact text, and a wildcard matches names only, not "true".
+    "cased upper case Initiated": (
+        "Initiated|cased: 'TRUE'",
+        _no_match("Value 'TRUE' (case-sensitive)", DIRECTION),
+    ),
+    "wildcard Initiated": ("Initiated: 'tru*'", _no_match("Value 'tru*'", DIRECTION)),
+    "Initiated comparison": ("Initiated|gt: 5", _rejected_type("SigmaCompareExpression", DIRECTION)),
+    "Initiated cidr": ("Initiated|cidr: 10.0.0.0/8", _rejected_type("SigmaCIDRExpression", DIRECTION)),
+    "Initiated field reference": ("Initiated|fieldref: User", _rejected_type("SigmaFieldReference", DIRECTION)),
     "field reference": ("Protocol|fieldref: User", _rejected_type("SigmaFieldReference")),
     "timestamp part": ("Protocol|hour: 3", "The SecOps backend doesn't support the timestamp modifier |hour"),
 }

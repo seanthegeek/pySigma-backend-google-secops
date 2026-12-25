@@ -21,6 +21,8 @@ from sigma.processing.transformations.base import (
 from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaRule
 from sigma.types import (
     Placeholder,
+    SigmaBool,
+    SigmaCasedString,
     SigmaExpansion,
     SigmaNumber,
     SigmaRegularExpression,
@@ -387,7 +389,23 @@ class ConvertEnumValueTransformation(ValueTransformation):
                 self.processing_item_applied(detection_item)
 
     def apply_value(self, field: str, val: SigmaType) -> SigmaType:
-        return SigmaString(enum_mappings.get(field, {}).get(val.to_plain(), None)) or val
+        """
+        Return the name enum_mappings gives val on this field, or val itself when it gives none.
+
+        A boolean is looked up as "true" or "false" (#89) and a plain string ignoring case, as Sigma compares strings.
+        A |cased string and a |re pattern are looked up by their exact text. Any other type isn't looked up: the
+        backend writes it or refuses it.
+        """
+        names = enum_mappings.get(field, {})
+        if isinstance(val, SigmaBool):
+            name = names.get("true" if val.boolean else "false")
+        elif isinstance(val, (SigmaCasedString, SigmaRegularExpression)):
+            name = names.get(val.to_plain())
+        elif isinstance(val, SigmaString):
+            name = {key.lower(): value for key, value in names.items()}.get(val.to_plain().lower())
+        else:
+            return val
+        return val if name is None else SigmaString(name)
 
 
 @dataclass

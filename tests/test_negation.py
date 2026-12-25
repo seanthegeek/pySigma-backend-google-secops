@@ -896,8 +896,8 @@ NEGATED_BY_SHAPE: dict[type, str] = {
 # The backend rejects timestamp parts before writing a number (#64). None of these go through _unsupported.
 # Check each writer's full message and the error type sigma-cli needs to skip the rule with -s.
 REJECTED: dict[type, tuple[str, str]] = {
-    # Initiated maps to network.direction, an enum field, which rejects a boolean with its own message
-    # (tests/test_enum_fields.py), so a string field is used here.
+    # A boolean on an enum field is rejected with that writer's own message, or on network.direction turned into a
+    # name by the pipeline (tests/test_enum_fields.py), so a string field is used here.
     SigmaBool: ("Image: true", "Boolean value True not supported by the backend."),
     SigmaFieldReference: ("Image|fieldref: User", "Field reference expression is not supported by backend."),
     SigmaTimestampPart: ("DestinationPort|hour: 3", "The SecOps backend doesn't support the timestamp modifier |hour"),
