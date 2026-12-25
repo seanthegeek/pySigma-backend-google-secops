@@ -1,6 +1,8 @@
-"""One backend object converting to one output format and then another (#5).
+"""One backend object converting to one output format and then another, and backends sharing a pipeline (#5).
 
 pySigma's convert_rule builds a pipeline only when there is none, so the backend rebuilds it when the format changes.
+pySigma's + moves the steps it combines to the new pipeline, so the backend also rebuilds a pipeline whose steps another
+conversion has taken.
 """
 
 from typing import Any
@@ -10,11 +12,16 @@ import pytest
 from sigma.backends.secops import SecOpsBackend
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 from sigma.pipelines.secops import secops_udm_pipeline
+from sigma.processing.conditions import LogsourceCondition, RuleProcessingStateCondition
+from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline, QueryPostprocessingItem
+from sigma.processing.postprocessing import EmbedQueryTransformation
+from sigma.processing.transformations import FieldMappingTransformation, SetStateTransformation
 from sigma.rule import SigmaRule
 from tests.correlation_helpers import (
     PROCESS,
     PROCESS_QUERY,
     PROCESS_TYPES,
+    CheckedBackend,
     collection,
     correlation,
     correlation_of,
@@ -49,6 +56,52 @@ detection:
   sel: {'network.dns.questions.type|lt': 5}
   condition: not sel
 """
+# Two rules for a caller's step that works only on Windows rules.
+WINDOWS = """
+title: On Windows
+logsource: {category: process_creation, product: windows}
+detection:
+  sel: {metadata.description: h}
+  condition: sel
+"""
+ELSEWHERE = """
+title: Not Windows
+logsource: {category: test}
+detection:
+  sel: {metadata.description: h}
+  condition: sel
+"""
+WINDOWS_EXPECTED = {
+    "default": ['metadata.event_type = "PROCESS_LAUNCH" AND principal.hostname = "h" nocase'],
+    "yara_l": [
+        """rule on_windows {
+  meta:
+    rule_name = "On Windows"
+
+  events:
+    $event1.metadata.event_type = "PROCESS_LAUNCH"
+    $event1.principal.hostname = "h" nocase
+
+  condition:
+    $event1
+}"""
+    ],
+}
+ELSEWHERE_EXPECTED = {
+    "default": ['metadata.description = "h" nocase'],
+    "yara_l": [
+        """rule not_windows {
+  meta:
+    rule_name = "Not Windows"
+
+  events:
+    $event1.metadata.description = "h" nocase
+
+  condition:
+    $event1
+}"""
+    ],
+}
 
 
 class CountingBackend(SecOpsBackend):
@@ -67,11 +120,34 @@ def counting_backend() -> CountingBackend:
     return backend
 
 
-def process_rule() -> Any:
+def fresh_rule(text: str) -> Any:
     """A freshly loaded rule, because a pipeline changes the rules it converts."""
-    [rule] = collection(PROCESS).rules
+    [rule] = collection(text).rules
     assert isinstance(rule, SigmaRule)
     return rule
+
+
+def process_rule() -> Any:
+    return fresh_rule(PROCESS)
+
+
+def windows_state() -> ProcessingPipeline:
+    """A caller's step that notes in the pipeline's state that a rule is for Windows."""
+    return ProcessingPipeline(
+        items=[
+            ProcessingItem(
+                SetStateTransformation("os", "windows"), rule_conditions=[LogsourceCondition(product="windows")]
+            )
+        ]
+    )
+
+
+def windows_mapping() -> ProcessingPipeline:
+    """A caller's steps that rename a field in Windows rules, using the state windows_state() sets."""
+    mapping = FieldMappingTransformation({"metadata.description": "principal.hostname"})
+    return windows_state() + ProcessingPipeline(
+        items=[ProcessingItem(mapping, rule_conditions=[RuleProcessingStateCondition("os", "windows")])]
+    )
 
 
 @pytest.mark.parametrize(
@@ -155,3 +231,63 @@ def test_unknown_output_format_in_convert_leaves_the_backend_usable() -> None:
     with pytest.raises(KeyError, match="nope"):
         backend.convert(collection(PROCESS), "nope")
     assert backend.convert_rule(process_rule(), "yara_l") == [RULE]
+
+
+@pytest.mark.parametrize(
+    "formats",
+    [("default", "yara_l", "default", "yara_l"), ("yara_l", "default", "yara_l", "default")],
+)
+def test_backends_sharing_a_pipeline_take_turns_between_formats(formats: tuple[str, ...]) -> None:
+    pipeline = secops_udm_pipeline()
+    backends = [CheckedBackend(pipeline), CheckedBackend(pipeline)]
+    for turn, output_format in enumerate(formats * 2):
+        # a, b, a, b, then b, a, b, a, so that each backend converts to both formats.
+        backend = backends[(turn + turn // len(formats)) % 2]
+        assert backend.convert_rule(process_rule(), output_format) == EXPECTED[output_format]
+
+
+@pytest.mark.parametrize("output_format", ["default", "yara_l"])
+def test_backends_sharing_a_callers_steps_take_turns_in_one_format(output_format: str) -> None:
+    pipeline = windows_mapping() + secops_udm_pipeline()
+    first, second = CheckedBackend(pipeline), CheckedBackend(pipeline)
+    windows, elsewhere = WINDOWS_EXPECTED[output_format], ELSEWHERE_EXPECTED[output_format]
+    assert first.convert_rule(fresh_rule(WINDOWS), output_format) == windows
+    assert second.convert_rule(fresh_rule(WINDOWS), output_format) == windows
+    # Left alone, the first backend's steps would still read the state the second one's last rule set.
+    assert first.convert_rule(fresh_rule(ELSEWHERE), output_format) == elsewhere
+    assert second.convert_rule(fresh_rule(ELSEWHERE), output_format) == elsewhere
+    assert first.convert_rule(fresh_rule(WINDOWS), output_format) == windows
+
+
+def test_backends_sharing_only_a_callers_postprocessing_step() -> None:
+    step = QueryPostprocessingItem(
+        EmbedQueryTransformation(suffix=" // Windows"), rule_conditions=[RuleProcessingStateCondition("os", "windows")]
+    )
+    shared = ProcessingPipeline(postprocessing_items=[step])
+    first = CheckedBackend(windows_state() + secops_udm_pipeline() + shared)
+    second = CheckedBackend(secops_udm_pipeline() + shared)
+    assert first.convert_rule(process_rule()) == [SEARCH + " // Windows"]
+    assert second.convert_rule(process_rule()) == [SEARCH]
+    assert first.convert_rule(process_rule()) == [SEARCH + " // Windows"]
+
+
+@pytest.mark.parametrize("between", ["default", "yara_l"])
+def test_another_backend_converts_between_a_base_rule_and_its_correlation_rule(between: str) -> None:
+    pipeline = windows_mapping() + secops_udm_pipeline()
+    first, second = CheckedBackend(pipeline), CheckedBackend(pipeline)
+    base = ELSEWHERE.replace("title: Not Windows", "title: Not Windows\nname: elsewhere")
+    rules = collection(base, correlation(rules="[elsewhere]", group_by="[metadata.description]"))
+    rules.resolve_rule_references()
+    first.convert_rule(rules.rules[0], "yara_l")
+    assert second.convert_rule(fresh_rule(WINDOWS), between) == WINDOWS_EXPECTED[between]
+    # The base rule isn't for Windows, so its group-by field keeps its name.
+    assert first.convert_correlation_rule(correlation_of(rules), "yara_l") == [
+        expected_rule(
+            [
+                '$event1.metadata.description = "h" nocase',
+                "$group_metadata_description = $event1.metadata.description",
+            ],
+            "#event1 >= 10",
+            match="$group_metadata_description over 5m",
+        )
+    ]

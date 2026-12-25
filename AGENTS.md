@@ -379,14 +379,14 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     YARA-L pipeline's own steps after it. An empty part left by a step added after it in an output format pipeline isn't
     covered, a pipeline put in the table in place of one of these has the drop step only if it includes it, and a value
     built in Python and given to a writer method without a pipeline isn't covered either.
-    The class attribute is a plain table, read at each conversion, so a step appended to one of its pipelines, a
-    pipeline assigned into it or a replaced table applies to every backend object that uses the table, whenever the
-    object was created.
+    The class attribute is a plain table, read whenever a pipeline is built (at each `convert()`, and in
+    `convert_rule()` when the format changes or the kept pipeline can't be used), so a step appended to one of its
+    pipelines, a pipeline assigned into it or a replaced table then applies to every backend object that uses the table,
+    whenever the object was created.
     Backends in different threads can't share a step: pySigma's `ProcessingPipeline.__add__`, which combines the
     pipelines for each conversion, detaches each step and attaches it to the combined pipeline, and raises "Pipeline
     for processing item was already set." when another thread attached it in between. So the `init_processing_pipeline`
-    override, which otherwise repeats pySigma's method (except that it looks up the output format's pipeline before
-    it combines any, so an unknown format moves no step), gives each conversion copies of this package's own steps
+    override, which otherwise repeats pySigma's method, gives each conversion copies of this package's own steps
     (`_OWN_STEPS`, recognized by identity), wherever they are in the three pipelines it combines
     (`_own_steps_copied`). `tests/test_output_format_pipelines.py` compares the combined pipeline with the one
     pySigma's method makes. A step that a caller or subclass supplies isn't copied, and neither is a condition someone
@@ -648,11 +648,12 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   on a field whose type in the schema is an enum (see "Enum fields" under Architecture).
 - **Pipelines change the rule objects they convert.** Parse a rule again for each conversion instead of reusing a
   converted `SigmaRule` or `SigmaCollection`.
-- **Each conversion uses the pipeline of its own output format.** pySigma's `convert_rule` builds a pipeline only
-  when there is none, so `_use_pipeline_for` rebuilds it when the format changes, before `convert_rule` and
+- **Each conversion uses a usable pipeline for its own output format.** pySigma's `convert_rule` builds a pipeline
+  only when there is none, so `_use_pipeline_for` rebuilds it when the format changes, before `convert_rule` and
   `convert_correlation_rule` use it
-  ([#5](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/5)). A new method that starts a conversion
-  must call it too.
+  ([#5](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/5)). It also rebuilds it when a step has
+  moved to another pipeline, because pySigma's `+` detaches the steps it combines (two backend objects sharing one
+  `secops_udm_pipeline()`, for example). A new method that starts a conversion must call it too.
 - **Negation is written by structure** (see "Negation" under Architecture), and the backend writes `!=` rather than
   `NOT` wherever it can (see the class docstring). `tests/test_negation.py` pins the output for each value shape
   under each kind of negated condition, and checks each query against the rule on sample events

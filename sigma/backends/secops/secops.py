@@ -600,6 +600,19 @@ def _own_steps_copied(pipeline: _Pipeline) -> _Pipeline:
     return new
 
 
+def _steps_attached(pipeline: ProcessingPipeline) -> bool:
+    """Whether every step of the pipeline is still attached to it.
+
+    A step reads and writes the state of the pipeline it is attached to. pySigma's + detaches the steps of both
+    pipelines and attaches them to the one it makes, so any later combination that reuses a step, such as a conversion
+    by another backend object with the same secops_udm_pipeline(), leaves this pipeline unusable
+    (ProcessingPipeline.__add__, _clear_pipeline and set_pipeline in sigma/processing/pipeline.py, pySigma 2.4.1 and
+    2.5.0).
+    """
+    steps = (*pipeline.items, *pipeline.postprocessing_items, *pipeline.finalizers)
+    return all(step._pipeline is pipeline for step in steps)
+
+
 class SecOpsBackend(TextQueryBackend):
     """Google SecOps UDM backend.
 
@@ -672,7 +685,8 @@ class SecOpsBackend(TextQueryBackend):
         resources.files("sigma.pipelines.secops").joinpath("udm_field_schema.json").read_text(encoding="utf-8")
     )
 
-    # Read at each conversion, so a change to this table or to a pipeline in it also applies to existing backends.
+    # Read whenever a pipeline is built: at each convert(), and in convert_rule() when the format changes or the kept
+    # pipeline can't be used. A change to this table or to a pipeline in it then also applies to existing backends.
     output_format_processing_pipeline: ClassVar[dict[str, ProcessingPipeline]] = _OUTPUT_FORMAT_PIPELINES
 
     requires_pipeline: bool = True
@@ -742,35 +756,31 @@ class SecOpsBackend(TextQueryBackend):
         another thread's conversion attached a step in between, so backends in different threads can't share a step.
         A step a subclass or a caller supplied isn't copied, so everything that uses it shares it.
 
-        The output format's pipeline is looked up before anything is combined. pySigma's + moves the steps of the
-        backend's and caller's pipelines to the new one, so a KeyError for an unknown format raised halfway would
-        leave the pipeline of the last conversion without its steps, and the next conversion in its format would
-        keep it (_use_pipeline_for).
-
         A subclass that overrides this method must call super() (this method), or its backends share this package's
         steps and conversions in different threads can fail.
         """
         output_format = output_format or self.default_format
-        format_pipeline = self.output_format_processing_pipeline[output_format]
         self.last_processing_pipeline = (
             _own_steps_copied(self.backend_processing_pipeline)
             + _own_steps_copied(self.processing_pipeline)
-            + _own_steps_copied(format_pipeline)
+            + _own_steps_copied(self.output_format_processing_pipeline[output_format])
         )
         self.last_processing_pipeline.vars.update({f"backend_{key}": v for key, v in self.backend_options.items()})
         self.last_processing_pipeline.vars["backend"] = self.name
         self.last_processing_pipeline.vars["output_format"] = output_format
 
     def _use_pipeline_for(self, output_format: str | None) -> None:
-        """Make sure the pipeline is the one built for this output format, before a rule is converted (#5).
+        """Make sure the pipeline is usable and built for this output format, before a rule is converted (#5).
 
         pySigma's convert_rule builds a pipeline only when there is none, so without this a call for another format
-        would keep the pipeline of the first. The pipeline is rebuilt when there is none or it was built for another
-        format, and kept otherwise, so convert() still builds it once. An unknown format raises a KeyError.
+        would keep the pipeline of the first. The pipeline is rebuilt when there is none, when it was built for another
+        format, or when one of its steps has since been moved to another pipeline (_steps_attached), which another
+        backend object sharing a pipeline does, and so does a failed rebuild. It is kept otherwise, so convert() still
+        builds it once. An unknown format raises a KeyError.
         """
         output_format = output_format or self.default_format
         current = getattr(self, "last_processing_pipeline", None)
-        if current is None or current.vars.get("output_format") != output_format:
+        if current is None or current.vars.get("output_format") != output_format or not _steps_attached(current):
             self.init_processing_pipeline(output_format)
 
     # Since pySigma 2.4.1, SigmaFeatureNotSupportedByBackendError is also a NotImplementedError, and pySigma raises
