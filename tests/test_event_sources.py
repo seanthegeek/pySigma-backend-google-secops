@@ -281,16 +281,17 @@ def _old_groups(table: dict[str, str]) -> dict[str, str | None]:
     return {name: OLD["event_type_field_groups"].get(event_type) for name, event_type in table.items()}
 
 
-def test_field_group_tables_are_1_0_0_s_with_the_51_changes():
+def test_field_group_tables_are_1_0_0_s_with_the_51_and_68_changes():
     # The field-group tables are 1.0.0's (tests/files/event_types_1_0_0.json), changed only as #51 requires: dns,
     # firewall, proxy and webserver move from the service table to the category table, with their groups, and
-    # apache and nginx, which 1.0.0 found for services in its product table, are services too.
+    # apache and nginx, which 1.0.0 found for services in its product table, are services too. #68 adds the category
+    # registry_rename, which 1.0.0 didn't know, with the registry group.
     old_categories = _old_groups(OLD["categories"])
     old_services = _old_groups(OLD["services"])
     old_products = _old_groups(OLD["products"])
     moved = {name: old_services.pop(name) for name in ("dns", "firewall", "proxy", "webserver")}
     old_services["dns"] = moved["dns"]
-    assert {**old_categories, **moved} == event_types.CATEGORY_FIELD_GROUPS
+    assert {**old_categories, **moved, "registry_rename": "registry"} == event_types.CATEGORY_FIELD_GROUPS
     assert {
         **old_services,
         "apache": old_products["apache"],

@@ -30,7 +30,12 @@ from sigma.types import (
 )
 
 from .errors import InvalidUDMFieldError
-from .event_types import EventSource, field_groups_for_event_types, resolve_event_source
+from .event_types import (
+    EventSource,
+    add_registry_rename_group,
+    field_groups_for_event_types,
+    resolve_event_source,
+)
 from .hashes import IMPHASH, IMPORT_HASH_FIELD, KNOWN_ALGORITHMS, hash_algorithm, with_hash_algorithm
 from .mappings import (
     dns_record_types,
@@ -479,12 +484,13 @@ class SetRuleEventSourceTransformation(PreprocessingTransformation):
             setattr(rule, _OWN_EVENT_TYPES_ATTRIBUTE, own_value)
         if own_value is not None:
             event_types = self._validated_event_types(own_value)
-            # The field groups come from the types themselves, the alphabetically first type's winning (#3).
-            setattr(
-                rule,
-                _EVENT_SOURCE_ATTRIBUTE,
-                EventSource(frozenset(event_types), field_groups_for_event_types(event_types)),
-            )
+            # The field groups come from the types themselves, the alphabetically first type's winning (#3). A rule
+            # that can only match a registry rename gets its group in front (#69). On a second pass the rule's fields
+            # are already renamed, so that group can be missing then, with nothing left for it to map.
+            field_groups = field_groups_for_event_types(event_types)
+            if isinstance(rule, SigmaRule):
+                field_groups = add_registry_rename_group(rule, field_groups)
+            setattr(rule, _EVENT_SOURCE_ATTRIBUTE, EventSource(frozenset(event_types), field_groups))
         else:
             source = getattr(rule, _EVENT_SOURCE_ATTRIBUTE, None)
             if not isinstance(source, EventSource):

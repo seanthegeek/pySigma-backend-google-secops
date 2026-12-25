@@ -120,6 +120,19 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             "ObjectValueName": "target.registry.registry_value_name",
             "NewName": "target.registry.registry_key",
         },
+        # For a rule that can only match a rename (Sysmon EventID 14), in front of `registry` (#68, #69). There
+        # `TargetObject` is the old name and `NewName` the new one, which Google's WINDOWS_SYSMON parser page
+        # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon) stores in different
+        # fields:
+        #   "If the EventID log field value is equal to 14 then, TargetObject log field is mapped to the
+        #   src.registry.registry_key UDM field."
+        #   "If the EventID log field value contain one of the following values: 12 13 then, TargetObject log field is
+        #   mapped to the target.registry.registry_key UDM field."
+        #   "If the EventID log field value is equal to 14 then, NewName log field is mapped to the
+        #   target.registry.registry_key UDM field."
+        "registry_rename": {
+            "TargetObject": "src.registry.registry_key",
+        },
     }
 
 

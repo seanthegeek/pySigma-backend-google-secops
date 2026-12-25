@@ -11,9 +11,9 @@ Field mappings are chosen as in version 1.0.0, apart from the changes the [chang
    its field mappings whatever its filter. If that finds none, `EventID` items inside a list of maps in those sections
    count.
 
-The groups are `process`, `file`, `network`, `registry`, `authentication` and `common`, from `mappings.py`. A group
-maps Sigma field names to UDM fields for that kind of event, and the common mappings (shared by every kind) are
-applied to the fields the group doesn't map. "common only" means the rule has no group of its own.
+The groups are `process`, `file`, `network`, `registry`, `registry_rename`, `authentication` and `common`, from
+`mappings.py`. A group maps Sigma field names to UDM fields for that kind of event, and the common mappings (shared by
+every kind) are applied to the fields the group doesn't map. "common only" means the rule has no group of its own.
 The `metadata.event_type` filter and the rule's `event_types` key are explained on [Event types](event-types.md).
 
 When several EventIDs have different groups, the groups are merged. Where two groups map the same Sigma field
@@ -21,6 +21,27 @@ differently, the first of `file`, `network`, `process`, `registry`, `common` and
 order this fork's `main` used: it sorted the event types by name and let the first win. (Version 1.0.0 merged them in
 an order that changed with Python's string hashing.) For a rule's own `event_types`, the group of the alphabetically
 first type wins.
+
+## Registry renames
+
+Sysmon EventID 14 records a registry key or value being renamed, from `TargetObject` to `NewName`. Google's
+[WINDOWS_SYSMON parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)
+stores `TargetObject` in `src.registry.registry_key` for EventID 14 and in `target.registry.registry_key` for EventIDs
+12 and 13, and stores `NewName` in `target.registry.registry_key`.
+
+So in a rule that has the `registry` mappings and can only match a rename, `TargetObject` maps to
+`src.registry.registry_key`. The `registry_rename` group holds that one mapping and goes in front of the others. A rule
+can only match a rename when any of these holds:
+
+- its category is `registry_rename`;
+- its condition requires `EventID: 14` and no other ID;
+- its condition requires `EventType: RenameKey` and no other type.
+
+"Requires" means every event the rule matches has that value: `EventID: [13, 14]`, or `EventID: 14` in only one branch
+of an `or`, doesn't count. Every other registry rule, including a `registry_event` rule that covers EventIDs 12, 13 and
+14 together, maps `TargetObject` to `target.registry.registry_key` (see [Limitations](limitations.md)).
+
+## Tables
 
 | Category, service or product | Field mappings |
 | --- | --- |
@@ -37,6 +58,7 @@ first type wins.
 | `category: registry_delete` | `registry` |
 | `category: registry_set` | `registry` |
 | `category: registry_event` | `registry` |
+| `category: registry_rename` | `registry` |
 | `category: network_connection` | `network` |
 | `category: dns_query` | `network` |
 | `category: create_remote_thread` | `process` |

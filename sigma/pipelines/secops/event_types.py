@@ -26,8 +26,10 @@ the other:
   before this module (the same lookup as AttackIQ's 1.0.0, with the groups merged in sorted order, #3), from the
   `*_FIELD_GROUPS` tables below, which are 1.0.0's tables. It changes that choice only where an issue requires it:
   #51 (a name is only looked up among names of its own kind, and `firewall`, `proxy` and `webserver` are categories,
-  not services) and #20 (event IDs inside a list of maps are read when the rule has no others). The filter decision
-  never removes field mappings. `tests/test_event_sources_1_0_0.py` checks both against a copy of 1.0.0's tables.
+  not services), #20 (event IDs inside a list of maps are read when the rule has no others), and #68 and #69 (a rule
+  that can only match a registry rename, Sysmon event 14, gets the `registry_rename` group in front of its others,
+  and `category: registry_rename` is known). The filter decision never removes field mappings.
+  `tests/test_event_sources_1_0_0.py` checks both against a copy of 1.0.0's tables.
 
 `resolve_event_source` returns both. A rule's own top-level `event_types` value replaces them (see
 `SetRuleEventSourceTransformation` in `transformations.py`).
@@ -329,12 +331,12 @@ def _load_winevtlog_event_types() -> dict[str, dict[str, frozenset[str]]]:
 WINEVTLOG_EVENT_TYPES: dict[str, dict[str, frozenset[str]]] = _load_winevtlog_event_types()
 
 # ---------------------------------------------------------------------------------------------------------------------
-# The field mappings: 1.0.0's choice, with the changes #51 and #20 require.
+# The field mappings: 1.0.0's choice, with the changes #51, #20, #68 and #69 require.
 # ---------------------------------------------------------------------------------------------------------------------
 
 # The field group of each category, service, product and event ID that 1.0.0 knew: the group of the event type it
 # gave each one (comments). `None` means 1.0.0 knew the name but its type has no group, so only the common mappings
-# apply; a known name still ends the search, as in 1.0.0.
+# apply; a known name still ends the search, as in 1.0.0. `registry_rename` is the one name here that 1.0.0 didn't know.
 CATEGORY_FIELD_GROUPS: dict[str, str | None] = {
     "process_creation": "process",  # PROCESS_LAUNCH
     "process_access": "process",  # PROCESS_OPEN
@@ -349,6 +351,7 @@ CATEGORY_FIELD_GROUPS: dict[str, str | None] = {
     "registry_delete": "registry",  # REGISTRY_DELETION
     "registry_set": "registry",  # REGISTRY_MODIFICATION
     "registry_event": "registry",  # REGISTRY_UNCATEGORIZED
+    "registry_rename": "registry",  # Not in 1.0.0 (#68).
     "network_connection": "network",  # NETWORK_CONNECTION
     "dns_query": "network",  # NETWORK_DNS
     "create_remote_thread": "process",  # PROCESS_INJECTION
@@ -688,9 +691,37 @@ def _mapping_event_ids(rule: SigmaRule) -> list[str]:
     return found
 
 
+def _requires_only(rule: SigmaRule, field: str, value: str, *, ascii_only: bool = False) -> bool:
+    """Whether the rule's condition requires `field` to be `value` and nothing else (`pinned_values`). The condition is
+    read only when a section mentions the field."""
+    if not any(_mentions_field(detection, frozenset({field})) for detection in rule.detection.detections.values()):
+        return False
+    return pinned_values(rule, field, ascii_only=ascii_only) == {value}
+
+
+def add_registry_rename_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
+    """Put the `registry_rename` group in front of `field_groups` when they include `registry` and the rule can only
+    match a registry rename: its category is `registry_rename`, or its condition requires `EventID: 14` and no other
+    ID, or `EventType: RenameKey` and no other type (#68, #69). The first group wins, so `TargetObject`, the old name
+    of a rename, maps to `src.registry.registry_key`."""
+    if "registry" in field_groups and (
+        rule.logsource.category == "registry_rename"
+        or _requires_only(rule, "EventID", "14")
+        or _requires_only(rule, "EventType", "renamekey", ascii_only=True)
+    ):
+        return ("registry_rename", *field_groups)
+    return field_groups
+
+
 def resolve_field_groups(rule: SigmaRule) -> tuple[str, ...]:
-    """Return the field groups for a rule's field mappings, chosen as 1.0.0 chose them except where #51 and #20 require
-    otherwise.
+    """Return the field groups for a rule's field mappings: those of `_log_source_field_groups`, with `registry_rename`
+    in front for a rule that can only match a registry rename (`add_registry_rename_group`)."""
+    return add_registry_rename_group(rule, _log_source_field_groups(rule))
+
+
+def _log_source_field_groups(rule: SigmaRule) -> tuple[str, ...]:
+    """The field groups from the log source or the event IDs, chosen as 1.0.0 chose them except where #51, #20 and #68
+    require otherwise.
 
     The log source's category, service and product are looked up in that order, each among names of its own kind
     (#51). If none is known, the event IDs that `_mapping_event_ids` finds give the groups, merged in

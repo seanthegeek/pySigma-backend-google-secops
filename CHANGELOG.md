@@ -593,9 +593,9 @@ by AttackIQ as `pysigma-backend-secops`.
   - **Field mappings are chosen separately from the filter, with 1.0.0's lookup**, so a rule that no longer gets a filter
     keeps its field mappings. They come from the log source's category, service or product, or else from the
     `EventID` values of sections whose names start with `sel`, with 1.0.0's tables, and the field groups of several
-    event IDs are merged in sorted order (see #3 above). The only changes are those #51 and #20 below require. A test
-    checks every log source and event-ID combination 1.0.0 knew, and partly known, unknown, `or`-joined and random
-    sets of event IDs, against a copy of 1.0.0's tables.
+    event IDs are merged in sorted order (see #3 above). The only changes are those #51, #20, #68 and #69 below
+    require. A test checks every log source and event-ID combination 1.0.0 knew, and partly known, unknown,
+    `or`-joined and random sets of event IDs, against a copy of 1.0.0's tables.
 
   In SigmaHQ's rules (commit 9688134), 231 rules change in each output format, all only in the event-type filter:
   163 `file_event` rules, 32 `registry_event` rules, 18 Security 4697 rules, 10 Linux and macOS `file_event` rules,
@@ -700,6 +700,15 @@ by AttackIQ as `pysigma-backend-secops`.
   rule and converts the rest
   ([#107](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/107)). The error is
   `InvalidUDMFieldError`, a `SigmaTransformationError`.
+- Registry rename rules (Sysmon event 14) convert, and look for the old name where Google stores it. `category:
+  registry_rename` had no registry field mappings, so a rule for it that used `TargetObject` or `NewName` failed with
+  `InvalidUDMFieldError` ([#68](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/68)), and
+  `TargetObject` was always written as `target.registry.registry_key`, the field of the new name on a rename
+  ([#69](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/69)). In a rule that can only match a
+  rename (that category, or a condition that requires `EventID: 14` alone or `EventType: RenameKey` alone),
+  `TargetObject` is `src.registry.registry_key`. A `registry_event` rule that can also match other events keeps
+  `target.registry.registry_key`; see
+  [Limitations](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/limitations.md).
 
 ### Added
 
