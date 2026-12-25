@@ -742,18 +742,36 @@ class SecOpsBackend(TextQueryBackend):
         another thread's conversion attached a step in between, so backends in different threads can't share a step.
         A step a subclass or a caller supplied isn't copied, so everything that uses it shares it.
 
+        The output format's pipeline is looked up before anything is combined. pySigma's + moves the steps of the
+        backend's and caller's pipelines to the new one, so a KeyError for an unknown format raised halfway would
+        leave the pipeline of the last conversion without its steps, and the next conversion in its format would
+        keep it (_use_pipeline_for).
+
         A subclass that overrides this method must call super() (this method), or its backends share this package's
         steps and conversions in different threads can fail.
         """
         output_format = output_format or self.default_format
+        format_pipeline = self.output_format_processing_pipeline[output_format]
         self.last_processing_pipeline = (
             _own_steps_copied(self.backend_processing_pipeline)
             + _own_steps_copied(self.processing_pipeline)
-            + _own_steps_copied(self.output_format_processing_pipeline[output_format])
+            + _own_steps_copied(format_pipeline)
         )
         self.last_processing_pipeline.vars.update({f"backend_{key}": v for key, v in self.backend_options.items()})
         self.last_processing_pipeline.vars["backend"] = self.name
         self.last_processing_pipeline.vars["output_format"] = output_format
+
+    def _use_pipeline_for(self, output_format: str | None) -> None:
+        """Make sure the pipeline is the one built for this output format, before a rule is converted (#5).
+
+        pySigma's convert_rule builds a pipeline only when there is none, so without this a call for another format
+        would keep the pipeline of the first. The pipeline is rebuilt when there is none or it was built for another
+        format, and kept otherwise, so convert() still builds it once. An unknown format raises a KeyError.
+        """
+        output_format = output_format or self.default_format
+        current = getattr(self, "last_processing_pipeline", None)
+        if current is None or current.vars.get("output_format") != output_format:
+            self.init_processing_pipeline(output_format)
 
     # Since pySigma 2.4.1, SigmaFeatureNotSupportedByBackendError is also a NotImplementedError, and pySigma raises
     # it itself, locating and collecting it (sigma/conversion/base.py, the `except SigmaError` handlers in
@@ -799,6 +817,9 @@ class SecOpsBackend(TextQueryBackend):
     ) -> list[Any]:
         """Convert one rule, reporting a NotImplementedError as a SigmaFeatureNotSupportedByBackendError.
 
+        The pipeline is the one for this output format, whatever format the backend converted to before
+        (_use_pipeline_for).
+
         The query texts finish_query records for the rule's previous conversion are forgotten first, and so is that
         conversion's result, so a correlation rule can tell that a rule it refers to failed this time (#97). For a
         rule that a correlation rule refers to, a copy from before the pipeline is kept (keep_original). A rule whose
@@ -816,6 +837,7 @@ class SecOpsBackend(TextQueryBackend):
                 self.errors.append((rule, error))
                 return []
             raise
+        self._use_pipeline_for(output_format)
         try:
             return super().convert_rule(rule, output_format, callback)
         except SigmaError:
@@ -893,9 +915,9 @@ class SecOpsBackend(TextQueryBackend):
                 "The SecOps backend converts correlation rules only to YARA-L rules, not to UDM searches: use the "
                 "output format yara_l"
             )
-        if getattr(self, "last_processing_pipeline", None) is None:
-            # The rules were converted by another backend object.
-            self.init_processing_pipeline(output_format)
+        # The last conversion may have been in another format, or the rules may have been converted by another
+        # backend object.
+        self._use_pipeline_for(output_format)
         if getattr(rule, _RENAMED_ATTRIBUTE, False):
             raise SigmaTransformationError(
                 "The correlation rule has been converted before, which renamed its fields, so it can't be converted "

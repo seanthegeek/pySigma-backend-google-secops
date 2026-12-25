@@ -103,6 +103,12 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Fixed
 
+- `convert_rule()` uses the output format of each call
+  ([#5](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/5)). In 1.0.0 a backend object kept the
+  pipeline of its first conversion, so `yara_l` after `default` returned a bare query with no `rule` around it, and
+  `default` after `yara_l` returned a YARA-L rule. A correlation rule can also be converted after a `default`
+  conversion on the same backend. An output format that doesn't exist raises `KeyError`, as `convert()` does, and the
+  backend can still be used. `convert()`, which sigma-cli uses, wasn't affected by the format of an earlier call.
 - A DNS rule that uses `record_type`, `answers` or `answer` converts
   ([#98](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/98)). With the `network` field mappings,
   `record_type` is `network.dns.questions.type`, and `answers` and `answer` are `network.dns.answers.data`; 1.0.0

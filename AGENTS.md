@@ -385,7 +385,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     Backends in different threads can't share a step: pySigma's `ProcessingPipeline.__add__`, which combines the
     pipelines for each conversion, detaches each step and attaches it to the combined pipeline, and raises "Pipeline
     for processing item was already set." when another thread attached it in between. So the `init_processing_pipeline`
-    override, which otherwise repeats pySigma's method, gives each conversion copies of this package's own steps
+    override, which otherwise repeats pySigma's method (except that it looks up the output format's pipeline before
+    it combines any, so an unknown format moves no step), gives each conversion copies of this package's own steps
     (`_OWN_STEPS`, recognized by identity), wherever they are in the three pipelines it combines
     (`_own_steps_copied`). `tests/test_output_format_pipelines.py` compares the combined pipeline with the one
     pySigma's method makes. A step that a caller or subclass supplies isn't copied, and neither is a condition someone
@@ -647,10 +648,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   on a field whose type in the schema is an enum (see "Enum fields" under Architecture).
 - **Pipelines change the rule objects they convert.** Parse a rule again for each conversion instead of reusing a
   converted `SigmaRule` or `SigmaCollection`.
-- **`convert_rule()` keeps the pipeline from its first call.** Calling it for `default` and then `yara_l` on one
-  backend returns a bare query for the second call
-  ([#5](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/5)). `convert()` rebuilds the pipeline for
-  each output format.
+- **Each conversion uses the pipeline of its own output format.** pySigma's `convert_rule` builds a pipeline only
+  when there is none, so `_use_pipeline_for` rebuilds it when the format changes, before `convert_rule` and
+  `convert_correlation_rule` use it
+  ([#5](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/5)). A new method that starts a conversion
+  must call it too.
 - **Negation is written by structure** (see "Negation" under Architecture), and the backend writes `!=` rather than
   `NOT` wherever it can (see the class docstring). `tests/test_negation.py` pins the output for each value shape
   under each kind of negated condition, and checks each query against the rule on sample events
