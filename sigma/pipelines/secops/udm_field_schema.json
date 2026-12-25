@@ -2755,5 +2755,354 @@
       "target.user.userid",
       "target.user.windows_sid"
     ]
+  },
+  "RepeatedEventFields": [
+    "about",
+    "intermediary",
+    "security_result"
+  ],
+  "RepeatedTopLevelFields": {
+    "metadata": [
+      "event_timestamp_attributes",
+      "ingestion_labels"
+    ],
+    "principal": [
+      "user_management_chain",
+      "process_ancestors",
+      "ip",
+      "nat_ip",
+      "mac",
+      "ip_location",
+      "ip_geo_artifact",
+      "resource_ancestors",
+      "labels",
+      "security_result"
+    ],
+    "src": [
+      "user_management_chain",
+      "process_ancestors",
+      "ip",
+      "nat_ip",
+      "mac",
+      "ip_location",
+      "ip_geo_artifact",
+      "resource_ancestors",
+      "labels",
+      "security_result"
+    ],
+    "target": [
+      "user_management_chain",
+      "process_ancestors",
+      "ip",
+      "nat_ip",
+      "mac",
+      "ip_location",
+      "ip_geo_artifact",
+      "resource_ancestors",
+      "labels",
+      "security_result"
+    ],
+    "intermediary": [
+      "user_management_chain",
+      "process_ancestors",
+      "ip",
+      "nat_ip",
+      "mac",
+      "ip_location",
+      "ip_geo_artifact",
+      "resource_ancestors",
+      "labels",
+      "security_result"
+    ],
+    "observer": [
+      "user_management_chain",
+      "process_ancestors",
+      "ip",
+      "nat_ip",
+      "mac",
+      "ip_location",
+      "ip_geo_artifact",
+      "resource_ancestors",
+      "labels",
+      "security_result"
+    ],
+    "about": [
+      "user_management_chain",
+      "process_ancestors",
+      "ip",
+      "nat_ip",
+      "mac",
+      "ip_location",
+      "ip_geo_artifact",
+      "resource_ancestors",
+      "labels",
+      "security_result"
+    ],
+    "security_result": [
+      "category",
+      "category_details",
+      "rule_labels",
+      "detection_fields",
+      "outcomes",
+      "variables",
+      "action",
+      "analytics_metadata",
+      "associations",
+      "campaigns",
+      "reports",
+      "verdict_info",
+      "threat_collections"
+    ],
+    "grouped": [
+      "ip",
+      "domain",
+      "hostname",
+      "user",
+      "email",
+      "file_path",
+      "hash",
+      "process_id"
+    ],
+    "noun": [
+      "user_management_chain",
+      "process_ancestors",
+      "ip",
+      "nat_ip",
+      "mac",
+      "ip_location",
+      "ip_geo_artifact",
+      "resource_ancestors",
+      "labels",
+      "security_result"
+    ]
+  },
+  "RepeatedFields": {
+    "metadata": [
+      "event_timestamp_attributes",
+      "ingestion_labels"
+    ],
+    "noun": [
+      "user_management_chain",
+      "process_ancestors",
+      "ip",
+      "nat_ip",
+      "mac",
+      "ip_location",
+      "ip_geo_artifact",
+      "resource_ancestors",
+      "labels",
+      "security_result"
+    ],
+    "security_result": [
+      "category",
+      "category_details",
+      "rule_labels",
+      "detection_fields",
+      "outcomes",
+      "variables",
+      "action",
+      "analytics_metadata",
+      "associations",
+      "campaigns",
+      "reports",
+      "verdict_info",
+      "threat_collections"
+    ],
+    "ai": [
+      "software",
+      "owners"
+    ],
+    "artifact": [
+      "tags",
+      "tunnels",
+      "risks"
+    ],
+    "artifact_client": [
+      "behaviors",
+      "proxies"
+    ],
+    "asset": [
+      "ip",
+      "mac",
+      "nat_ip",
+      "hardware",
+      "software",
+      "labels",
+      "vulnerabilities"
+    ],
+    "attack_details": [
+      "tactics",
+      "techniques"
+    ],
+    "attribute": [
+      "labels",
+      "permissions",
+      "roles"
+    ],
+    "authentication": [
+      "mechanism"
+    ],
+    "bool_sequence": [
+      "bool_vals"
+    ],
+    "browser": [
+      "cookies"
+    ],
+    "bytes_sequence": [
+      "bytes_vals"
+    ],
+    "dhcp": [
+      "options"
+    ],
+    "dns": [
+      "questions",
+      "answers",
+      "authority",
+      "additional"
+    ],
+    "domain": [
+      "name_server",
+      "categories",
+      "last_dns_records",
+      "popularity_ranks",
+      "tags"
+    ],
+    "double_sequence": [
+      "double_vals"
+    ],
+    "email": [
+      "to",
+      "cc",
+      "bcc",
+      "subject"
+    ],
+    "file": [
+      "capabilities_tags",
+      "names",
+      "tags",
+      "embedded_urls",
+      "embedded_domains",
+      "embedded_ips"
+    ],
+    "file_metadata_imports": [
+      "functions"
+    ],
+    "file_metadata_pe": [
+      "section",
+      "imports",
+      "resource",
+      "resources_type_count",
+      "resources_language_count",
+      "resources_type_count_str",
+      "resources_language_count_str"
+    ],
+    "file_metadata_signature_info": [
+      "signer",
+      "signers",
+      "x509"
+    ],
+    "group": [
+      "email_addresses"
+    ],
+    "grouped_fields": [
+      "ip",
+      "domain",
+      "hostname",
+      "user",
+      "email",
+      "file_path",
+      "hash",
+      "process_id"
+    ],
+    "int64_sequence": [
+      "int64_vals"
+    ],
+    "investigation": [
+      "comments"
+    ],
+    "ntfs_file_metadata": [
+      "usn_journal"
+    ],
+    "process": [
+      "command_line_history"
+    ],
+    "security_result.association": [
+      "country_code",
+      "alias",
+      "industries_affected",
+      "associated_actors",
+      "targeted_regions",
+      "tags"
+    ],
+    "security_result.provider_ml_verdict": [
+      "mandiant_sources",
+      "third_party_sources"
+    ],
+    "security_result.source": [
+      "threat_intelligence_sources"
+    ],
+    "security_result.threat_collection_item": [
+      "alt_names"
+    ],
+    "security_result.verdict_info": [
+      "ioc_stats"
+    ],
+    "service": [
+      "service_types"
+    ],
+    "smtp": [
+      "rcpt_to",
+      "server_response"
+    ],
+    "software": [
+      "permissions"
+    ],
+    "string_sequence": [
+      "string_vals"
+    ],
+    "tags": [
+      "tenant_id",
+      "data_tap_config_name"
+    ],
+    "tls.client": [
+      "supported_ciphers"
+    ],
+    "uint64_sequence": [
+      "uint64_vals"
+    ],
+    "url": [
+      "categories",
+      "tags",
+      "trackers"
+    ],
+    "user": [
+      "phone_numbers",
+      "group_identifiers",
+      "email_addresses",
+      "department",
+      "managers",
+      "time_off"
+    ],
+    "usn_journal": [
+      "file_attributes",
+      "reasons"
+    ],
+    "vulnerabilities": [
+      "vulnerabilities"
+    ],
+    "windows_scheduled_task": [
+      "task_actions",
+      "task_triggers"
+    ],
+    "windows_scheduled_task.task_action": [
+      "exec_arguments"
+    ],
+    "data_access_labels": [
+      "log_types",
+      "ingestion_labels",
+      "namespaces",
+      "custom_labels",
+      "ingestion_kv_labels"
+    ]
   }
 }

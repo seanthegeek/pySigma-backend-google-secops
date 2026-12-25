@@ -11,11 +11,14 @@ from sigma.pipelines.secops.field_types import (
     FLOAT_MAXIMUMS,
     INTEGER_MAXIMUMS,
     UDMFieldType,
+    is_repeated,
     strip_event_variable,
     udm_field_type,
     value_kind,
     value_type,
 )
+from sigma.pipelines.secops.hashes import IMPORT_HASH_FIELD
+from sigma.pipelines.secops.mappings import get_field_mappings
 from sigma.pipelines.secops.validators import is_valid_udm_field
 
 
@@ -311,3 +314,119 @@ def test_every_noun_still_has_the_shared_fields(udm_schema):
         assert is_valid_udm_field(f"{noun}.hostname", udm_schema)
     assert is_valid_udm_field("security_result.about.hostname", udm_schema)
     assert not is_valid_udm_field("security_result.about.nosuchfield", udm_schema)
+
+
+# Repeated fields (#75): a name can stand for several values when the field, or any part of its name, is repeated.
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "target.ip",
+        "principal.ip",
+        "intermediary",
+        "intermediary.ip",
+        "intermediary.hostname",
+        "about.user.userid",
+        "network.dns.questions.name",
+        "network.dns.answers.data",
+        "target.file.names",
+        "security_result.about.file.sha256",
+        "grouped.ip",
+        "network.email.to",
+    ],
+)
+def test_is_repeated_for_a_field_that_can_hold_several_values(udm_schema, field):
+    assert is_repeated(field, udm_schema) is True
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "principal",
+        "principal.hostname",
+        "target.process.file.full_path",
+        "target.port",
+        "metadata.event_type",
+        "principal.process.file.md5",
+        "network.dns_domain",
+    ],
+)
+def test_is_repeated_is_false_for_a_field_with_one_value(udm_schema, field):
+    assert udm_field_type(field, udm_schema) is not None
+    assert is_repeated(field, udm_schema) is False
+
+
+def test_is_repeated_is_false_for_a_grouped_alias_whose_members_are_asked_one_by_one(udm_schema):
+    for alias in udm_schema["GroupedFields"]:
+        assert is_repeated(alias, udm_schema) is False
+    # The members of one alias differ, so no answer for the alias itself would do.
+    assert is_repeated("principal.ip", udm_schema) is True
+    assert is_repeated("principal.hostname", udm_schema) is False
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["", "noun.ip", "target.nothing", "target.ip.more", "about.nothing", "intermediary.ip.more", "$event1.target.ip"],
+)
+def test_is_repeated_is_false_for_a_name_the_schema_does_not_have(udm_schema, field):
+    assert udm_field_type(field, udm_schema) is None
+    assert is_repeated(field, udm_schema) is False
+
+
+def test_is_repeated_is_false_for_a_schema_that_records_no_repeated_fields(udm_schema):
+    older = {key: value for key, value in udm_schema.items() if not key.startswith("Repeated")}
+
+    assert udm_field_type("about.ip", older) == udm_field_type("about.ip", udm_schema)
+    assert is_repeated("about.ip", older) is False
+
+
+def test_is_repeated_reads_fields_listed_inline_as_single_unless_above_them_is_repeated(udm_schema):
+    schema = copy.deepcopy(udm_schema)
+    schema["TopLevelFields"]["noun"]["inline"] = {"leaf": "string"}
+
+    assert is_repeated("principal.inline.leaf", schema) is False
+    assert is_repeated("about.inline.leaf", schema) is True
+
+
+# Every UDM field a rule's field can become through the pipeline: the field mappings' targets (the grouped aliases
+# among them are asked member by member), each grouped alias's members, the import hash field the hash step moves
+# values to, and the event type the pipeline filters on. These are the repeated ones.
+REPEATED_PIPELINE_FIELDS = [
+    "about.administrative_domain",
+    "about.asset.network_domain",
+    "about.file.md5",
+    "about.file.sha1",
+    "about.file.sha256",
+    "about.user.userid",
+    "intermediary.hostname",
+    "intermediary.ip",
+    "intermediary.user.email_addresses",
+    "network.dns.answers.data",
+    "network.dns.questions.name",
+    "network.dns.questions.type",
+    "network.email.to",
+    "observer.ip",
+    "principal.asset.ip",
+    "principal.ip",
+    "principal.user.email_addresses",
+    "security_result.about.file.sha256",
+    "security_result.about.user.email_addresses",
+    "src.asset.ip",
+    "src.ip",
+    "target.asset.ip",
+    "target.file.names",
+    "target.ip",
+    "target.process.file.names",
+    "target.user.email_addresses",
+]
+
+
+def test_which_fields_the_pipeline_can_produce_are_repeated(udm_schema):
+    aliases = udm_schema["GroupedFields"]
+    produced = {field for group in get_field_mappings().values() for field in group.values() if field not in aliases}
+    produced |= {member for members in aliases.values() for member in members}
+    produced |= {IMPORT_HASH_FIELD, "metadata.event_type"}
+
+    assert [field for field in sorted(produced) if udm_field_type(field, udm_schema) is None] == []
+    assert sorted(field for field in produced if is_repeated(field, udm_schema)) == REPEATED_PIPELINE_FIELDS

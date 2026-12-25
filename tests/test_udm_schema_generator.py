@@ -63,6 +63,9 @@ EXPECTED_2026 = {
         "noun": NOUN,
     },
     "GroupedFields": gen.add_grouped_fields(),
+    "RepeatedEventFields": ["about", "security_result"],
+    "RepeatedTopLevelFields": {},
+    "RepeatedFields": {"data_access_labels": ["log_types", "namespaces"]},
 }
 
 # The 2024 page had no "Data access fields" section, so DataAccessLabels is a plain type name.
@@ -94,6 +97,9 @@ EXPECTED_2024 = {
         "noun": NOUN,
     },
     "GroupedFields": gen.add_grouped_fields(),
+    "RepeatedEventFields": ["about", "security_result"],
+    "RepeatedTopLevelFields": {},
+    "RepeatedFields": {},
 }
 
 
@@ -178,10 +184,12 @@ def page(*parts: str) -> str:
     return "\n".join(
         [
             "<h2>UDM Event data model</h2>",
-            "<table><tr><th>Field Name</th><th>Type</th></tr><tr><td>principal</td><td>Noun</td></tr></table>",
+            "<table><tr><th>Field Name</th><th>Type</th><th>Label</th></tr>"
+            "<tr><td>principal</td><td>Noun</td><td></td></tr></table>",
             "<h2>Event top level types</h2>",
             "<h3>Noun</h3>",
-            "<table><tr><th>Field name</th><th>Type</th></tr><tr><td>hostname</td><td>string</td></tr></table>",
+            "<table><tr><th>Field name</th><th>Type</th><th>Label</th></tr>"
+            "<tr><td>hostname</td><td>string</td><td></td></tr></table>",
             "<h2>Event subtypes</h2>",
             "<h2>Event enumerated types</h2>",
             "<h3>Metadata.EventType</h3>",
@@ -205,6 +213,9 @@ def test_a_minimal_page_and_lower_case_headers() -> None:
         "Subtypes": {"noun": {"hostname": "string"}},
         "TopLevelFields": {"principal": {"hostname": "string"}, "noun": {"hostname": "string"}},
         "GroupedFields": gen.add_grouped_fields(),
+        "RepeatedEventFields": [],
+        "RepeatedTopLevelFields": {},
+        "RepeatedFields": {},
     }
 
 
@@ -236,8 +247,9 @@ def test_warns_when_a_kept_enum_type_is_missing(caplog: pytest.LogCaptureFixture
 def test_skips_a_field_without_a_type_and_warns(caplog: pytest.LogCaptureFixture) -> None:
     html = page(
         "<h2>Data access fields</h2><h3>Http</h3>",
-        "<table><tr><th>Field Name</th><th>Type</th></tr>",
-        "<tr><td>parsed_user_agent</td><td> </td></tr><tr><td>method</td><td>string</td></tr></table>",
+        "<table><tr><th>Field Name</th><th>Type</th><th>Label</th></tr>",
+        "<tr><td>parsed_user_agent</td><td> </td><td></td></tr>",
+        "<tr><td>method</td><td>string</td><td></td></tr></table>",
     )
 
     with caplog.at_level(logging.WARNING, logger="utils.get_field_schema_from_docs"):
@@ -480,3 +492,132 @@ def test_refuses_the_2026_page_with_its_zero_value_moved_last() -> None:
         "The enumerated type 'SecurityResult.ProductSeverity' lists 'LOW' (Enum Number 200) before "
         "'UNKNOWN_SEVERITY', its value with Enum Number 0, which must come first"
     )
+
+
+# Fields that can hold several values: the page marks them "repeated" in a field table's Label column (#75).
+
+
+def field_table(*rows: tuple[str, str, str]) -> str:
+    """A field table with a Label column, one (field, type, label) row each."""
+    cells = "".join(f"<tr><td>{name}</td><td>{of}</td><td>{label}</td></tr>" for name, of, label in rows)
+    return f"<table><tr><th>Field Name</th><th>Type</th><th>Label</th></tr>{cells}</table>"
+
+
+def repeated_page() -> str:
+    """A page with repeated and optional fields at every level, and a field whose type has another name."""
+    return "\n".join(
+        [
+            "<h2>UDM Event data model</h2>",
+            field_table(
+                ("principal", "Noun", ""),
+                ("about", "Noun", "repeated"),
+                ("grouped", "GroupedFields", "optional"),
+                ("network", "Network", ""),
+            ),
+            "<h2>Event top level types</h2>",
+            "<h3>Noun</h3>",
+            field_table(("hostname", "string", ""), ("ip", "string", "repeated"), ("port", "int32", "optional")),
+            "<h3>Network</h3>",
+            field_table(("dns_domain", "string", ""), ("questions", "Question", "repeated")),
+            "<h2>Event subtypes</h2>",
+            "<h3>GroupedFields</h3>",
+            field_table(("ip", "string", "repeated"), ("domain", "string", "")),
+            "<h3>Question</h3>",
+            field_table(("name", "string", "")),
+            "<h2>Event enumerated types</h2>",
+            "<h3>Metadata.EventType</h3>",
+            "<table><tr><th>Enum value</th><th>Enum number</th></tr><tr><td>GENERIC_EVENT</td><td>0</td></tr></table>",
+            *KEPT_ENUM_SECTIONS,
+        ]
+    )
+
+
+def test_records_the_repeated_fields_by_event_field_top_level_name_and_type() -> None:
+    schema = gen.extract_udm_schema(repeated_page())
+
+    assert schema["RepeatedEventFields"] == ["about"]
+    # TopLevelFields' own names: principal and about hold the Noun type's fields, grouped those of GroupedFields.
+    assert schema["RepeatedTopLevelFields"] == {
+        "principal": ["ip"],
+        "about": ["ip"],
+        "grouped": ["ip"],
+        "network": ["questions"],
+        "noun": ["ip"],
+    }
+    assert schema["RepeatedFields"] == {"noun": ["ip"], "network": ["questions"], "grouped_fields": ["ip"]}
+
+
+def test_the_new_keys_follow_the_old_ones() -> None:
+    assert list(gen.extract_udm_schema(repeated_page())) == [
+        "Nouns",
+        "Enums",
+        "Subtypes",
+        "TopLevelFields",
+        "GroupedFields",
+        "RepeatedEventFields",
+        "RepeatedTopLevelFields",
+        "RepeatedFields",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        (
+            "<td>about</td><td>Noun</td><td>repeated</td>",
+            "<td>about</td><td>Noun</td><td>Repeated</td>",
+            "The field 'about' of 'UDM Event data model' has the unknown label 'Repeated'",
+        ),
+        (
+            "<td>ip</td><td>string</td><td>repeated</td></tr><tr><td>port</td>",
+            "<td>ip</td><td>string</td><td>deprecated</td></tr><tr><td>port</td>",
+            "The field 'ip' of 'Noun' has the unknown label 'deprecated'",
+        ),
+        (
+            # A row with no type is skipped, but its label is still checked.
+            "<td>name</td><td>string</td><td></td>",
+            "<td>name</td><td></td><td>required</td>",
+            "The field 'name' of 'Question' has the unknown label 'required'",
+        ),
+    ],
+    ids=["event-field", "type-field", "skipped-row"],
+)
+def test_refuses_an_unknown_label(old: str, new: str, message: str) -> None:
+    html = repeated_page()
+    assert html.count(old) == 1
+
+    with pytest.raises(gen.SchemaPageError) as error:
+        gen.extract_udm_schema(html.replace(old, new))
+
+    assert str(error.value) == message
+
+
+@pytest.mark.parametrize(
+    ("section", "title"),
+    [("<h2>UDM Event data model</h2>", "UDM Event data model"), ("<h3>Question</h3>", "Question")],
+    ids=["event-model", "subtype"],
+)
+def test_refuses_a_field_table_without_a_label_column(section: str, title: str) -> None:
+    html = repeated_page()
+    start = html.index("<th>Label</th>", html.index(section))
+    without = html[:start] + "<th>Notes</th>" + html[start + len("<th>Label</th>") :]
+
+    with pytest.raises(gen.SchemaPageError) as error:
+        gen.extract_udm_schema(without)
+
+    assert str(error.value) == f"The field table of {title!r} has no Label column"
+
+
+def test_main_writes_nothing_for_an_unknown_label(tmp_path: pathlib.Path, caplog: pytest.LogCaptureFixture) -> None:
+    saved = tmp_path / "page.html"
+    saved.write_text(PAGE_2026.read_text(encoding="utf-8").replace("<td>repeated</td>", "<td>list</td>"), "utf-8")
+    output = tmp_path / "schema.json"
+
+    with caplog.at_level(logging.ERROR, logger="utils.get_field_schema_from_docs"):
+        status = gen.main(["--html", str(saved), "--output", str(output)])
+
+    assert status == 1
+    assert not output.exists()
+    assert caplog.messages == [
+        "Could not build the schema: The field 'log_types' of 'DataAccessLabels' has the unknown label 'list'"
+    ]

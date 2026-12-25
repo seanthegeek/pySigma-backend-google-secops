@@ -29,6 +29,17 @@ The schema has these parts:
 - ``GroupedFields``: the grouped-field aliases, such as ``hostname``, with the fields each
   one covers. The field list page names the aliases but not the fields they cover, so these
   are written in this script by hand (see ``add_grouped_fields``).
+- ``RepeatedEventFields``, ``RepeatedTopLevelFields`` and ``RepeatedFields``: the fields that can
+  hold several values, which the page marks ``repeated`` in a field table's "Label" column.
+  ``RepeatedEventFields`` lists the fields of a UDM event that are repeated themselves (``about``).
+  ``RepeatedTopLevelFields`` and ``RepeatedFields`` are laid out like ``TopLevelFields`` and
+  ``Subtypes``: by the same names, the repeated fields among those listed there, leaving out every
+  name with none. Because ``TopLevelFields`` holds copies of types under other names (``principal``'s
+  fields are under ``noun``, and ``grouped`` has those of ``GroupedFields``), it has its own list, so
+  that reading it never means guessing an event field's type from its name. A field's label says
+  nothing about the fields below it: ``about.hostname`` can hold several values because ``about`` can.
+  The script stops with ``SchemaPageError`` when a field table has no "Label" column, or a label is
+  anything but empty, ``optional`` or ``repeated``.
 
 Three enumerated values, in two types, that the page has renamed are kept under their old
 names as well, so that no value accepted before stops being accepted (see ``KEPT_ENUM_VALUES``).
@@ -45,7 +56,7 @@ import logging
 import pathlib
 import re
 import sys
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 import requests
 
@@ -70,6 +81,11 @@ SUBTYPES = "Event subtypes"
 DATA_ACCESS_FIELDS = "Data access fields"
 ENUMERATED_TYPES = "Event enumerated types"
 MESSAGE_TYPE_SECTIONS = (TOP_LEVEL_TYPES, SUBTYPES, DATA_ACCESS_FIELDS)
+
+# The values a field table's "Label" column may hold (page as of 2026-12-24). Any other one might
+# say something the schema has to record, so it stops the script.
+FIELD_LABELS = frozenset({"", "optional", "repeated"})
+REPEATED_LABEL = "repeated"
 
 NOUN_TYPE = "noun"
 EVENT_TYPE_ENUM = "metadata.event_type"
@@ -99,6 +115,17 @@ class UdmSchema(TypedDict):
     Subtypes: dict[str, dict[str, str]]
     TopLevelFields: dict[str, dict[str, str]]
     GroupedFields: dict[str, list[str]]
+    RepeatedEventFields: list[str]
+    RepeatedTopLevelFields: dict[str, list[str]]
+    RepeatedFields: dict[str, list[str]]
+
+
+class FieldRow(NamedTuple):
+    """One row of a field table: the field, the name of its type, and whether its label is ``repeated``."""
+
+    name: str
+    type: str
+    repeated: bool
 
 
 # Values the schema keeps in addition to the page's own, by enumerated type. The page now spells
@@ -242,9 +269,12 @@ def _column(record: dict[str, Cell], name: str) -> Cell | None:
     return next((cell for header, cell in record.items() if header.casefold() == wanted), None)
 
 
-def _field_rows(section: Section) -> list[tuple[str, str]]:
-    """The (field name, type name) pairs from the field tables of one section, in page order."""
-    rows: list[tuple[str, str]] = []
+def _field_rows(section: Section) -> list[FieldRow]:
+    """The rows of the field tables of one section, in page order.
+
+    Raises ``SchemaPageError`` when a field table has no "Label" column or a label isn't one of ``FIELD_LABELS``.
+    """
+    rows: list[FieldRow] = []
     for table in section.tables:
         for record in table.records():
             name_cell = _column(record, "Field Name")
@@ -252,6 +282,13 @@ def _field_rows(section: Section) -> list[tuple[str, str]]:
             if name_cell is None or type_cell is None:
                 logger.warning("Skipping a table without Field Name and Type columns under %r", section.title)
                 break
+            label_cell = _column(record, "Label")
+            if label_cell is None:
+                raise SchemaPageError(f"The field table of {section.title!r} has no Label column")
+            if label_cell.text not in FIELD_LABELS:
+                raise SchemaPageError(
+                    f"The field {name_cell.text!r} of {section.title!r} has the unknown label {label_cell.text!r}"
+                )
             field_name = camel_to_snake(name_cell.text)
             field_type = type_name(type_cell.text)
             if not field_name or not field_type:
@@ -259,7 +296,7 @@ def _field_rows(section: Section) -> list[tuple[str, str]]:
                     "Skipping field %r of %r: the page gives no name or no type", name_cell.text, section.title
                 )
                 continue
-            rows.append((field_name, field_type))
+            rows.append(FieldRow(field_name, field_type, label_cell.text == REPEATED_LABEL))
     return rows
 
 
@@ -333,8 +370,8 @@ def extract_udm_schema(html: str) -> UdmSchema:
             continue
         enums[name].extend(value for value in kept if value not in enums[name])
 
-    # Every message type on the page, by name, with its (field, type name) rows.
-    message_rows: dict[str, list[tuple[str, str]]] = {}
+    # Every message type on the page, by name, with its field rows.
+    message_rows: dict[str, list[FieldRow]] = {}
     top_level_types: list[str] = []
     for parent in MESSAGE_TYPE_SECTIONS:
         for section in sections_under(sections, parent, level=3):
@@ -361,19 +398,24 @@ def extract_udm_schema(html: str) -> UdmSchema:
             logger.warning("The type %r is used but not defined on the page; writing it as a plain type", field_type)
         return name
 
-    def fields_of(rows: list[tuple[str, str]]) -> dict[str, str]:
-        return {field_name: type_reference(field_type) for field_name, field_type in rows}
+    def fields_of(rows: list[FieldRow]) -> dict[str, str]:
+        return {row.name: type_reference(row.type) for row in rows}
+
+    def repeated_of(rows: list[FieldRow]) -> list[str]:
+        # By name, so that a name listed twice counts as its last row does, as in fields_of.
+        return [name for name, repeated in {row.name: row.repeated for row in rows}.items() if repeated]
 
     subtypes = {name: fields_of(rows) for name, rows in message_rows.items()}
+    repeated_fields = {name: repeated_of(rows) for name, rows in message_rows.items()}
 
     event_rows = _field_rows(event_model)
-    top_level_fields: dict[str, dict[str, str]] = {}
-    for field_name, field_type in event_rows:
-        top_level_fields[field_name] = dict(subtypes.get(camel_to_snake(field_type), {}))
-    for name in top_level_types:
-        top_level_fields[name] = dict(subtypes[name])
+    # The type whose fields each name in TopLevelFields gets: each event field's own type, then each
+    # top-level type under its own name.
+    types_of_top_level = {row.name: camel_to_snake(row.type) for row in event_rows}
+    types_of_top_level.update({name: name for name in top_level_types})
+    top_level_fields = {name: dict(subtypes.get(of, {})) for name, of in types_of_top_level.items()}
 
-    nouns = sorted(field_name for field_name, field_type in event_rows if camel_to_snake(field_type) == NOUN_TYPE)
+    nouns = sorted(row.name for row in event_rows if camel_to_snake(row.type) == NOUN_TYPE)
 
     problems = []
     if not event_rows:
@@ -405,6 +447,11 @@ def extract_udm_schema(html: str) -> UdmSchema:
         "Subtypes": subtypes,
         "TopLevelFields": top_level_fields,
         "GroupedFields": add_grouped_fields(),
+        "RepeatedEventFields": sorted(repeated_of(event_rows)),
+        "RepeatedTopLevelFields": {
+            name: list(repeated_fields[of]) for name, of in types_of_top_level.items() if repeated_fields.get(of)
+        },
+        "RepeatedFields": {name: names for name, names in repeated_fields.items() if names},
     }
 
 

@@ -42,8 +42,8 @@ _UDM_SCHEMA: dict[str, Any] = json.loads(
 # The kinds of UDM field (field_types.py) whose values the outcome: section lists. Outcome field kinds:
 # written for string, number and enum fields; left out for bool, message, grouped, other and unmapped fields. Bool is
 # left out because a tenant check (#55) found that array_distinct of a bool field doesn't compile, and a bare
-# assignment fails on a repeated field, which the schema doesn't mark. tests/test_outcome_field_kinds.py checks every
-# description of these kinds against this set.
+# assignment fails on a repeated field, which the backend doesn't look up here. tests/test_outcome_field_kinds.py
+# checks every description of these kinds against this set.
 _OUTCOME_FIELD_KINDS = frozenset({"string", "number", "enum"})
 
 # The part before a grouped alias in the UDM field list's spelling, grouped.hash (#148).

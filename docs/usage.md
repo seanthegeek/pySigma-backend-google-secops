@@ -162,8 +162,8 @@ correlation rule, the lines of `outcome:` are:
    other than ASCII letters, digits and `_` replaced by one `_` (`target.user.userid` gives `field_target_user_userid`).
    No two fields that can be written give the same name in the bundled schema, so no name needs telling apart.
    `array_distinct` lists the field's distinct values; it is used for every field because a field that holds several
-   values needs it, and the schema doesn't record which fields do. Google's page says the list is cut to 25 values
-   chosen at random in a rule.
+   values needs it, and the backend doesn't look up which fields do here. Google's page says the list is cut to 25
+   values chosen at random in a rule.
 
 Outcome field kinds: written for string, number and enum fields; left out for bool, message, grouped, other and
 unmapped fields. A string field holds text and an enum field one name from a fixed list (such as
@@ -171,8 +171,8 @@ unmapped fields. A string field holds text and an enum field one name from a fix
 ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)) found that
 `array_distinct($event1.network.ip_protocol)`, an enumerated field, compiles, and that
 `array_distinct($event1.network.is_proxy)`, a true/false field, doesn't. A true/false field could be assigned without
-`array_distinct`, but that fails on a field that holds several values, and the schema doesn't record which fields do,
-so true/false fields are left out.
+`array_distinct`, but that fails on a field that holds several values, and the backend doesn't look up which fields do
+here, so true/false fields are left out.
 
 Some fields are left out of `outcome:` and appear only in the `meta:` `fields` line:
 

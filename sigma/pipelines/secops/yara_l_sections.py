@@ -333,7 +333,7 @@ def field_values_line(n: int, field: str, taken: set[str], several_events: bool 
     The variable is named by variable_name from the prefix "field_" and the field name, and added to taken; a name
     too long for it raises, so callers check field_variable_fits first.
     array_distinct is used for every field because a repeated field needs an aggregation even in a rule without a
-    match: section, and the schema doesn't record which fields repeat (#75). Google's outcome page shows
+    match: section, and nothing here looks up which fields repeat (#75). Google's outcome page shows
     "$source_ip = array_distinct($e.principal.ip)" in such a rule, and says the list is cut to 25 random values in a
     rule (https://docs.cloud.google.com/chronicle/docs/yara-l/outcome-syntax).
     """

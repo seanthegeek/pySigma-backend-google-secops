@@ -477,9 +477,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     listed there, against `_OUTCOME_FIELD_KINDS` and `FieldKind`; a new description must use the same sentence and be
     added to that list. A tenant check
     (#55) compiled `array_distinct` on the enum field `network.ip_protocol` and rejected it on the bool field
-    `network.is_proxy`; a bare assignment of a bool compiles but would fail on a repeated field, which the schema
-    doesn't mark. One line per UDM field, up to `MAX_OUTCOME_VARIABLES` (20) lines in all. A rule with no lines gets
-    no `outcome:` section. `fields` holds
+    `network.is_proxy`; a bare assignment of a bool compiles but would fail on a repeated field, which the backend
+    doesn't look up here. One line per UDM field, up to `MAX_OUTCOME_VARIABLES` (20) lines in all. A rule with no
+    lines gets no `outcome:` section. `fields` holds
     the rule's field names after the pipeline's field mapping, each with `$event1.` in front in YARA-L; a name with
     no mapping is kept as written, with the prefix. `status` is in
     lower case, `related` is `<id> (<type>)` pairs, `taxonomy` is left out when it is `sigma` (pySigma gives a rule
@@ -543,9 +543,14 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     It gives the shared noun fields for a name in `Nouns`, the entry for any other event field, and `None` for anything
     else, including `noun`. `noun` is the schema's internal key for the fields the nouns share, not a field SecOps has,
     so `noun.hostname` is rejected. `udm_field_type` and `utils/compare_udm_schemas.py` (`_first_parts`,
-    `_first_level`) use it. One other reader of `TopLevelFields` doesn't look up a name's first part:
-    `_counts` in `utils/compare_udm_schemas.py` counts the keys, which include the internal `noun`. Search for another
-    reader with `grep -rn 'TopLevelFields' sigma utils`;
+    `_first_level`) use it. Two other readers of `TopLevelFields` don't look up a name's first part, both in
+    `utils/compare_udm_schemas.py`: `_counts` counts the keys, which include the internal `noun`, and
+    `_repeated_by_level` pairs each entry with its repeated fields. Search for another reader with
+    `grep -rn 'TopLevelFields' sigma utils`.
+    `is_repeated()` says whether a field name can stand for several values in one event: the field, or any part of its
+    name, is repeated (`intermediary.hostname`, because `intermediary` is). It reads the same walk of the schema as
+    `udm_field_type()`. It is false for a grouped alias, whose members are asked one by one, and for a name the schema
+    doesn't have, including one that still carries `$event1.`;
   - `validators.py`: UDM field-name checks;
   - `errors.py`: `InvalidUDMFieldError`, a `SigmaTransformationError` that names the field, and the rule file when
     the rule was loaded from a file.
@@ -554,6 +559,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   writing anything when the page lacks the sections or tables it expects, and when an enumerated type's first row
   isn't numbered 0 in the page's "Enum Number" column (or a number can't be read), because `_enum_condition` treats
   each type's first value as the value of an unset field.
+  - It records the repeated fields (fields that can hold several values), which the page marks `repeated` in each
+    field table's "Label" column (#75), under `RepeatedEventFields` (the event fields), `RepeatedTopLevelFields` and
+    `RepeatedFields` (laid out like `TopLevelFields` and `Subtypes`, listing only names that have any).
+    `TopLevelFields` gets its own list because it holds copies of types' fields under other names. It stops, writing
+    nothing, at a field table without a "Label" column or at a label that isn't empty, `optional` or `repeated`.
   - `utils/docs_tables.py` reads the page: each heading, with the tables that follow it up to the next heading,
     however the tables are nested, and the visible text just before each table (`Table.lead`). It reads the page
     as a stream of tags rather than an element tree, because the page wraps each table in a paragraph that is never
@@ -562,8 +572,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     its old and current layouts.
   - Before committing a regenerated schema, compare it with the bundled one:
     `utils/compare_udm_schemas.py OLD NEW` lists every field name, enumerated type or value that one accepts and the
-    other doesn't, and each enumerated type whose first value changed. It exits with 1 when the new schema rejects
-    anything the old one accepted; explain each such removal in the PR.
+    other doesn't, each enumerated type whose first value changed, and each field that starts or stops being repeated
+    (`changed_repeated`; a schema that records none counts as marking none). It exits with 1 when the new schema
+    rejects anything the old one accepted; explain each such removal in the PR. A change in repeated fields doesn't
+    change the exit status.
   - Two things in the schema don't come from the field list page. `KEPT_ENUM_VALUES` in the generator keeps the old
     spellings of three enumerated values, in two types, that the page renamed (`DECOMMISSIONED`,
     `PENDING_DECOMMISSION`, `Google Cloud`) until a tenant shows which spelling SecOps stores
@@ -620,7 +632,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     is true when any element satisfies it, so in a YARA-L rule `!=` may match an event where only some elements
     differ. That isn't checked on a tenant yet. In UDM search it was: `!=` on a repeated field means "no element
     matches", which is Sigma's meaning, and `all` is rejected. In a rule, `all $event1.field != value` compiles. The
-    schema doesn't record which fields repeat, so the backend can't write the stricter form
+    backend doesn't read the schema's list of repeated fields yet, so it doesn't write the stricter form
     ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)).
   - Confirmed on a SecOps tenant (listed in
     [#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55) under "Negation (#78, for #30)"):
