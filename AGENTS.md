@@ -707,11 +707,11 @@ third. Read the detail page, not only an overview, because overviews leave out e
     (Google's examples are `rule failed_logins_from_new_location {` on the meta section page and
     `rule DailyFailedLoginAttempts` on the getting-started page; whether SecOps requires exactly that is untested),
     whether `all $event1.field != value` matches an event where the repeated field isn't set when the value is one an
-    unset field equals (`!= 0`, or `!= /^/`; #75), whether `all` compiles on a bool field, or with `<`, `<=`, `>` or
-    `>=` (#75), what a UDM search condition on a repeated field means in any form but `=` and `!=` with a value, such as
-    `= false`, `<`, `>=`, `= ""`, `= 0` or `NOT net.ip_in_range_cidr(...)` (#75), whether UDM search's
-    case-sensitivity toggle applies to a `/regex/` literal (#55), whether SecOps accepts the eight `meta:` keys
-    added in #101 (`related`, `name`, `taxonomy`, `status`, `license`, `modified`, `fields`, `scope`), whether SecOps's
+    unset field equals (`!= 0`, or `!= /^/`; #75), what a UDM search condition on a repeated field means in any form but
+    `=` and `!=` with a value, such as `= false`, `<`, `>=`, `= ""`, `= 0` or `NOT net.ip_in_range_cidr(...)` (#75),
+    whether UDM search's case-sensitivity toggle applies to a `/regex/` literal (#55), whether SecOps accepts the eight
+    `meta:` keys added in #101 (`related`, `name`, `taxonomy`, `status`, `license`, `modified`, `fields`, `scope`),
+    whether SecOps's
     1,000,000 rule limit counts characters or UTF-8 bytes (M7 in #55; the backend counts characters, so a rule with
     non-ASCII text could pass it and be rejected by SecOps if SecOps counts bytes), whether
     an unparenthesized query line, with no `OR` outside parentheses, under an unparenthesized event-type line
@@ -733,7 +733,9 @@ third. Read the detail page, not only an overview, because overviews leave out e
     value inside a repeated message (`network.dns.questions.name` and `.type`, `intermediary.hostname`,
     `security_result.about.file.sha256`) and on `intermediary.ip`, where both are repeated, and so does
     `net.ip_in_range_cidr(any ...)` on `intermediary.ip`. `all` compiles with `=` and `!=` on two enum fields
-    (`security_result.action` and `.category`), with `= ""` on `src.ip`, and with `= 0` on `network.dns.questions.type`.
+    (`security_result.action` and `.category`), with `= ""` on `src.ip`, with `= 0`, `<`, `<=`, `>` and `>=` on
+    `network.dns.questions.type`, and with `= true` and `= false` on the bool field
+    `security_result.verdict_info.pwn`.
   - Settled on a SecOps tenant for grouped aliases (#55): UDM search accepts the bare aliases (`hash`, `hostname`,
     `user`, `ip`, `namespace`) with `=`, `!=`, a regular expression, `nocase`, `net.ip_in_range_cidr` and its `NOT`
     form, `= ""` and `!= ""` (U1); `hash = "<sha256>" nocase` finds the same events as an OR of the five sha256
