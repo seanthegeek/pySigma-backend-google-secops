@@ -230,7 +230,7 @@ match. A UDM search with `!=` means that too. In a YARA-L rule it doesn't: a con
 time, so `$event1.target.ip != "10.0.0.1"` also matches an event with that address and another one. A test on a SecOps
 tenant showed both ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)).
 
-So on a field that can hold several values, a YARA-L rule gets one of the words `all` and `any` from Google's
+So on a field that can hold several values, some conditions in a YARA-L rule get the word `all` or `any` from Google's
 [repeated fields page](https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields)
 ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)):
 
