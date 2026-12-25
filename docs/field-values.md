@@ -37,17 +37,24 @@ two as unverified until a SecOps tenant confirms them ([#55](https://github.com/
 
 ## Initiated
 
-Sysmon's `Initiated` field says whether the process opened the network connection. The pipeline maps it to
-`network.direction`, an [enum field](enum-fields.md), and turns its values into that field's names:
+The pipeline maps Sysmon's `Initiated` field to `network.direction`, an [enum field](enum-fields.md), and turns its
+values into that field's names:
 
 | Rule | Query (`prepend_metadata=False`) |
 | --- | --- |
 | `Initiated: true` or `Initiated: 'TRUE'` | `network.direction = "OUTBOUND"` |
 | `Initiated: false` | `network.direction = "INBOUND"` |
 
+Microsoft's [Sysmon page](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon) doesn't define `Initiated`.
+Reading `false` as an incoming connection rests on a comment in
+[a SigmaHQ rule](https://github.com/SigmaHQ/sigma/blob/master/rules/windows/network_connection/net_connection_win_remote_access_tools_anydesk_incoming_connection.yml):
+"If the network connection is initiated remotely (incoming), the field is set to false." Treat this meaning as
+unverified.
+
 - `true` and `false` can be written with or without quotes, in any case
   ([#89](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/89)). With the `cased` modifier or as a
-  `|re` pattern, the quoted text `true` or `false` must be in lower case.
+  `|re` pattern, the quoted text `true` or `false` must be in lower case. With `|windash`, `true` and `false` aren't
+  turned into names, so `Initiated|windash: 'true'` is an error (`Initiated|windash: Outbound` converts).
 - `Inbound`, `Outbound` and `Broadcast` are accepted too.
 - A rule that writes `network.direction` directly gets the same values. A boolean on any other enum field is an error.
 - Any other value is treated as on any [enum field](enum-fields.md).

@@ -317,6 +317,8 @@ REJECTED: dict[str, tuple[str, str]] = {
         _no_match("Value 'TRUE' (case-sensitive)", DIRECTION),
     ),
     "wildcard Initiated": ("Initiated: 'tru*'", _no_match("Value 'tru*'", DIRECTION)),
+    # A |windash expansion isn't looked up, and "true" is none of the field's names.
+    "windash Initiated": ("Initiated|windash: 'true'", _no_match("Value 'true'", DIRECTION)),
     "Initiated comparison": ("Initiated|gt: 5", _rejected_type("SigmaCompareExpression", DIRECTION)),
     "Initiated cidr": ("Initiated|cidr: 10.0.0.0/8", _rejected_type("SigmaCIDRExpression", DIRECTION)),
     "Initiated field reference": ("Initiated|fieldref: User", _rejected_type("SigmaFieldReference", DIRECTION)),

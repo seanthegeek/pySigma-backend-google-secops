@@ -310,7 +310,8 @@ by AttackIQ as `pysigma-backend-secops`.
   reference value is refused with the message for enum fields. SigmaHQ's
   `net_connection_win_adws_unusual_connection.yml`, which writes `Initiated: true`, converts. On Sysmon logs, Google's
   parser page says `network.direction` is `OUTBOUND` for every network connection event
-  ([field values](docs/field-values.md#initiated), #109).
+  ([field values](docs/field-values.md#initiated),
+  [#109](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/109)).
 - Conditions on numeric fields, the fields whose type in the UDM schema is `int32`, `int64`, `uint32`, `uint64`,
   `float` or `double`, such as `target.port` (Sigma's `DestinationPort`), are written as `field <operator> <number>`,
   in plain decimal digits, never quoted, never as a regular expression and never with `nocase`
