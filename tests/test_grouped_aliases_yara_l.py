@@ -26,6 +26,7 @@ from sigma.rule import SigmaRule
 from sigma.types import Placeholder, SigmaString, SpecialChars
 from tests.pipeline_helpers import RemoveText
 from tests.query_oracle import Event, compile_query, disagreements, has_or_outside_parentheses, query_line
+from tests.repeated_fields import every_value
 
 RULE = """
 title: Alias
@@ -460,7 +461,7 @@ detection:
 def test_a_filter_on_an_empty_user_excludes_only_events_with_no_user():
     collection = SigmaCollection.from_yaml(FILTER_RULE)
     rule_text = SecOpsBackend(secops_udm_pipeline()).convert(collection, "yara_l")[0]
-    no_system = " AND ".join(_each("{m} != /SYSTEM/ nocase", USER_MEMBERS))
+    no_system = every_value(" AND ".join(_each("{m} != /SYSTEM/ nocase", USER_MEMBERS)))
     some_user = "(" + " OR ".join(_each('{m} != "" nocase', USER_MEMBERS)) + ")"
     assert rule_text == _rule_text(f"{OTHER} AND {no_system} AND {some_user}")
     line = rule_text.split("\n  events:\n    ")[1].split("\n\n  condition:")[0]

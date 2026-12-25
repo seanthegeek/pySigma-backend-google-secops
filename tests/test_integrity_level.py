@@ -18,7 +18,7 @@ from sigma.pipelines.secops.transformations import ConvertIntegrityLevelTransfor
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.rule import SigmaDetectionItem, SigmaRule
 from sigma.types import SigmaNumber, SigmaString, SigmaType
-from tests.query_oracle import disagreements, query_line
+from tests.query_oracle import Event, disagreements, query_line
 
 FORMATS = pytest.mark.parametrize("output_format", ["default", "yara_l"])
 PREPEND = pytest.mark.parametrize("prepend_metadata", [True, False])
@@ -463,7 +463,7 @@ def test_yara_l_rule_in_full() -> None:
 # (SAMPLES in tests/query_oracle.py) is a product of every field's values, so adding a field there would multiply
 # every other test's events; these events are built here instead.
 LEVELS = [0, 4096, 8192, 12288, 16384]
-EVENTS: list[dict[str, str | int]] = [
+EVENTS: list[Event] = [
     {"metadata.event_type": "PROCESS_LAUNCH", FIELD: level, "target.user.userid": user}
     for level in LEVELS
     for user in ("alice", "bob")

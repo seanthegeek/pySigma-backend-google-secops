@@ -203,8 +203,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       only that exact text, so a callback or postprocessing step that changes it is an error.
     - Tests: `tests/yara_l_checker.py` reads a whole rule without the backend's code and lists what is wrong with its
       form (section order, undeclared or repeated variables, an event that isn't joined or isn't in `condition:`, and
-      so on). The backend that `new_backend` in `tests/correlation_helpers.py` returns checks every YARA-L rule it
-      writes this way, so use it for new correlation tests.
+      so on), including an `all` or `any` that isn't in front of a repeated field. The backend that `new_backend` in
+      `tests/correlation_helpers.py` returns checks every YARA-L rule it writes this way, so use it for new
+      correlation tests.
   - Condition writers: one recursive writer, `_written`, writes the whole condition tree, with `_and_written`,
     `_or_written`, `_field_written` and `_negation_of`. Each returns a `_Written`: the text, the operator at its
     top level, which tells the caller where to add parentheses, and `bare_or`, whether the text has an OR outside
@@ -238,11 +239,37 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `_BoolComparison` (a bool field), written with the opposite literal, an `_AnyOf` (several names on an enum field),
     written as `(field = "A" OR field = "B")` and when negated as `field != "A" AND field != "B"`, an `_AllOf` (a
     comparison on a numeric field that also needs `field != 0`), written as `(field < N AND field != 0)` and when
-    negated as `(field >= N OR field = 0)`, or a `_FunctionCall` (`|cidr`), written as `(NOT ...)`. A value whose writer
+    negated as `(field >= N OR field = 0)`, or a `_FunctionCall` (`|cidr`), written as `(NOT ...)`. In YARA-L these
+    texts differ on a field that can hold several values (see "Repeated fields" below). A value whose writer
     returns plain text (a query expression) raises `NotImplementedError` when negated (see "Errors" under "Python
     coding standards"). A negated value list goes through
     `convert_condition_as_in_not_expression`. A condition a pipeline removed (`None` in the tree) is left out, negated
     or not, as pySigma's base backend does.
+  - Repeated fields (#75): SecOps tests a condition in a YARA-L rule on one value of a repeated field at a time, so
+    `!=` also matches an event where only some values differ. The conditions above hold a `_Field`: the name's text,
+    and `repeated`, which `_is_repeated` sets only for a name that carries `$event1.` and whose UDM field
+    `is_repeated()` finds in the schema. It is decided from the condition's field name, before `_field_text` puts
+    another event number in, and never from finished text. `_Field.modified` is the only code that writes `all` or
+    `any`, and only when `repeated` is true: SecOps rejects them on a field with one value, and UDM search rejects
+    `all`.
+    - Negated: `all field != "A"`, also for each comparison of an `_AnyOf` and of a value list. A bool flips its
+      literal, `all field = false`. A `_FunctionCall` is `(NOT net.ip_in_range_cidr(any field, "..."))`.
+    - `null`, an empty string and `|exists` ask only whether the field is set, which the writers record as `is_set` on
+      the `_Comparison` or `_BoolComparison`. "Not set" is `all field = ""` (or 0, `false`, or the enum's first name)
+      and "set" is `field != ""`, whether or not the rule negates it. An explicit 0, `false` or first enum name isn't
+      `is_set`: it is a value like any other.
+    - A negated `_AllOf` is refused by `_check_negatable`, because `all` applies to one comparison and not to an OR of
+      two. A double negation isn't, because nothing is negated in the end.
+    - Each member of a grouped alias decides for itself.
+    - A negated condition that an empty value also matches (`'*'`, a `|re` that matches the empty string, an explicit
+      0, `false` or first enum name) is the exact opposite of the positive one, with no special case. What it does for
+      an event where the field isn't set is unverified (see "Sources of truth").
+    - Known limit: by Google's page, one value must meet both of two positive conditions joined with `and`
+      ([#179](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/179)).
+    - Tests: `tests/test_repeated_fields.py` has the written text of each form. It also runs random rules
+      (`tests/random_rules.py`) through `tests/query_oracle.py`, whose events can hold lists, and compares what the
+      query finds with what the rule means. `tests/repeated_fields.py` lists the repeated fields the tests use by hand,
+      so the tests don't take them from the schema.
   - Enum fields: `_field_condition` sends a condition on a field whose type in the UDM schema is an enum (looked up
     with `value_type`) to `_enum_condition`, which never writes a regular expression or `nocase`. It matches the
     rule's value against the field's enum names and writes each matching name as `field = "NAME"`, in the schema's
@@ -307,8 +334,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       has shown that SecOps accepts them;
     - the field has a typed writer (`_TYPED_WRITERS`);
     - the field is a grouped alias (`_grouped_alias`, from the schema's `GroupedFields`), in either format, and a value
-      is the empty string, which on an alias means no member is set (M2), not that one member is empty (#161). On any
-      other field the empty string stays in the list as `^$`;
+      is the empty string, which on an alias means no member is set (M2), not that one member is empty (#161);
+    - in YARA-L, the field is repeated (`_is_repeated`) and a value is the empty string, which means that no value is
+      set, not that one value is empty (#75). On any other field the empty string stays in the list as `^$`;
     - in YARA-L, on an alias, a member has a typed writer.
 
     Otherwise it is one list, with `nocase` unless its values are all `|cased` (#29): the two list writers use the
@@ -627,12 +655,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   (`tests/query_oracle.py`). Known limits:
   - A negated value list on a string field is one `!=` regular expression per value; an OR of values written value
     by value (see "Value lists" under Architecture) is an AND of its negated values.
-  - On a field that can hold several values, Google's YARA-L
-    [repeated fields](https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields) page says an expression
-    is true when any element satisfies it, so in a YARA-L rule `!=` may match an event where only some elements
-    differ. That isn't checked on a tenant yet. In UDM search it was: `!=` on a repeated field means "no element
-    matches", which is Sigma's meaning, and `all` is rejected. In a rule, `all $event1.field != value` compiles. The
-    backend doesn't read the schema's list of repeated fields yet, so it doesn't write the stricter form
+  - On a field that can hold several values, a YARA-L rule needs `all` or `any` (see "Repeated fields" under
+    Architecture and Google's [repeated fields](https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields)
+    page), and a negated comparison whose range includes 0 is refused there
     ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)).
   - Confirmed on a SecOps tenant (listed in
     [#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55) under "Negation (#78, for #30)"):
@@ -647,7 +672,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   ([#28](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/28),
   [#18](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/18)). An empty string is `^$` and a value
   of only `*` is `^`. A list of `|cased` values has no `nocase`. Some lists are written value by value instead, such as
-  one that mixes `|cased` and other values, or one with an empty string on a grouped alias
+  one that mixes `|cased` and other values, or one with an empty string on a grouped alias or, in YARA-L, on a field
+  that can hold several values
   ([#29](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/29),
   [#161](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/161); see "Value lists" under
   Architecture). `tests/test_value_lists.py` checks each list shape against the OR of its values on sample
@@ -681,8 +707,8 @@ third. Read the detail page, not only an overview, because overviews leave out e
     characters a rule name may contain beyond the lower-case ASCII letters, digits and `_` the backend writes
     (Google's examples are `rule failed_logins_from_new_location {` on the meta section page and
     `rule DailyFailedLoginAttempts` on the getting-started page; whether SecOps requires exactly that is untested),
-    what `!=` means on a repeated field in a YARA-L rule
-    ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)), whether UDM search's
+    whether `all $event1.field != value` matches an event where the repeated field isn't set when the value is one an
+    unset field equals (`!= 0`, or `!= /^/`; #75), whether UDM search's
     case-sensitivity toggle applies to a `/regex/` literal (#55), whether SecOps accepts the eight `meta:` keys
     added in #101 (`related`, `name`, `taxonomy`, `status`, `license`, `modified`, `fields`, `scope`), whether SecOps's
     1,000,000 rule limit counts characters or UTF-8 bytes (M7 in #55; the backend counts characters, so a rule with
@@ -699,6 +725,12 @@ third. Read the detail page, not only an overview, because overviews leave out e
     characters; in UDM search `NOT` binds tighter than `AND` and `OR`, and `!=` on a repeated field means "no element
     matches"; and in a YARA-L `events:` line, a single parenthesized comparison, `nocase` inside parentheses and
     several event types on one line followed by the query line all compile.
+  - Settled on a SecOps tenant for repeated fields in YARA-L rules (#55): on an event with address A and another one,
+    `!= "A"` and `not ... = "A"` find the event and `all ... != "A"` doesn't. `all ... != X`, with a string or a regular
+    expression, and `not net.ip_in_range_cidr(any ...)` find an event where the field isn't set. `all` on a field with
+    one value doesn't compile ("cannot apply any/all on non-repeated fields"), but `all` and `any` compile on a field
+    with one value inside a repeated message (`network.dns.questions.name`, `intermediary.hostname`). `all` compiles
+    with `=` and `!=` on an enum, and with `= ""` and `= 0`.
   - Settled on a SecOps tenant for grouped aliases (#55): UDM search accepts the bare aliases (`hash`, `hostname`,
     `user`, `ip`, `namespace`) with `=`, `!=`, a regular expression, `nocase`, `net.ip_in_range_cidr` and its `NOT`
     form, `= ""` and `!= ""` (U1); `hash = "<sha256>" nocase` finds the same events as an OR of the five sha256

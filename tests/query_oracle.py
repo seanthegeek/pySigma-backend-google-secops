@@ -13,13 +13,26 @@ A grouped alias (such as hash or user) stands for several member fields. The cal
 their members (`aliases`); events hold the members' values. On the Sigma side a condition on an alias holds when it
 holds for any member, except null, an empty string and exists: false, which hold when they hold for every member:
 the meaning UDM search gives an alias on a SecOps tenant (#55, U2, U3 and M2).
+
+An event may hold a list of values for a field, for a repeated field and for a field inside a repeated message (#75).
+An empty list is a field that isn't set, and so is one whose values are all zero values, such as "" (the entries of a
+repeated message that don't have the field). On the Sigma side a condition matches when it matches any value, except
+null, an empty string and exists: false, which match when no value is set. The query side depends on the format, which
+it tells by the event variable:
+
+- A YARA-L query is tested on one copy of the event per value, and the whole query must hold for one copy. "all" and
+  "any" look at the whole list (https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields). With several
+  lists there is a copy for each combination of their values. That is right for fields that are repeated separately;
+  two fields of one repeated message keep to the same entry in SecOps, so don't put both in an event.
+- In a UDM search each condition is tested by itself: != means that no value matches (tenant, #55), and any other
+  condition matches when any value does. Only != and = were checked on a tenant.
 """
 
 import ipaddress
 import itertools
 import re
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sigma.conditions import (
     ConditionAND,
@@ -28,6 +41,7 @@ from sigma.conditions import (
     ConditionOR,
 )
 from sigma.types import (
+    SigmaBool,
     SigmaCasedString,
     SigmaCIDRExpression,
     SigmaCompareExpression,
@@ -40,7 +54,8 @@ from sigma.types import (
     SpecialChars,
 )
 
-Event = dict[str, str | int]
+Scalar = str | int
+Event = dict[str, str | int | list[str | int]]
 
 
 class UnsupportedQuery(ValueError):
@@ -49,7 +64,7 @@ class UnsupportedQuery(ValueError):
 
 # Sample values for every field the shapes in test_negation.py use. They include the values and near misses
 # (different case, the value inside a longer one, an empty value) that tell a wrong query from a right one.
-SAMPLES: dict[str, list[str | int]] = {
+SAMPLES: dict[str, list[Scalar]] = {
     "metadata.event_type": ["NETWORK_CONNECTION"],
     "principal.process.file.full_path": [
         "a.exe",
@@ -102,7 +117,11 @@ SAMPLES: dict[str, list[str | int]] = {
 # exists: true doesn't, and a string or regular expression matches it when it matches either the name or the empty
 # string. The query side rejects a comparison with "" on these fields (_compare), as the tenant did for
 # network.ip_protocol.
-UNSET_ENUM_NAMES: dict[str, str] = {"network.ip_protocol": "UNKNOWN_IP_PROTOCOL"}
+UNSET_ENUM_NAMES: dict[str, str] = {
+    "network.ip_protocol": "UNKNOWN_IP_PROTOCOL",
+    "security_result.action": "UNKNOWN_ACTION",
+    "principal.security_result.action": "UNKNOWN_ACTION",
+}
 
 # The numeric fields in SAMPLES. This oracle models an unset numeric field as holding 0, as the backend does: on a
 # SecOps tenant target.port = 0 finds events that have no target.port value, and target.port != 0 finds every event
@@ -115,12 +134,31 @@ UNSET_ENUM_NAMES: dict[str, str] = {"network.ip_protocol": "UNKNOWN_IP_PROTOCOL"
 # query side compares 0 like any other number, as SecOps does. It rejects a quoted value and a regular expression on
 # these fields (_compare), which SecOps rejects on a numeric field (#55, #83), and a negative number, which the
 # backend never writes.
-UNSET_NUMBER_FIELDS: frozenset[str] = frozenset({"target.port"})
+UNSET_NUMBER_FIELDS: frozenset[str] = frozenset({"target.port", "network.dns.questions.type"})
+
+# The bool fields the oracle knows. An unset one holds false, as on a SecOps tenant (network.is_proxy, #55), and only
+# = is written on one.
+BOOL_FIELDS: frozenset[str] = frozenset({"network.is_proxy", "security_result.verdict_info.pwn"})
+
+
+def zero_value(field: str) -> Scalar:
+    """What a condition reads when the event doesn't have the field."""
+    if field in UNSET_ENUM_NAMES:
+        return UNSET_ENUM_NAMES[field]
+    if field in BOOL_FIELDS:
+        return False
+    return 0 if field in UNSET_NUMBER_FIELDS else ""
+
+
+def values_of(field: str, event: Event) -> list[Scalar]:
+    """The values an event holds for a field: the zero value for an empty list."""
+    held = event[field]
+    return (held or [zero_value(field)]) if isinstance(held, list) else [held]
 
 
 def sample_events() -> list[Event]:
     """Every combination of the sample values."""
-    return [dict(zip(SAMPLES, combo, strict=True)) for combo in itertools.product(*SAMPLES.values())]
+    return [{**dict(zip(SAMPLES, combo, strict=True))} for combo in itertools.product(*SAMPLES.values())]
 
 
 def _sigma_string_matches(value: SigmaString, text: str, cased: bool) -> bool:
@@ -141,34 +179,34 @@ def _leaf_matches(cond: ConditionFieldEqualsValueExpression, event: Event, alias
     field, value = cond.field.removeprefix(EVENT_VARIABLE), cond.value
     if isinstance(value, SigmaExpansion):
         return any(_leaf_matches(ConditionFieldEqualsValueExpression(field, v), event, aliases) for v in value.values)
+    unset = (
+        isinstance(value, SigmaNull)
+        or (isinstance(value, SigmaString) and not value.s)
+        or (isinstance(value, SigmaExists) and not value)
+    )
     if field in aliases:
         members = [ConditionFieldEqualsValueExpression(member, value) for member in aliases[field]]
-        unset = (
-            isinstance(value, SigmaNull)
-            or (isinstance(value, SigmaString) and not value.s)
-            or (isinstance(value, SigmaExists) and not value)
-        )
         return (all if unset else any)(_leaf_matches(member, event, aliases) for member in members)
-    actual = event[field]
+    values = values_of(field, event)
+    if unset or isinstance(value, SigmaExists):
+        # A field whose values are all the zero value may be unset (see UNSET_ENUM_NAMES and UNSET_NUMBER_FIELDS).
+        return all(actual == zero_value(field) for actual in values) is unset
+    return any(_one_value_matches(field, value, actual) for actual in values)
+
+
+def _one_value_matches(field: str, value: object, actual: Scalar) -> bool:
     if UNSET_ENUM_NAMES.get(field) == actual:
         # The field may be unset (see UNSET_ENUM_NAMES).
-        if isinstance(value, SigmaNull):
-            return True
-        if isinstance(value, SigmaExists):
-            return not value
         return _value_matches(value, actual) or _value_matches(value, "")
-    if field in UNSET_NUMBER_FIELDS and actual == 0:
+    if field in UNSET_NUMBER_FIELDS and actual == 0 and isinstance(value, SigmaCompareExpression):
         # The field may be unset (see UNSET_NUMBER_FIELDS). A comparison treats it as unset, and a number as a real 0.
-        if isinstance(value, SigmaNull) or (isinstance(value, SigmaString) and not value.s):
-            return True
-        if isinstance(value, SigmaExists):
-            return not value
-        if isinstance(value, SigmaCompareExpression):
-            return False
+        return False
     return _value_matches(value, actual)
 
 
-def _value_matches(value: object, actual: str | int) -> bool:
+def _value_matches(value: object, actual: Scalar) -> bool:
+    if isinstance(value, SigmaBool):
+        return actual == bool(value)
     if isinstance(value, SigmaCasedString):
         return _sigma_string_matches(value, str(actual), cased=True)
     if isinstance(value, SigmaString):
@@ -192,15 +230,10 @@ def _value_matches(value: object, actual: str | int) -> bool:
             flags |= SigmaRegularExpression.sigma_to_python_flags[flag]
         return re.search(str(value.regexp), str(actual), flags) is not None
     if isinstance(value, SigmaCIDRExpression):
-        return ipaddress.ip_address(str(actual)) in value.network
-    # Null and exists both mean a comparison with the empty string, on both sides: here null and exists: false are
-    # == "" and exists: true is != "", and the query side reads the backend's = "" and != "" as the same tests
-    # (_compare). The sample events have no missing fields, so neither side tells a missing field from an empty one.
-    # An enum field is different: see UNSET_ENUM_NAMES and _leaf_matches.
-    if isinstance(value, SigmaNull):
-        return actual == ""
-    if isinstance(value, SigmaExists):
-        return (actual != "") == bool(value)
+        # An empty value is in no network.
+        return actual != "" and ipaddress.ip_address(str(actual)) in value.network
+    # Null, an empty string and exists never get here (_leaf_matches). The sample events have no missing fields other
+    # than empty lists, so neither side tells a missing field from an empty one.
     raise TypeError(f"The evaluator has no meaning for {type(value).__name__}")
 
 
@@ -223,21 +256,55 @@ _TOKEN = re.compile(
     (?P<lp>\()
     |(?P<rp>\))
     |(?P<kw>AND|OR|NOT)\b
-    |net\.ip_in_range_cidr\((?P<cf>(?:\$event[0-9]+\.)?[A-Za-z_][\w.]*),\ "(?P<cv>[^"]*)"\)
-    |(?P<f>(?:\$event[0-9]+\.)?[A-Za-z_][\w.]*)
-    \ (?P<op>!=|<=|>=|=|<|>)\ (?P<v>"(?:[^"\\]|\\.)*"|/(?:[^/\\]|\\.)*/|-?\d+)(?P<nc>\ nocase)?
+    |net\.ip_in_range_cidr\((?:(?P<cm>any|all)\ )?(?P<cf>(?:\$event[0-9]+\.)?[A-Za-z_][\w.]*),\ "(?P<cv>[^"]*)"\)
+    |(?:(?P<m>any|all)\ )?(?P<f>(?:\$event[0-9]+\.)?[A-Za-z_][\w.]*)
+    \ (?P<op>!=|<=|>=|=|<|>)\ (?P<v>"(?:[^"\\]|\\.)*"|/(?:[^/\\]|\\.)*/|-?\d+|true\b|false\b)(?P<nc>\ nocase)?
     )""",
     re.X,
 )
 
-_Node = Callable[[Event], bool]
+# Tests one copy of an event, which holds one value for each field the query names without "any" or "all". The second
+# event is the original one, whose lists "any" and "all" look at.
+_Test = Callable[[Event, Event], bool]
+
+
+@dataclass(frozen=True)
+class _Node:
+    """A part of a query. single has the fields it names without "any" or "all", and conflicts those of them that two
+    conditions joined with AND name, which one value has to satisfy together."""
+
+    test: _Test
+    single: frozenset[str] = frozenset()
+    conflicts: frozenset[str] = field(default=frozenset())
+    # The token, when the part is one condition.
+    atom: re.Match[str] | None = None
+
+
+@dataclass(frozen=True)
+class CompiledQuery:
+    """A query that can be tested on events. conflicts is as for _Node."""
+
+    node: _Node
+    in_rule: bool
+
+    @property
+    def conflicts(self) -> frozenset[str]:
+        return self.node.conflicts
+
+    def __call__(self, event: Event) -> bool:
+        if not self.in_rule:
+            return self.node.test(event, event)
+        lists = sorted(name for name in self.node.single if isinstance(event[name], list))
+        copies = itertools.product(*(values_of(name, event) for name in lists))
+        return any(self.node.test({**event, **dict(zip(lists, copy, strict=True))}, event) for copy in copies)
 
 
 def _without_variable(field: str) -> str:
     return re.sub(r"^\$event[0-9]+\.", "", field)
 
 
-def _tokens(query: str, variable: str) -> list[re.Match[str]]:
+def _tokens(query: str, variable: str) -> tuple[list[re.Match[str]], bool]:
+    """The tokens of a query, and whether it is part of a YARA-L rule: then every field has the event variable."""
     position, tokens = 0, []
     while query[position:].strip():
         match = _TOKEN.match(query, position)
@@ -248,14 +315,61 @@ def _tokens(query: str, variable: str) -> list[re.Match[str]]:
             raise UnsupportedQuery(f"The query is about {variable!r}, but names {name!r}")
         tokens.append(match)
         position = match.end()
-    return tokens
+    with_variable = {name.startswith("$") for token in tokens if (name := token["cf"] or token["f"])}
+    if len(with_variable) > 1:
+        raise UnsupportedQuery(f"Some fields have an event variable and some don't in {query!r}")
+    in_rule = True in with_variable
+    if not in_rule and any(token["m"] or token["cm"] for token in tokens):
+        raise UnsupportedQuery(f'UDM search has no "any" or "all" (#55): {query!r}')
+    return tokens, in_rule
 
 
-def _compare(match: re.Match[str], event: Event) -> bool:
+def _condition(match: re.Match[str], in_rule: bool, unset_is_empty: bool) -> _Node:
+    """One condition. unset_is_empty is as for compile_query."""
+    name = _without_variable(match["cf"] or match["f"])
+    modifier = match["cm"] or match["m"]
+
+    def modified(copy: Event, original: Event) -> bool:
+        values = [] if unset_is_empty and original[name] == [] else values_of(name, original)
+        return (all if modifier == "all" else any)(_compare(match, value) for value in values)
+
+    def in_search(copy: Event, original: Event) -> bool:
+        # "No value matches" for !=, which "some value doesn't match" isn't.
+        return (all if match["op"] == "!=" else any)(_compare(match, value) for value in values_of(name, original))
+
+    def one_value(copy: Event, original: Event) -> bool:
+        held = copy[name]
+        assert not isinstance(held, list)
+        return _compare(match, held)
+
+    if modifier:
+        return _Node(modified, atom=match)
+    return _Node(one_value if in_rule else in_search, frozenset({name}), atom=match)
+
+
+def _joined_with_and(parts: list[_Node]) -> _Node:
+    conflicts = frozenset().union(*(part.conflicts for part in parts))
+    seen: frozenset[str] = frozenset()
+    for part in parts:
+        conflicts |= seen & part.single
+        seen |= part.single
+    atoms = [part.atom for part in parts if part.atom is not None]
+    if len(parts) == 2 and [f"{atom['op']} {atom['v']}" for atom in atoms][1:] == ["!= 0"]:
+        # (f < 5 AND f != 0) is one comparison of the rule, which is about one value.
+        conflicts = frozenset()
+    return _Node(lambda copy, event: all(part.test(copy, event) for part in parts), seen, conflicts)
+
+
+def _compare(match: re.Match[str], actual: Scalar) -> bool:
     if match["cf"]:
-        return ipaddress.ip_address(str(event[_without_variable(match["cf"])])) in ipaddress.ip_network(match["cv"])
+        # An event without an address isn't in the network (tenant, #55).
+        return actual != "" and ipaddress.ip_address(str(actual)) in ipaddress.ip_network(match["cv"])
     field = _without_variable(match["f"])
-    actual, operator, literal, nocase = event[field], match["op"], match["v"], bool(match["nc"])
+    operator, literal, nocase = match["op"], match["v"], bool(match["nc"])
+    if (literal in ("true", "false")) != (field in BOOL_FIELDS) or (field in BOOL_FIELDS and operator != "="):
+        raise UnsupportedQuery(f"A bool field takes only = true and = false, and no other field does: {match[0]!r}")
+    if field in BOOL_FIELDS:
+        return actual == (literal == "true")
     if literal == '""' and field in UNSET_ENUM_NAMES:
         raise UnsupportedQuery(
             f'A comparison with "" on an enum field, which didn\'t compile for network.ip_protocol on a SecOps tenant '
@@ -289,10 +403,15 @@ def _compare(match: re.Match[str], event: Event) -> bool:
     raise UnsupportedQuery(f"Operator {operator} on a string or regular expression in {match[0]!r}")
 
 
-def compile_query(query: str, variable: str = EVENT_VARIABLE) -> _Node:
+def compile_query(query: str, variable: str = EVENT_VARIABLE, unset_is_empty: bool = False) -> CompiledQuery:
     """Read the query text once and return a function that evaluates it on an event. variable is the only event variable
-    a field name may carry."""
-    tokens = _tokens(query, variable)
+    a field name may carry.
+
+    unset_is_empty says what "any" and "all" look at when an event's list is empty: the field's zero value, or no value
+    at all, for which "all" holds whatever the condition is. No tenant check tells the two apart. They differ only for a
+    condition that the zero value satisfies.
+    """
+    tokens, in_rule = _tokens(query, variable)
     position = 0
 
     def peek() -> re.Match[str] | None:
@@ -311,21 +430,27 @@ def compile_query(query: str, variable: str = EVENT_VARIABLE) -> _Node:
         while (token := peek()) is not None and token["kw"] == "OR":
             take()
             parts.append(parse_and())
-        return lambda event: any(part(event) for part in parts)
+        if len(parts) == 1:
+            return parts[0]
+        return _Node(
+            lambda copy, event: any(part.test(copy, event) for part in parts),
+            frozenset().union(*(part.single for part in parts)),
+            frozenset().union(*(part.conflicts for part in parts)),
+        )
 
     def parse_and() -> _Node:
         parts = [parse_not()]
         while (token := peek()) is not None and token["kw"] == "AND":
             take()
             parts.append(parse_not())
-        return lambda event: all(part(event) for part in parts)
+        return parts[0] if len(parts) == 1 else _joined_with_and(parts)
 
     def parse_not() -> _Node:
         token = peek()
         if token is not None and token["kw"] == "NOT":
             take()
             inner = parse_not()
-            return lambda event: not inner(event)
+            return _Node(lambda copy, event: not inner.test(copy, event), inner.single, inner.conflicts)
         if token is not None and token["lp"]:
             take()
             inner = parse_or()
@@ -335,12 +460,12 @@ def compile_query(query: str, variable: str = EVENT_VARIABLE) -> _Node:
         atom = take()
         if atom["kw"] or atom["rp"]:
             raise UnsupportedQuery(f"Unexpected {atom[0]!r} in {query!r}")
-        return lambda event: _compare(atom, event)
+        return _condition(atom, in_rule, unset_is_empty)
 
     node = parse_or()
     if position != len(tokens):
         raise UnsupportedQuery(f"Unexpected {tokens[position][0]!r} in {query!r}")
-    return node
+    return CompiledQuery(node, in_rule)
 
 
 @dataclass(frozen=True)

@@ -23,6 +23,7 @@ from sigma.processing.transformations.base import DetectionItemTransformation, S
 from sigma.rule import SigmaDetectionItem, SigmaRule
 from sigma.types import Placeholder, SigmaExpansion, SigmaNumber, SigmaString, SpecialChars
 from tests.pipeline_helpers import RemoveText
+from tests.repeated_fields import every_value
 
 RULE = """
 title: t
@@ -113,7 +114,7 @@ def test_the_empty_value_gives_the_documented_text(field: str, step: str, output
 @pytest.mark.parametrize("step", STEPS)
 def test_a_grouped_alias_with_an_empty_value_is_every_member_in_yara_l(step: str):
     members = SecOpsBackend.udm_schema["GroupedFields"]["hostname"]
-    positive = "(" + " AND ".join(f'$event1.{m} = "" nocase' for m in members) + ")"
+    positive = every_value("(" + " AND ".join(f'$event1.{m} = "" nocase' for m in members) + ")")
     negated = "(" + " OR ".join(f'$event1.{m} != "" nocase' for m in members) + ")"
     assert _convert("hostname", "'Q'", "sel", "yara_l", step) == _expected(positive, "yara_l")
     assert _convert("hostname", "'Q'", "not sel", "yara_l", step) == _expected(negated, "yara_l")
@@ -248,6 +249,7 @@ def test_an_emptied_value_after_another_value_of_an_expansion(step: str):
             ("\N{HORIZONTAL BAR}a", " OR "),
         )
     ]
+    forms[1] = every_value(forms[1])
     assert query == _expected("(" + " OR ".join(forms) + ")", "yara_l")
 
 

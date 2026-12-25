@@ -384,7 +384,7 @@ def test_a_condition_the_pipeline_empties_adds_no_query():
         ),
         pytest.param(
             "{a: {principal.ip|cidr: 10.0.0.0/8}, condition: not a}",
-            '(NOT net.ip_in_range_cidr($event1.principal.ip, "10.0.0.0/8"))',
+            '(NOT net.ip_in_range_cidr(any $event1.principal.ip, "10.0.0.0/8"))',
             id="negated-cidr",
         ),
         pytest.param(
@@ -1078,7 +1078,7 @@ def test_a_field_whose_name_is_too_long_with_the_event_is_left_out():
         pytest.param(
             "{a: {principal.ip|cidr: 10.0.0.0/8}, condition: not a}",
             "USER_LOGIN",
-            [LOGIN_TYPES, '(NOT net.ip_in_range_cidr($event1.principal.ip, "10.0.0.0/8"))'],
+            [LOGIN_TYPES, '(NOT net.ip_in_range_cidr(any $event1.principal.ip, "10.0.0.0/8"))'],
             id="cidr",
         ),
         pytest.param(

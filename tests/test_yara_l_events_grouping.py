@@ -86,6 +86,9 @@ def _convert(
 def _fields(text: str, output_format: str) -> str:
     """The text with the short field names of FIELDS replaced, and "$event1." in front of every field for YARA-L."""
     prefix = "$event1." if output_format == "yara_l" else ""
+    if output_format == "yara_l":
+        # target.ip can hold several addresses, and NOT must mean that none is in the network (#75).
+        text = text.replace("NOT net.ip_in_range_cidr(IP", "NOT net.ip_in_range_cidr(any IP")
     text = re.sub(r"\b(IMG|USER|PORT|IP|PROTO)\b", lambda match: prefix + FIELDS[match[1]], text)
     return text.replace("metadata.event_type", prefix + "metadata.event_type")
 

@@ -222,6 +222,34 @@ The SecOps backend supports the following output formats. Choose one with sigma-
 - `default`: Google SecOps UDM search queries. This is what you get without `-f` or `output_format`.
 - `yara_l`: YARA-L 2.0 rules (in beta).
 
+## Fields that can hold several values
+
+Some UDM fields can hold several values in one event, such as `target.ip`, or `network.dns.questions.name`, because an
+event can have several DNS questions. In Sigma, `not` with a condition on such a field means that none of its values
+match. A UDM search with `!=` means that too. In a YARA-L rule it doesn't: a condition is tested on one value at a
+time, so `$event1.target.ip != "10.0.0.1"` also matches an event with that address and another one. A test on a SecOps
+tenant showed both ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)).
+
+So on a field that can hold several values, a YARA-L rule gets one of the words `all` and `any` from Google's
+[repeated fields page](https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields)
+([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)):
+
+| Rule on `target.ip` | YARA-L |
+| --- | --- |
+| `10.0.0.1` | `$event1.target.ip = "10.0.0.1" nocase` |
+| the same under `not` | `all $event1.target.ip != "10.0.0.1" nocase` |
+| `['::1', '::2']` under `not` | `all $event1.target.ip != /^::1$/ nocase AND all $event1.target.ip != /^::2$/ nocase` |
+| `\|cidr: 10.0.0.0/8` under `not` | `(NOT net.ip_in_range_cidr(any $event1.target.ip, "10.0.0.0/8"))` |
+| `null` | `all $event1.target.ip = ""` |
+| `null` under `not`, or `\|exists: true` | `$event1.target.ip != ""` |
+
+- `null`, an empty string and `|exists: false` mean that no value is set, so they need `all` without `not`, and need no
+  extra word with it.
+- The backend finds these fields in the bundled UDM schema, which takes them from Google's UDM field list. A field with
+  one value never gets the words, because SecOps rejects them there. The `default` format never has them.
+- A negated `|lt`, `|lte`, `|gt` or `|gte` is an error in YARA-L on such a field when its range includes 0, for example
+  `network.dns.questions.type|lt: 5` under `not` (see [Google SecOps limitations](limitations.md)).
+
 ## Processing Pipelines
 
 The backend provides the following processing pipeline in `sigma.pipelines.secops`:

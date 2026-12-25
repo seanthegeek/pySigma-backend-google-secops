@@ -53,6 +53,11 @@ def test_an_ordinary_rule_has_no_problems():
     ) == []  # fmt: skip
 
 
+def test_all_and_any_before_fields_that_can_hold_several_values_are_no_problem():
+    rule = _changed("cidr($event2.principal.ip", "cidr(any $event2.principal.ip")
+    assert rule_problems(rule.replace("($event2.security_result", "(all $event2.security_result")) == []
+
+
 MATCH = "  match:\n    $group_ip over 5m\n\n"
 OUTCOME = GOOD[GOOD.index("  outcome:") : GOOD.index("  condition:")]
 
@@ -192,6 +197,35 @@ OUTCOME = GOOD[GOOD.index("  outcome:") : GOOD.index("  condition:")]
             ")$event1( and #event2 >= 3",
             ["the parentheses don't match: )$event1( and #event2 >= 3 and $sent > 500"],
             id="closed-before-opened",
+        ),
+        pytest.param(
+            "$event1.target.hostname !=",
+            "all $event1.target.hostname !=",
+            ["'all' is before target.hostname, which holds one value"],
+            id="all-on-a-field-with-one-value",
+        ),
+        pytest.param(
+            "cidr($event2.principal.ip",
+            "cidr(any $event2.principal.artifact.ip",
+            ["'any' is before principal.artifact.ip, which holds one value"],
+            id="any-on-a-field-with-one-value",
+        ),
+        pytest.param(
+            "array_distinct($event2.",
+            "array_distinct(all $event2.",
+            ["'all' isn't before a field in events:: $field_ip = array_distinct(all $event2.principal.ip)"],
+            id="all-outside-events",
+        ),
+        pytest.param(
+            "($event2.security_result",
+            "(all ($event2.security_result",
+            [
+                "'all' isn't before a field in events:: (all ($event2.security_result.risk_score > 5.5 AND "
+                "$event2.principal.hostname in %list.name)",
+                "the parentheses don't match: (all ($event2.security_result.risk_score > 5.5 AND "
+                "$event2.principal.hostname in %list.name)",
+            ],
+            id="all-before-a-parenthesis",
         ),
     ],
 )

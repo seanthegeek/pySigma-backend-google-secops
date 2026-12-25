@@ -17,6 +17,7 @@ from sigma.processing.transformations.base import StringValueTransformation
 from sigma.rule import SigmaRule
 from sigma.types import SigmaString
 from tests.query_oracle import Event, disagreements
+from tests.repeated_fields import every_value
 
 RULE = """
 title: Routing
@@ -47,7 +48,7 @@ def _any(algorithm: str | None, text: str) -> str:
 
 
 def _none(algorithm: str | None, text: str) -> str:
-    return " AND ".join(f"{member} {text}" for member in _members(algorithm))
+    return every_value(" AND ".join(f"{member} {text}" for member in _members(algorithm)))
 
 
 def _rule_text(line: str) -> str:
@@ -114,7 +115,7 @@ def test_a_list_gives_each_member_its_own_values_and_the_unrouted_ones():
     )
     sel = "Hashes|contains: ['MD5=aa', 'SHA1=bb', 'cc']"
     assert _yara_l(sel) == _rule_text(positive)
-    assert _yara_l(sel, "not sel") == _rule_text(negated)
+    assert _yara_l(sel, "not sel") == _rule_text(every_value(negated))
 
 
 def test_a_list_of_one_algorithm_leaves_the_other_members_out():
@@ -175,7 +176,7 @@ def test_a_list_with_an_empty_string_is_written_value_by_value(condition: str):
     sel = f"hash: ['{SHA1}', '']"
     sha1 = f'"{SHA1}" nocase'
     if condition == "sel":
-        every_empty = "(" + " AND ".join(f'{member} = "" nocase' for member in _members(None)) + ")"
+        every_empty = "(" + _none(None, '= "" nocase') + ")"
         line = f"({_any('sha1', '= ' + sha1)} OR {every_empty})"
     else:
         some_set = "(" + " OR ".join(f'{member} != "" nocase' for member in _members(None)) + ")"
@@ -210,7 +211,7 @@ def _lists(patterns: dict[str, list[str]]) -> tuple[str, str]:
     negated = " AND ".join(
         "(" + " AND ".join(f"$event1.{m} != /{v}/ nocase" for v in values(m)) + ")" for m in HASH_MEMBERS
     )
-    return positive, negated
+    return positive, every_value(negated)
 
 
 _STAR_ABC = _lists({"md5": ["^", "^abc$"], "sha1": ["^"], "sha256": ["^"]})

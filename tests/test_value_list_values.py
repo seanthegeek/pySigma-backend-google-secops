@@ -26,6 +26,7 @@ from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.rule import SigmaRule
 from sigma.types import SigmaNumber
 from tests.query_oracle import Event, disagreements, query_line
+from tests.repeated_fields import every_value
 
 FIELD = "target.process.command_line"  # an ordinary string field
 ALIAS = "namespace"  # a grouped alias; its members in the bundled schema, in its order:
@@ -271,7 +272,7 @@ def test_a_cased_list_of_hashes_goes_to_the_members_of_each_algorithm_without_no
         "(" + " OR ".join(f"{member} = /{texts[member]}/" for member in members) + ")", "yara_l"
     )
     assert _convert(cased, "not sel", "yara_l") == _output(
-        " AND ".join(f"({member} != /{texts[member]}/)" for member in members), "yara_l"
+        every_value(" AND ".join(f"({member} != /{texts[member]}/)" for member in members)), "yara_l"
     )
     assert _convert(cased, "sel", "default") == f"hash = /^{MD5}$|^{SHA1}$/"
     assert _convert(cased, "not sel", "default") == f"(hash != /^{MD5}$/ AND hash != /^{SHA1}$/)"
@@ -284,7 +285,7 @@ def test_a_cased_and_another_hash_are_each_routed_by_themselves():
     assert (len(md5), len(sha1)) == (4, 4)
     assert _convert(mixed, "sel", "yara_l") == _output(f"(({' OR '.join(md5)}) OR ({' OR '.join(sha1)}))", "yara_l")
     assert _convert(mixed, "not sel", "yara_l") == _output(
-        " AND ".join(text.replace(" = ", " != ") for text in md5 + sha1), "yara_l"
+        every_value(" AND ".join(text.replace(" = ", " != ") for text in md5 + sha1)), "yara_l"
     )
 
 
@@ -326,7 +327,7 @@ def test_the_sample_events_tell_a_cased_list_from_one_with_nocase():
     rule = collection.rules[0]
     assert isinstance(rule, SigmaRule)
     wrong = disagreements(rule.detection.parsed_condition[0].parsed, f"{query} nocase", FIELD_EVENTS)
-    assert {found.event[FIELD] for found in wrong} == {"abc", "ABC", "DEF"}
+    assert {str(found.event[FIELD]) for found in wrong} == {"abc", "ABC", "DEF"}
 
 
 def _exponent(field: str) -> str:
