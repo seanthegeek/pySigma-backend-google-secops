@@ -109,9 +109,8 @@ def convert_tree(code_root: pathlib.Path, rules_dir: pathlib.Path) -> Conversion
     for path in sorted(p for p in rules_dir.rglob("*.yml") if p.is_file()):
         name = path.relative_to(rules_dir).as_posix()
         for output_format in OUTPUT_FORMATS:
-            # A new backend and a freshly parsed rule for every conversion: the pipeline
-            # changes the rule objects it converts, and convert_rule() reuses the
-            # pipeline of its first call (issue #5).
+            # A new backend and a freshly parsed rule for every conversion, because the
+            # pipeline changes the rule objects it converts.
             # pySigma annotates Backend.__new__'s **kwargs as dict[str, Any], so pyright rejects a valid pipeline.
             backend = SecOpsBackend(processing_pipeline=secops_udm_pipeline())  # pyright: ignore[reportArgumentType]
             try:
