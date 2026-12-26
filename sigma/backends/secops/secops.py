@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from importlib import resources
 from ipaddress import IPv6Network
-from typing import Any, ClassVar, Literal, TypeVar, cast
+from typing import Any, ClassVar, Literal, NoReturn, TypeVar, cast
 
 from sigma.backends.secops.correlation import (
     MAX_LOOK_UP_CHARACTERS,
@@ -131,7 +131,9 @@ _VARIABLE = re.compile(r"\$\w+")
 #   writes only text that fully matches _INTEGER_TEXT or _DECIMAL_TEXT (ASCII digits and at most one
 #   "."), never quotes, a regex or nocase; null, an empty string and exists write 0, and so does the
 #   "!= 0" that SecOpsBackend._number_comparison adds to a comparison whose range includes 0;
-# - on a bool field, SecOpsBackend._bool_condition writes only the fixed text true or false.
+# - on a bool field, SecOpsBackend._bool_condition writes only the fixed text true or false;
+# - on a field that is a group of fields or holds a time, bytes or a value of another such type,
+#   SecOpsBackend._refused_condition writes nothing and raises (#94).
 # Everywhere else:
 # - a string value without wildcards: _string_literal, which writes it through quoted_string
 #   (sigma/pipelines/secops/quoting.py);
@@ -144,11 +146,10 @@ _VARIABLE = re.compile(r"\$\w+")
 # - a single number on a string field, or a grouped field whose members are all strings:
 #   SecOpsBackend._number_on_string_field, which writes the number's text through _string_literal; a |lt,
 #   |lte, |gt or |gte comparison there is rejected;
-# - a single number on any other field with no typed writer (a timestamp, bytes and so on, #94, or a field the
-#   schema doesn't have), including the number of a comparison: str() of the number, in
-#   SecOpsBackend._field_condition;
-# - a number in a value list written as one regular expression, on a field with no typed writer (or one the schema
-#   doesn't have), string fields included: str() of the number, escaped and anchored as regex text, in
+# - a single number on any other field with no typed writer (a field the schema doesn't have), including the number
+#   of a comparison: str() of the number, in SecOpsBackend._field_condition;
+# - a number in a value list written as one regular expression, on a field with no typed writer (a string field, or
+#   a field the schema doesn't have): str() of the number, escaped and anchored as regex text, in
 #   convert_value_for_in_expression. On a string field it first passes the checks a single number gets
 #   (SecOpsBackend._string_field_number_text). A list on an enum, numeric or bool field never gets there: each value
 #   goes to that field's typed writer;
@@ -643,6 +644,9 @@ class SecOpsBackend(TextQueryBackend):
       strings 'true' and 'false' (ASCII, any case) are those literals; false, null, an empty string and exists:
       false are field = false, the zero value of a bool; exists: true is field = true. Every other value is rejected
       (see _bool_condition).
+    - A condition on a field that is a group of fields (principal, network.dns) or holds a time, bytes or a value of
+      another type the backend can't write (see _refused_condition) is rejected (#94). A query expression from a
+      pipeline is still written.
     - Forward slashes delimit regex in UDM, so values written inside a regex escape them.
     - The aim is to write nocase wherever Sigma's meaning is case-insensitive and SecOps allows it, so
       those comparisons don't depend on UDM search's case-sensitivity toggle (case-insensitive by default).
@@ -1587,7 +1591,8 @@ class SecOpsBackend(TextQueryBackend):
 
         Timestamp parts are unsupported. For other values except query expressions, a field whose kind of value
         (see value_type in field_types.py) has a writer in _TYPED_WRITERS goes to that writer first: an enum field to
-        _enum_condition, a numeric field to _number_condition and a bool field to _bool_condition. A number or a
+        _enum_condition, a numeric field to _number_condition and a bool field to _bool_condition; a group of fields,
+        a timestamp, bytes or a field of another such type goes to _refused_condition, which raises. A number or a
         comparison on a string field (or a grouped field whose members are all strings) goes to
         _number_on_string_field. For other fields: strings, numbers, regular expressions, comparisons, null and
         exists become a _Comparison, and CIDR values a _FunctionCall. The other types keep pySigma's writers, which
@@ -1619,8 +1624,8 @@ class SecOpsBackend(TextQueryBackend):
         ):
             return self._number_on_string_field(cond, field)
         if isinstance(value, SigmaNumber):
-            # A number on a field with no typed writer that isn't a string field (a timestamp, bytes and so on, #94,
-            # or a field the schema doesn't have).
+            # A number on a field with no typed writer that isn't a string field: a field the schema doesn't have (or
+            # a grouped name whose members differ in type, which the bundled schema has none of).
             return _Comparison(field, "=", str(value))
         if isinstance(value, SigmaRegularExpression):
             # _regex_literal adds the / delimiters and rejects the patterns it can't write: see its docstring.
@@ -1743,9 +1748,10 @@ class SecOpsBackend(TextQueryBackend):
           value with another value of the same field. One regular expression is case-sensitive or not as a whole, so
           each value is written with its own case rule instead (#29). A list whose values are all |cased stays a list,
           written without nocase;
-        - the field's kind has a writer in _TYPED_WRITERS (an enum, numeric or bool field), because the list writers
-          write a regular expression, which SecOps rejects on an enum field (#79), on a numeric field (#83) and on a
-          bool field (#93);
+        - the field's kind has a writer in _TYPED_WRITERS. On an enum, numeric or bool field, that is because the list
+          writers write a regular expression, which SecOps rejects on an enum field (#79), on a numeric field (#83) and
+          on a bool field (#93). On a group of fields, a timestamp, bytes and the other such types, the writer raises
+          (_refused_condition, #94);
         - on a grouped alias, in both formats, a value is the empty string. On an alias it means that no member is
           set (#55, M2), which "^$" in a regular expression doesn't say, so it is written as it is alone (#161);
         - on a repeated field in YARA-L (_is_repeated), a value is the empty string. There too it means that no value is
@@ -2284,10 +2290,32 @@ class SecOpsBackend(TextQueryBackend):
             )
         return text
 
+    def _refused_condition(self, cond: ConditionFieldEqualsValueExpression, field_type: UDMFieldType) -> NoReturn:
+        """Refuse a condition on a field whose values the backend can't write (#94).
+
+        The "message" kind is a group of fields, which isn't a value. The "other" kind is every type the backend has
+        no way to write: timestamps, bytes, and the rest of what UDMFieldType lists. A type a later schema adds falls
+        under it, so it is refused too. The error names the field without the yara_l prefix, so both output formats
+        give the same message.
+        """
+        if field_type.kind == "message":
+            reason = "it is a group of fields, not a value"
+        elif field_type.schema_type == "google.protobuf.timestamp":
+            reason = "it holds a time, which the backend can't compare"
+        elif field_type.schema_type == "bytes":
+            reason = "it holds bytes, and a Sigma value doesn't say how its text stands for them"
+        else:
+            reason = f"the backend can't write a condition on a field of its type ({field_type.schema_type})"
+        raise SigmaFeatureNotSupportedByBackendError(
+            f"The field {strip_event_variable(cond.field)!r} can't be used in a condition: {reason}",
+            source=getattr(cond, "source", None),
+        )
+
     # The writer for each kind of field (see value_type in field_types.py) whose values the backend writes in a way
-    # of its own. _field_condition sends a field condition on such a field to its writer, and
-    # decide_convert_condition_as_in_expression keeps a value list on such a field off the list writers, so each
-    # value comes back through the writer. Those two gates are the only ways to a value writer.
+    # of its own, or refuses (_refused_condition, which raises instead of writing). _field_condition sends a field
+    # condition on such a field to its writer, and decide_convert_condition_as_in_expression keeps a value list on
+    # such a field off the list writers, so each value comes back through the writer. Those two gates are the only
+    # ways to a value writer.
     _TYPED_WRITERS: ClassVar[
         dict[
             FieldKind,
@@ -2300,6 +2328,8 @@ class SecOpsBackend(TextQueryBackend):
         "enum": _enum_condition,
         "number": _number_condition,
         "bool": _bool_condition,
+        "message": _refused_condition,
+        "other": _refused_condition,
     }
 
     def convert_condition(

@@ -43,8 +43,9 @@ def _collection(detection: dict, condition: str) -> SigmaCollection:
     )
 
 
-def _convert(detection: dict, condition: str, output_format: str) -> str:
-    [query] = SecOpsBackend(secops_udm_pipeline()).convert(_collection(detection, condition), output_format)
+def _convert(detection: dict, condition: str, output_format: str, pipeline: bool = True) -> str:
+    backend = SecOpsBackend(secops_udm_pipeline()) if pipeline else SecOpsBackend()
+    [query] = backend.convert(_collection(detection, condition), output_format)
     return query
 
 
@@ -171,7 +172,9 @@ def _named(section: object, field: str) -> object:
 OTHER = {"principal.hostname": "h"}
 
 
-def _check_under_every_condition(section: object, texts: tuple[str, str], output_format: str) -> None:
+def _check_under_every_condition(
+    section: object, texts: tuple[str, str], output_format: str, pipeline: bool = True
+) -> None:
     """Compare the whole output for sel and not sel, alone, in an AND and in an OR.
 
     In an OR a negated condition gets parentheses, also a negated list, which has its own already.
@@ -189,7 +192,7 @@ def _check_under_every_condition(section: object, texts: tuple[str, str], output
         "not sel or other": f"({negated}) OR {other}",
         "not (not sel)": positive,
     }.items():
-        assert _convert(detection, condition, output_format) == _output(query, output_format), condition
+        assert _convert(detection, condition, output_format, pipeline) == _output(query, output_format), condition
 
 
 @FORMATS
@@ -437,11 +440,11 @@ def test_only_numbers_whose_digits_are_wrong_are_rejected_in_a_list(output_forma
 
 
 @FORMATS
-def test_a_list_of_numbers_on_a_field_that_holds_no_strings_is_not_checked(output_format: str):
-    # A timestamp field (#94) keeps the list it had.
-    field = "metadata.event_timestamp"
+def test_a_list_of_numbers_on_a_field_the_schema_does_not_have_is_not_checked(output_format: str):
+    # Without the SecOps pipeline the backend can't tell what the field holds, so no number is checked.
+    field = "SomeField"
     texts = _as_list(_targets(field, output_format), [("^1e-07$", "", False), ("^5$", "", False)])
-    _check_under_every_condition({field: [0.0000001, 5]}, texts, output_format)
+    _check_under_every_condition({field: [0.0000001, 5]}, texts, output_format, pipeline=False)
 
 
 PLACEHOLDER_ERROR = "Attempt to convert unhandled placeholder 'foo' into query."

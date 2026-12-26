@@ -8,7 +8,7 @@ rejected, and so are a float that Python writes in exponent form and a whole num
 an inexact float, whose digits aren't what the author wrote, alone or in a list (#162). A list of numbers is a regular
 expression with each number anchored, so it matches only those numbers (#28, #18); null, exists, strings, wildcards,
 |re and |cidr keep their writers.
-Fields the schema doesn't have, and fields of other types (#94), keep the writers they had.
+Fields the schema doesn't have keep the writers they had.
 
 Every expected query below is compared whole, in both output formats and under four conditions.
 """
@@ -251,21 +251,26 @@ def test_a_field_the_schema_does_not_have_keeps_the_number_writer() -> None:
     assert SecOpsBackend().convert(rule) == ["SomeField = 4663"]
 
 
-def test_a_field_of_another_type_keeps_the_number_writer() -> None:
-    # Timestamps, bytes and the other kinds the backend has no writer for (#94) are not strings, so a number on
-    # them is written as before.
-    assert _convert("metadata.event_timestamp: 5", "sel", "default") == (
-        'metadata.event_type = "NETWORK_CONNECTION" AND metadata.event_timestamp = 5'
-    )
-
-
 @FORMATS
-@pytest.mark.parametrize("condition", CONDITIONS)
-def test_a_comparison_on_a_field_of_another_type_keeps_the_number_writer(condition: str, output_format: str) -> None:
-    # A comparison on a timestamp field is neither rejected, as on a string field, nor given the extra "!= 0" of a
-    # numeric field: it is written with its operator, and negated with the opposite one, as before (#94).
-    field = "metadata.event_timestamp"
-    expected = _under(condition, f"{field} < 4", f"{field} >= 4")
+@pytest.mark.parametrize(
+    ("condition", "query"),
+    [
+        ("sel", "SomeField < 4"),
+        ("not sel", "SomeField >= 4"),
+        ("other and sel", 'User = "alice" nocase AND SomeField < 4'),
+        ("other or not sel", 'User = "alice" nocase OR (SomeField >= 4)'),
+    ],
+)
+def test_a_comparison_on_a_field_the_schema_does_not_have_is_written_with_its_operator(
+    condition: str, query: str, output_format: str
+) -> None:
+    # It is neither rejected, as on a string field, nor given the extra "!= 0" of a numeric field.
+    rule = SigmaCollection.from_yaml(RULE.format(sel="SomeField|lt: 4", condition=condition))
     if output_format == "yara_l":
-        expected = expected.replace(field, "$event1." + field)
-    assert _convert(f"{field}|lt: 4", condition, output_format) == _expected(expected, output_format)
+        for name in ("User", "SomeField"):
+            query = query.replace(name, f"$event1.{name}")
+        query = (
+            'rule sigma_t {\n  meta:\n    rule_name = "t"\n    status = "test"\n\n  events:\n'
+            f"    {query_line(query)}\n\n  condition:\n    $event1\n}}"
+        )
+    assert SecOpsBackend().convert(rule, output_format) == [query]
