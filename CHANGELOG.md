@@ -351,7 +351,7 @@ by AttackIQ as `pysigma-backend-secops`.
     the zero value Google gives for numbers ("`0` for numbers",
     [match-syntax](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax)). On a SecOps tenant,
     `target.port = 0` finds events that have no `target.port` value and `target.port != 0` every event that has one,
-    in UDM search and YARA-L (#55); other numeric fields weren't checked. `field = 0` also matches a real 0;
+    in UDM search and YARA-L (#55). `field = 0` also matches a real 0;
   - a value that isn't a non-negative number the field's type can hold raises
     `SigmaFeatureNotSupportedByBackendError`: text with a sign, spaces, leading zeros, an exponent or digits from
     other scripts, a fraction on an integer field, and a number above the type's largest value. Google's YARA-L
