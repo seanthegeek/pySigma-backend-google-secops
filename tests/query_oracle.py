@@ -29,9 +29,11 @@ it tells by the event variable:
   condition matches when any value does. Only != and = were checked on a tenant.
 
 A comparison of two text fields (|fieldref, #118) is about fields that hold one value. On the Sigma side a field that
-isn't set equals nothing. On the query side it reads as "", so `a = b` holds when both are unset, and `a != b` doesn't
-hold when either is, as a UDM search did on a tenant (#55). What `a != b` does then in a YARA-L rule wasn't tested, so
-the caller can ask for either answer (`unset_differs`).
+isn't set equals nothing. On the query side, a UDM search on a tenant (#55) showed that `a = b` finds events where the
+values match, and that `a != b` finds events where both are set and differ, but not those where only `a` is set. The
+rest is assumed: that `a = b` holds when both are unset, because each reads as "", and that `a != b` doesn't hold then
+or when only `b` is set. In a YARA-L rule none of this was tested, so the caller can also ask for an `a != b` that holds
+when only one of the two is set (`unset_differs`).
 """
 
 import ipaddress
@@ -461,7 +463,7 @@ def compile_query(
     condition that the zero value satisfies.
 
     unset_differs says whether `a != b` between two fields holds when only one of them is set. In a UDM search it
-    doesn't (tenant, #55); in a rule it wasn't tested.
+    doesn't when only `a` is set (tenant, #55). With only `b` set, and in a rule, it wasn't tested.
     """
     tokens, in_rule = _tokens(query, variable)
     position = 0

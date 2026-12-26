@@ -1,9 +1,11 @@
 """Comparing two fields of one event with |fieldref (#118), and mapping both of its fields (#65).
 
 What SecOps does with such a comparison was tested on a tenant on 2026-12-26 (#55): in a UDM search, a = b nocase finds
-the events where the two values match, and a != b nocase those where both are set and differ, but not those where only
-one is set. A rule with $event1.a = $event1.b nocase compiles. So the backend adds conditions for a field that isn't
-set, and refuses what wasn't tested.
+events where the two values match, and a != b nocase finds events where both are set and differ, but not those where
+only a is set. A rule with $event1.a = $event1.b nocase compiles, and so does one with the negated form. Events with
+only b set, or neither, weren't tested, and no event with an unset field was tested in a rule. So the backend adds
+conditions for a field that isn't set, which make the query right whatever SecOps does, and refuses the kinds of
+comparison that weren't tested.
 """
 
 import itertools
@@ -201,10 +203,14 @@ def _cannot_compare(field: str, reason: str) -> str:
 
 def _own(field: str, schema_type: str) -> str:
     return (
-        f"A SigmaFieldReference value can't be used on the numeric field {field!r} ({schema_type}): the SecOps backend "
-        "writes only numbers, strings of decimal digits, comparisons with a number, null, an empty string and exists "
-        "on a numeric field"
+        f"A field reference (|fieldref) can't be used on the numeric field {field!r} ({schema_type}): the SecOps "
+        "backend writes only numbers, strings of decimal digits, comparisons with a number, null, an empty string and "
+        "exists on a numeric field"
     )
+
+
+def _one_field(field: str) -> str:
+    return f"The fields can't be compared (|fieldref): both are {field!r} in UDM"
 
 
 H = "principal.hostname"
@@ -244,6 +250,11 @@ REFUSED: dict[str, tuple[dict[str, Any], str]] = {
     "a number first keeps its own error": ({"target.port|fieldref": "hash"}, _own("target.port", "int32")),
     "two numbers": ({"target.port|fieldref": "principal.port"}, _own("target.port", "int32")),
     "one of a list": ({f"{H}|fieldref": ["target.hostname", "hash"]}, _cannot_compare("hash", GROUPED)),
+    # The same field twice: the reasons above come first, and each is true of the field.
+    "a grouped field twice": ({"hash|fieldref": "grouped.hash"}, _cannot_compare("hash", GROUPED)),
+    "a repeated field twice": ({"target.ip|fieldref": "target.ip"}, _cannot_compare("target.ip", SEVERAL)),
+    "a number twice": ({"target.port|fieldref": "target.port"}, _own("target.port", "int32")),
+    "with contains": ({f"{H}|fieldref|contains": H}, ONLY_EQUAL),
 }
 
 
@@ -255,6 +266,58 @@ def test_a_comparison_that_is_refused(case: str, condition: str, output_format: 
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
         SecOpsBackend(secops_udm_pipeline()).convert(_rules(selection, condition, UNKNOWN), output_format)
     assert str(error.value) == message
+
+
+IMAGE = "target.process.file.full_path"
+REGISTRY = {"category": "registry_event", "product": "windows"}
+# The selection, the log source, and the UDM field that both names stand for.
+ONE_FIELD: dict[str, tuple[dict[str, Any], dict[str, str], str]] = {
+    "mapped to one field": ({"Image|fieldref": "CurrentDirectory"}, PROCESS, IMAGE),
+    "one from the common mappings": ({"User|fieldref": "TargetUserName"}, PROCESS, USER),
+    "no registry rename": ({"TargetObject|fieldref": "NewName"}, REGISTRY, "target.registry.registry_key"),
+    "written twice": ({"User|fieldref": "User"}, PROCESS, USER),
+    "UDM name written twice": ({f"{H}|fieldref": H}, UNKNOWN, H),
+    "a Sigma name and its UDM name": ({"User|fieldref": USER}, PROCESS, USER),
+    "cased": ({"Image|cased|fieldref": "CurrentDirectory"}, PROCESS, IMAGE),
+    "neq": ({"Image|fieldref|neq": "CurrentDirectory"}, PROCESS, IMAGE),
+    "last of a list": ({"Image|fieldref": ["User", "CurrentDirectory"]}, PROCESS, IMAGE),
+    "first of a list": ({"Image|fieldref": ["CurrentDirectory", "User"]}, PROCESS, IMAGE),
+    "one of all": ({"Image|fieldref|all": ["User", "CurrentDirectory"]}, PROCESS, IMAGE),
+}
+
+
+@FORMATS
+@pytest.mark.parametrize("condition", ["sel", "not sel", "not (not sel)"])
+@pytest.mark.parametrize("case", ONE_FIELD)
+def test_two_names_for_one_udm_field_are_refused(case: str, condition: str, output_format: str):
+    selection, logsource, field = ONE_FIELD[case]
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
+        SecOpsBackend(secops_udm_pipeline()).convert(_rules(selection, condition, logsource), output_format)
+    assert str(error.value) == _one_field(field)
+
+
+def test_two_names_for_one_udm_field_are_refused_in_a_correlation_rule():
+    base = CROSS_USER.replace("SEL", "sel").replace("ParentUser", "TargetUserName")
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
+        convert(LOGIN, base, correlation("temporal_ordered", "[login, cross_user]", condition="{gte: 2}"))
+    assert str(error.value) == _one_field(USER)
+
+
+def test_the_old_and_new_name_of_a_registry_rename_are_two_fields():
+    # The same two Sigma fields as in "no registry rename", but a rename's TargetObject is the old name (#68, #69).
+    rename = {"EventType": "RenameKey", "TargetObject|fieldref": "NewName"}
+    [query] = new_backend().convert(_rules(rename, logsource=REGISTRY))
+    assert query == (
+        '(metadata.event_type = "REGISTRY_CREATION" OR metadata.event_type = "REGISTRY_DELETION" OR '
+        'metadata.event_type = "REGISTRY_MODIFICATION") AND metadata.event_type = "REGISTRY_MODIFICATION" AND '
+        "(src.registry.registry_key = target.registry.registry_key nocase AND "
+        'src.registry.registry_key != "")'
+    )
+    assert _query(rename, "sel", "yara_l", REGISTRY) == (
+        '$event1.metadata.event_type = "REGISTRY_MODIFICATION" AND '
+        "($event1.src.registry.registry_key = $event1.target.registry.registry_key nocase AND "
+        '$event1.src.registry.registry_key != "")'
+    )
 
 
 @FORMATS
@@ -313,7 +376,6 @@ SELECTIONS: list[Any] = [
     {"User|fieldref": "ParentUser"},
     {"User|cased|fieldref": "ParentUser"},
     {"User|fieldref|neq": "ParentUser"},
-    {"User|fieldref": "User"},
     {"User|fieldref": "ParentUser", "ParentUser|fieldref": "CommandLine"},
     LIST,
     ALL,
@@ -334,10 +396,10 @@ def _differences(selection: Any, condition: str, output_format: str, unset_diffe
     return sum(evaluate(event) != sigma_matches(tree, event) for event in EVENTS)
 
 
-# In a UDM search, a != b doesn't find an event with one of the two unset. In a rule that wasn't tested, so the query
-# must be right either way.
+# In a UDM search, a != b doesn't find an event with only a set. With only b set, and in a rule, that wasn't tested, so
+# the query must be right whether or not an unset field differs from a set one.
 MODELS = pytest.mark.parametrize(
-    ("output_format", "unset_differs"), [("default", False), ("yara_l", False), ("yara_l", True)]
+    ("output_format", "unset_differs"), [("default", False), ("default", True), ("yara_l", False), ("yara_l", True)]
 )
 
 
@@ -362,11 +424,13 @@ def test_each_condition_for_an_unset_field_is_needed(condition: str, without: st
         ({USER: "a", PARENT: "A"}, True, False),
         ({USER: "a", PARENT: "b"}, False, True),
         ({USER: "a", PARENT: ""}, False, False),
+        # Assumptions: no event with only the second field set, or with neither, was tested on a tenant.
         ({USER: "", PARENT: "b"}, False, False),
         ({USER: "", PARENT: ""}, True, False),
     ],
 )
-def test_the_evaluator_reads_two_fields_as_a_udm_search_does(event: Event, same: bool, different: bool):
+def test_how_the_evaluator_reads_two_fields(event: Event, same: bool, different: bool):
+    """The first three rows are what a UDM search did on a tenant (#55); the last two are assumptions."""
     assert compile_query(f"{USER} = {PARENT} nocase")(event) is same
     assert compile_query(f"{USER} != {PARENT} nocase")(event) is different
 

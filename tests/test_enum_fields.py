@@ -273,9 +273,9 @@ def _non_ascii(described: str) -> str:
     )
 
 
-def _rejected_type(type_name: str, field: str = PROTOCOL) -> str:
+def _rejected_type(described: str, field: str = PROTOCOL) -> str:
     return (
-        f"A {type_name} value can't be used on the enum field {field!r}: the SecOps backend writes only strings, "
+        f"{described} can't be used on the enum field {field!r}: the SecOps backend writes only strings, "
         "regular expressions, null and exists on a field that takes one of a fixed list of names"
     )
 
@@ -307,10 +307,10 @@ REJECTED: dict[str, tuple[str, str]] = {
     # Each value a |windash expansion gives goes through the same matching.
     "windash with a dash": ("Protocol|windash: '-tcp'", _no_match("Value '-tcp'")),
     # Every value type other than strings, regular expressions, null and exists (decision D2).
-    "number": ("Protocol: 6", _rejected_type("SigmaNumber")),
-    "comparison": ("Protocol|gt: 5", _rejected_type("SigmaCompareExpression")),
-    "cidr": ("Protocol|cidr: 10.0.0.0/8", _rejected_type("SigmaCIDRExpression")),
-    "boolean": ("Protocol: true", _rejected_type("SigmaBool")),
+    "number": ("Protocol: 6", _rejected_type("A SigmaNumber value")),
+    "comparison": ("Protocol|gt: 5", _rejected_type("A SigmaCompareExpression value")),
+    "cidr": ("Protocol|cidr: 10.0.0.0/8", _rejected_type("A SigmaCIDRExpression value")),
+    "boolean": ("Protocol: true", _rejected_type("A SigmaBool value")),
     # On network.direction, |cased needs the exact text, and a wildcard matches names only, not "true".
     "cased upper case Initiated": (
         "Initiated|cased: 'TRUE'",
@@ -319,10 +319,13 @@ REJECTED: dict[str, tuple[str, str]] = {
     "wildcard Initiated": ("Initiated: 'tru*'", _no_match("Value 'tru*'", DIRECTION)),
     # A |windash expansion isn't looked up, and "true" is none of the field's names.
     "windash Initiated": ("Initiated|windash: 'true'", _no_match("Value 'true'", DIRECTION)),
-    "Initiated comparison": ("Initiated|gt: 5", _rejected_type("SigmaCompareExpression", DIRECTION)),
-    "Initiated cidr": ("Initiated|cidr: 10.0.0.0/8", _rejected_type("SigmaCIDRExpression", DIRECTION)),
-    "Initiated field reference": ("Initiated|fieldref: User", _rejected_type("SigmaFieldReference", DIRECTION)),
-    "field reference": ("Protocol|fieldref: User", _rejected_type("SigmaFieldReference")),
+    "Initiated comparison": ("Initiated|gt: 5", _rejected_type("A SigmaCompareExpression value", DIRECTION)),
+    "Initiated cidr": ("Initiated|cidr: 10.0.0.0/8", _rejected_type("A SigmaCIDRExpression value", DIRECTION)),
+    "Initiated field reference": (
+        "Initiated|fieldref: User",
+        _rejected_type("A field reference (|fieldref)", DIRECTION),
+    ),
+    "field reference": ("Protocol|fieldref: User", _rejected_type("A field reference (|fieldref)")),
     "timestamp part": ("Protocol|hour: 3", "The SecOps backend doesn't support the timestamp modifier |hour"),
 }
 

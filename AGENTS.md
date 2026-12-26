@@ -351,11 +351,15 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       values, checked in that order for the condition's own field and then for the other. A typed writer refuses a field
       reference on its field before that, with its own error. A grouped alias is refused before `_field_written` turns
       to its members.
+    - Refused after those checks: two names for one UDM field (the maintainer's decision). In a `process_creation`
+      rule, `Image|fieldref: CurrentDirectory` would compare `target.process.file.full_path` with itself, which finds
+      every event where the field is set. `User|fieldref: User` is refused too, because the backend sees only the UDM
+      names.
     - `_field_written` refuses an expansion of field references (`|windash|fieldref`): pySigma's field mappings, the
       step that adds `$event1.` included, don't reach a reference inside an expansion.
     - pySigma never puts a field reference in a value list (see "Value lists").
     - `tests/test_field_references.py` compares the queries with the rules on sample events, with both possible
-      meanings of `!=` in a YARA-L rule (see "Sources of truth").
+      answers of `!=` for an event where only one field is set (see "Sources of truth").
   - Refused fields (#94): `_refused_condition` raises `SigmaFeatureNotSupportedByBackendError` for every condition on a
     field of kind `message` (a group of fields, such as `principal`) or `other` (a timestamp, bytes and the other
     types `UDMFieldType` lists), so nothing is written for one. A query expression from a pipeline is still written,
@@ -760,8 +764,9 @@ third. Read the detail page, not only an overview, because overviews leave out e
     1,000,000 rule limit counts characters or UTF-8 bytes (M7 in #55; the backend counts characters, so a rule with
     non-ASCII text could pass it and be rejected by SecOps if SecOps counts bytes), whether
     an unparenthesized query line, with no `OR` outside parentheses, under an unparenthesized event-type line
-    compiles and gives the same results as the parenthesized form (#102), and whether events join when their group
-    values differ only in letter case (C9; all tracked in #55).
+    compiles and gives the same results as the parenthesized form (#102), whether events join when their group values
+    differ only in letter case (C9), and whether `!=` between two fields in a YARA-L rule finds an event with one of
+    them unset (#118; all tracked in #55).
   - Settled on a SecOps tenant (#55): `!=` with a `/regex/` literal works in UDM search and YARA-L; an unanchored
     regular expression matches anywhere in the value (a substring match); `\/` inside a `/regex/` literal is read as
     a plain `/`; `//` inside a double-quoted string doesn't start a comment; and rule names made of lower-case ASCII
@@ -806,10 +811,13 @@ third. Read the detail page, not only an overview, because overviews leave out e
     single event, the rule with `over 5m after $event1` reports nothing, so that window includes the timestamp of the
     event it is tied to (C16; not tested with `before`).
   - Settled on a SecOps tenant for comparing two fields of one event (#55, #118, 2026-12-26): a rule with
-    `$event1.a = $event1.b nocase` compiles. In UDM search, `a = b nocase` finds only the events where the two values
-    match (checked with `principal.hostname` and `principal.asset.hostname`), and `a != b nocase` finds events where
-    both are set and differ, but not events where only one is set. Not tested: whether `!=` between two fields in a
-    YARA-L rule finds an event where one is unset. The backend's text is right either way.
+    `$event1.a = $event1.b nocase` compiles, and so does the negated form, `(a != b nocase OR a = "" OR b = "")` with
+    `$event1.` in front of each field, in the full YARA-L output of SigmaHQ's cross-user process rule
+    (`proc_creation_win_susp_cross_user_process_spawn.yml`). In UDM search, `a = b nocase` finds events, and the two
+    values match in them (checked with `principal.hostname` and `principal.asset.hostname`), and `a != b nocase` finds
+    events where both are set and differ (checked with `metadata.vendor_name` and `metadata.product_name`), but not
+    events where only `a` is set. Not tested: events where only `b` is set, or neither, and any event with an unset field in
+    a YARA-L rule. The backend's text is right whatever SecOps does with them.
   - Settled on a SecOps tenant for bytes fields (#55, F1 to F3): in a rule, `metadata.id` compared with a quoted
     string, with or without `nocase`, or with a regular expression doesn't compile. Google's YARA-L
     [functions page](https://docs.cloud.google.com/chronicle/docs/yara-l/functions) documents `bytes.to_base64` and

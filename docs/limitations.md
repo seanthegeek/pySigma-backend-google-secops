@@ -65,6 +65,10 @@ can't work around them.
 
   It also refuses `|fieldref` together with `|contains`, `|startswith` or `|endswith`, or with `|windash` or
   `|base64offset`.
+- **Two Sigma fields that map to one UDM field can't be compared.** In a `process_creation` rule, `Image` and
+  `CurrentDirectory` are both `target.process.file.full_path`, so `Image|fieldref: CurrentDirectory` would compare that
+  field with itself and find every event where it is set. The backend refuses it. It also refuses a field compared with
+  itself, such as `User|fieldref: User`, because it sees only the UDM names.
 - **A match window is from 1 minute to 48 hours.** Google's
   [match section page](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax) gives these limits, so a
   [correlation rule](correlation-rules.md) with a shorter or longer `timespan` is refused.

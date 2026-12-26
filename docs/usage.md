@@ -269,12 +269,14 @@ Under `not`, or with `|neq`, it is written:
 
 - A YARA-L rule has the same text, with `$event1.` in front of each field.
 - A field that isn't set equals nothing. So the first form leaves out events where neither field is set, and the second
-  finds events where only one is, or neither. A UDM search needs the extra conditions for that: on a SecOps tenant, `!=`
-  between two fields didn't find an event where only one of them was set
-  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)).
+  finds events where only one is, or neither. The extra conditions are there for that: in a UDM search on a SecOps
+  tenant, `!=` between two fields didn't find events where only the first was set
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). How SecOps treats the other events
+  with an unset field wasn't tested, and the extra conditions give the right result either way.
 - `|cased|fieldref` leaves out `nocase`.
 - A list of fields becomes one comparison for each, joined with `OR`, or with `AND` for `|all`.
-- Both fields must hold text, and one value. [Limitations](limitations.md) lists what is refused.
+- Both fields must hold text, and one value, and they must be two different UDM fields.
+  [Limitations](limitations.md) lists what is refused.
 
 ## Processing Pipelines
 

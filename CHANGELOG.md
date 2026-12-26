@@ -756,7 +756,8 @@ by AttackIQ as `pysigma-backend-secops`.
   ([#118](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/118)). `User|fieldref: ParentUser` is
   `(target.user.userid = principal.user.userid nocase AND target.user.userid != "")`, and `not` and `|neq` also find
   events where either field isn't set. Fields that don't hold text, grouped fields, fields that can hold several values,
-  and `|contains`, `|startswith`, `|endswith`, `|windash` and `|base64offset` with `|fieldref` are refused. See
+  two Sigma fields that map to one UDM field (such as `Image` and `CurrentDirectory` in a `process_creation` rule), and
+  `|contains`, `|startswith`, `|endswith`, `|windash` and `|base64offset` with `|fieldref` are refused. See
   [Usage](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/usage.md#comparing-two-fields).
 - YARA-L rules have an `outcome:` section between `events:` and `condition:`
   ([#116](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/116)). It holds `$risk_score`, from

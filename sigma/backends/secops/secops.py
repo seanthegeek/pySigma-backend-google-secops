@@ -418,17 +418,26 @@ class _AllOf:
         return "(" + joiner.join(part.text(negated) for part in self.parts) + ")"
 
 
+def _described_type(value: object) -> str:
+    """What the writers of enum, numeric and bool fields call a value of a type they don't write, in an error."""
+    if isinstance(value, SigmaFieldReference):
+        return "A field reference (|fieldref)"
+    return f"A {type(value).__name__} value"
+
+
 @dataclass(frozen=True)
 class _FieldComparison:
     """Two text fields of one event that hold the same value (|fieldref, #118).
 
     Positive: (first = second nocase AND first != ""). In a UDM search and in a rule a text field that isn't set reads
-    as "", so without the second part an event with neither field set would match.
+    as "", so without the second part an event with neither field set could match. How SecOps compares two fields that
+    are both unset wasn't tested.
 
     Negated, by De Morgan's law, and with both fields asked about:
     (first != second nocase OR first = "" OR second = ""). In Sigma a field that isn't set equals nothing, so an event
-    with only one of them set matches. On a SecOps tenant, first != second in a UDM search didn't find such an event
-    (#55). What it does in a YARA-L rule wasn't tested; the text is right either way.
+    with only one of them set, or neither, matches. On a SecOps tenant, first != second in a UDM search didn't find
+    events with only the first field set (#55). Events with only the second one set, or neither, weren't tested, and
+    neither was any event with an unset field in a YARA-L rule. The text is right whatever SecOps does with them.
 
     Both forms are in their own parentheses, as an _AllOf is, and a negated one gets a second pair inside an OR. The
     names have been checked and never stand for several values (SecOpsBackend._field_comparison), so neither needs "all"
@@ -700,7 +709,8 @@ class SecOpsBackend(TextQueryBackend):
       matches (#55).
     - A field reference (|fieldref) is written as a comparison of the two fields, with conditions that keep a field
       that isn't set from counting as equal (#118, see _FieldComparison). Both must be text fields that hold one value,
-      and |contains, |startswith and |endswith are refused with it (see _field_comparison).
+      they must be two different UDM fields, and |contains, |startswith and |endswith are refused with it (see
+      _field_comparison).
     - A correlation rule (#97) is converted to a YARA-L rule with a match: section (see convert_correlation_rule):
       every type but value_percentile, and a temporal type only when all its rules must match. The backend doesn't
       write one as a UDM search, so the default format refuses it.
@@ -1720,6 +1730,11 @@ class SecOpsBackend(TextQueryBackend):
           _field_written turns to its members, so both output formats give the same error;
         - no tenant check shows how SecOps compares a field that can hold several values with another field.
 
+        After that, two names for one UDM field are refused. Two Sigma fields can map to the same UDM field, such as
+        Image and CurrentDirectory in a process_creation rule, and a comparison of a field with itself holds for every
+        event where the field is set. A rule that names one field twice (User|fieldref: User) is refused too, because
+        only the UDM names are known here.
+
         |contains, |startswith and |endswith are refused, because only equality was checked. The errors name a field
         without the yara_l prefix, so both output formats give the same message, except the one for a name that isn't
         safe to write (_check_field_name).
@@ -1746,6 +1761,11 @@ class SecOpsBackend(TextQueryBackend):
                 continue
             raise SigmaFeatureNotSupportedByBackendError(
                 f"The field {field!r} can't be compared with another field (|fieldref): {reason}", source=source
+            )
+        field = strip_event_variable(cond.field)
+        if field == strip_event_variable(reference.field):
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"The fields can't be compared (|fieldref): both are {field!r} in UDM", source=source
             )
         return _FieldComparison(
             self.escape_and_quote_field(cond.field),
@@ -2010,7 +2030,7 @@ class SecOpsBackend(TextQueryBackend):
                     matching = [name for name in names if name.isascii() and name.lower() == literal_text.lower()]
         else:
             raise SigmaFeatureNotSupportedByBackendError(
-                f"A {type(value).__name__} value can't be used on the enum field {udm_field!r}: the SecOps backend "
+                f"{_described_type(value)} can't be used on the enum field {udm_field!r}: the SecOps backend "
                 "writes only strings, regular expressions, null and exists on a field that takes one of a fixed list "
                 "of names",
                 source=source,
@@ -2142,7 +2162,7 @@ class SecOpsBackend(TextQueryBackend):
             number = self._sigma_number_text(value.number, field_type, described_field, source, comparison=value.op)
             return self._number_comparison(field, value.op, number, field_type, described_field, source)
         raise SigmaFeatureNotSupportedByBackendError(
-            f"A {type(value).__name__} value can't be used on {described_field}: the SecOps backend writes only "
+            f"{_described_type(value)} can't be used on {described_field}: the SecOps backend writes only "
             "numbers, strings of decimal digits, comparisons with a number, null, an empty string and exists on a "
             "numeric field",
             source=source,
@@ -2278,11 +2298,7 @@ class SecOpsBackend(TextQueryBackend):
                     return _BoolComparison(field, text.lower() == "true")
         # Only a string or a number is quoted in the message; the text of other values (a regular expression, a field
         # reference) would be a dump of pySigma's object, which differs between the two output formats.
-        shown = (
-            f"Value {str(value)!r}"
-            if isinstance(value, (SigmaString, SigmaNumber))
-            else f"A {type(value).__name__} value"
-        )
+        shown = f"Value {str(value)!r}" if isinstance(value, (SigmaString, SigmaNumber)) else _described_type(value)
         raise SigmaFeatureNotSupportedByBackendError(
             f"{shown} can't be used on the boolean field "
             f"{strip_event_variable(cond.field)!r}: the SecOps backend writes only true, false, the strings 'true' "

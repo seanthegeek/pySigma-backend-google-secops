@@ -348,9 +348,9 @@ def test_rejection_names_the_rule_file(tmp_path) -> None:
     assert str(error.value) == _message("AppContainer") + f" in {tmp_path / 'rule.yml'}"
 
 
-def _not_numeric(type_name: str) -> str:
+def _not_numeric(described: str) -> str:
     return (
-        f"A {type_name} value can't be used on the numeric field {FIELD!r} (uint64): the SecOps backend writes only "
+        f"{described} can't be used on the numeric field {FIELD!r} (uint64): the SecOps backend writes only "
         "numbers, strings of decimal digits, comparisons with a number, null, an empty string and exists on a numeric "
         "field"
     )
@@ -358,10 +358,10 @@ def _not_numeric(type_name: str) -> str:
 
 # Values that aren't strings are left alone by the transformation, so the backend gives its own clean error.
 BACKEND_REJECTED = {
-    "re": ("IntegrityLevel|re: '^1'", _not_numeric("SigmaRegularExpression")),
-    "cidr": ("IntegrityLevel|cidr: 10.0.0.0/8", _not_numeric("SigmaCIDRExpression")),
-    "boolean": ("IntegrityLevel: true", _not_numeric("SigmaBool")),
-    "field reference": ("IntegrityLevel|fieldref: User", _not_numeric("SigmaFieldReference")),
+    "re": ("IntegrityLevel|re: '^1'", _not_numeric("A SigmaRegularExpression value")),
+    "cidr": ("IntegrityLevel|cidr: 10.0.0.0/8", _not_numeric("A SigmaCIDRExpression value")),
+    "boolean": ("IntegrityLevel: true", _not_numeric("A SigmaBool value")),
+    "field reference": ("IntegrityLevel|fieldref: User", _not_numeric("A field reference (|fieldref)")),
     # A digit string too large for the field isn't merged or turned into a number: the backend's error reaches the rule.
     "too large": (
         "IntegrityLevel: ['99999999999999999999999', High]",
