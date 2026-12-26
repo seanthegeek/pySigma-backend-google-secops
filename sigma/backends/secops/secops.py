@@ -2299,9 +2299,9 @@ class SecOpsBackend(TextQueryBackend):
         give the same message.
         """
         if field_type.kind == "message":
-            reason = "it is a group of fields, not a value; name one of its fields"
+            reason = "it is a group of fields, not a value"
         elif field_type.schema_type == "google.protobuf.timestamp":
-            reason = "it holds a time, which the backend can't compare; set the time range in SecOps instead"
+            reason = "it holds a time, which the backend can't compare"
         elif field_type.schema_type == "bytes":
             reason = "it holds bytes, and a Sigma value doesn't say how its text stands for them"
         else:

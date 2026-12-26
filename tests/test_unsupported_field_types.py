@@ -25,8 +25,8 @@ from sigma.types import SigmaString
 
 FORMATS = pytest.mark.parametrize("output_format", ["default", "yara_l"])
 
-GROUP = "it is a group of fields, not a value; name one of its fields"
-TIME = "it holds a time, which the backend can't compare; set the time range in SecOps instead"
+GROUP = "it is a group of fields, not a value"
+TIME = "it holds a time, which the backend can't compare"
 BYTES = "it holds bytes, and a Sigma value doesn't say how its text stands for them"
 
 
@@ -42,6 +42,7 @@ def _message(field: str, reason: str) -> str:
 FIELDS = {
     "top-level group": ("principal", GROUP),
     "nested group": ("network.dns", GROUP),
+    "group with no fields listed": ("additional", GROUP),
     "timestamp": ("metadata.event_timestamp", TIME),
     "bytes": ("metadata.id", BYTES),
     "struct": ("metadata.structured_fields", _other("google.protobuf.struct")),
