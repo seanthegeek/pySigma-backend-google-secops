@@ -816,8 +816,8 @@ third. Read the detail page, not only an overview, because overviews leave out e
     (`proc_creation_win_susp_cross_user_process_spawn.yml`). In UDM search, `a = b nocase` finds events, and the two
     values match in them (checked with `principal.hostname` and `principal.asset.hostname`), and `a != b nocase` finds
     events where both are set and differ (checked with `metadata.vendor_name` and `metadata.product_name`), but not
-    events where only `a` is set. Not tested: events where only `b` is set, or neither, and any event with an unset field in
-    a YARA-L rule. The backend's text is right whatever SecOps does with them.
+    events where only `a` is set. Not tested: events where only `b` is set, or neither, and any event with an unset field
+    in a YARA-L rule. The backend's text is right whatever SecOps does with them.
   - Settled on a SecOps tenant for bytes fields (#55, F1 to F3): in a rule, `metadata.id` compared with a quoted
     string, with or without `nocase`, or with a regular expression doesn't compile. Google's YARA-L
     [functions page](https://docs.cloud.google.com/chronicle/docs/yara-l/functions) documents `bytes.to_base64` and
