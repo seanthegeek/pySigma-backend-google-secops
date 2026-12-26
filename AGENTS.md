@@ -332,7 +332,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     - some values are `|cased` and some aren't, a number counting as not cased (#29). One regular expression has one
       case rule, so each value keeps its own by itself. Inline `(?i:...)` groups aren't used, because no tenant check
       has shown that SecOps accepts them;
-    - the field has a typed writer (`_TYPED_WRITERS`);
+    - the field has a typed writer (`_TYPED_WRITERS`), which may be the one that refuses the field (#94);
     - the field is a grouped alias (`_grouped_alias`, from the schema's `GroupedFields`), in either format, and a value
       is the empty string, which on an alias means no member is set (M2), not that one member is empty (#161);
     - in YARA-L, the field is repeated (`_is_repeated`) and a value is the empty string, which means that no value is
@@ -341,7 +341,12 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
 
     Otherwise it is one list, with `nocase` unless its values are all `|cased` (#29): the two list writers use the
     `case_sensitive_` templates for a `|cased` value.
-  - The enum, numeric and bool kinds are dispatched through `_TYPED_WRITERS` (field kind to writer). It is read by
+  - Refused fields (#94): `_refused_condition` raises `SigmaFeatureNotSupportedByBackendError` for every condition on a
+    field of kind `message` (a group of fields, such as `principal`) or `other` (a timestamp, bytes and the other
+    types `UDMFieldType` lists), so nothing is written for one. A query expression from a pipeline is still written,
+    and the timestamp modifier error (#64) comes first. A field the schema doesn't have keeps the general writers.
+  - The enum, numeric, bool, message and other kinds are dispatched through `_TYPED_WRITERS` (field kind to writer,
+    which writes the condition or, for message and other, raises). It is read by
     the only two gates to a value writer: the top of `_field_condition` and
     `decide_convert_condition_as_in_expression`, which
     returns False for every kind in the table. A grouped name such as `process_id` takes its members' shared kind
@@ -576,7 +581,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - `field_types.py`: `udm_field_type()`, which finds a UDM field's type (string, number, enum, and so on) in the
     schema, and the `$event1.` prefix helper; `validators.py` uses it to check field names. `value_type()` and
     `value_kind()` give a grouped name its members' shared type, and the backend uses them to find enum, numeric,
-    bool and string fields. `INTEGER_MAXIMUMS` and `FLOAT_MAXIMUMS` give each numeric type's largest value.
+    bool and string fields, and the fields it refuses (#94). `INTEGER_MAXIMUMS` and `FLOAT_MAXIMUMS` give each numeric
+    type's largest value.
     `_top_level_key()` is the only code that chooses the entry of `TopLevelFields` for a name's first part (#146), and
     `top_level_fields_of()` returns that entry: the shared noun fields for a name in `Nouns`, the entry for any other
     event field, and `None` for anything else, including `noun`. `noun` is the schema's internal key for the fields the
@@ -781,6 +787,10 @@ third. Read the detail page, not only an overview, because overviews leave out e
     `over 5m before $event1` only the first A (C15), as it should. When `$event1` and `$event2` both match the same
     single event, the rule with `over 5m after $event1` reports nothing, so that window includes the timestamp of the
     event it is tied to (C16; not tested with `before`).
+  - Settled on a SecOps tenant for bytes fields (#55, F1 to F3): in a rule, `metadata.id` compared with a quoted
+    string, with or without `nocase`, or with a regular expression doesn't compile. Google's YARA-L
+    [functions page](https://docs.cloud.google.com/chronicle/docs/yara-l/functions) documents `bytes.to_base64` and
+    `strings.from_base64`; the backend writes neither.
   - Confirmed by the maintainer: a YARA-L `meta:` key can't repeat, so the backend writes one line per key and joins
     several values in that line with a comma and a space (`", "`).
 - **Sigma** (the input format): the [Sigma specification](https://github.com/SigmaHQ/sigma-specification) is the
@@ -1163,10 +1173,12 @@ These rules come from bugs that reviews found in this package.
   - a number on a string field (including a grouped one): `SecOpsBackend._number_on_string_field`, which writes the
     number's text through `_string_literal`; `_string_field_number_text` rejects a float in exponent form and an inexact
     whole number, alone and in a value list;
-  - a number on any other field with no typed writer (a timestamp, bytes and so on, #94, or a field the schema
-    doesn't have): `str()` of the number; a number in a value list written as one regular expression, on such a
-    field or a string field: `str()` of the number, escaped and anchored as regex text. A list on an enum, numeric or
-    bool field goes value by value to that field's typed writer;
+  - a number on any other field with no typed writer (a field the schema doesn't have): `str()` of the number; a
+    number in a value list written as one regular expression, on such a field or a string field: `str()` of the number,
+    escaped and anchored as regex text. A list on an enum, numeric or bool field goes value by value to that field's
+    typed writer;
+  - a group of fields, a timestamp, bytes or a field of another such type: nothing, because
+    `SecOpsBackend._refused_condition` raises (#94);
   - a `|cidr` value: `SecOpsBackend.convert_condition_field_eq_val_cidr`, which writes the network in Python's
     notation and rejects an IPv6 scope ID;
   - a condition on a grouped alias in YARA-L: `SecOpsBackend._member_condition` and `_list_written`, which write the

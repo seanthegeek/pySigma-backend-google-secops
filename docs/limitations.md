@@ -37,6 +37,24 @@ can't work around them.
   needs the regular expression form on the same page, `in regex %table.column`. The backend doesn't write such a
   lookup itself yet ([#155](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/155)). UDM search has no
   known limit, so the default format has no check.
+- **A condition can't use a field that holds a time, bytes or a group of fields.** The backend rejects such a
+  condition with `SigmaFeatureNotSupportedByBackendError`, so sigma-cli's `-s` option skips the rule
+  ([#94](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/94)):
+  - a group of fields, such as `principal` or `network.dns`, isn't a value: name one of its fields;
+  - the backend can't compare a time, such as `metadata.event_timestamp`, so set the time range in SecOps instead.
+    Google's
+    [search best practices page](https://docs.cloud.google.com/chronicle/docs/investigation/udm-search-best-practices)
+    gives a timestamp compared with text as an invalid query;
+  - a Sigma value doesn't say how its text stands for bytes, such as `metadata.id`. On a SecOps tenant, a rule
+    comparing `metadata.id` with a quoted string or a regular expression didn't compile
+    ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), checks F1 to F3). Google's
+    [UDM search page](https://docs.cloud.google.com/chronicle/docs/investigation/udm-search) shows
+    `metadata.id = "..."` but doesn't say how to write the value, so the backend rejects it in both formats;
+  - the backend can't write a condition on the other such types either: `google.protobuf.struct`,
+    `google.type.latlng`, `google.type.interval`, `id`, `id.namespace` and `entity_risk`.
+
+  This applies to every value, including `null` and `|exists`. A query expression from your own processing pipeline is
+  still written.
 - **A match window is from 1 minute to 48 hours.** Google's
   [match section page](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax) gives these limits, so a
   [correlation rule](correlation-rules.md) with a shorter or longer `timespan` is refused.

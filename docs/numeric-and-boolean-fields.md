@@ -126,7 +126,8 @@ members, so the quoted number is compared with each member (see [Grouped fields]
 `SigmaFeatureNotSupportedByBackendError` in both output formats
 ([#64](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/64)). For example,
 `metadata.event_timestamp|hour: 6` asks for the hour of the event. The backend can't extract that part of a timestamp,
-so it rejects the rule. This also applies to lists, negated conditions and comparisons such as `|hour|gt`.
+so it rejects the rule. This also applies to lists, negated conditions and comparisons such as `|hour|gt`. Without a
+modifier, a condition on a timestamp field is rejected too: see [Limitations](limitations.md).
 
 A **boolean** field (type `bool` in the bundled UDM schema, such as `network.is_proxy`) takes the literals `true` and
 `false`. Google's search syntax reference says "Boolean fields accept true or false (case-insensitive, no quotes
