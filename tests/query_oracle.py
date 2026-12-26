@@ -28,7 +28,10 @@ it tells by the event variable:
   one entry of the message, and an event here has a list of values for each field, without the entries they came from.
   So don't test such a query here. "any" and "all" don't need the entries.
 - Assumption: the page says "any" holds when "any element of the repeated field satisfies the condition", and not what
-  it looks at when the field isn't set. compile_query takes either answer (unset_is_empty).
+  it looks at when the field isn't set. compile_query takes either answer (unset_is_empty). Neither is right for every
+  field: on a tenant (#55) `any ... = 0` finds events where a numeric list isn't set, but on events where a text list
+  isn't set neither `any ... = /^/` nor `all ... != /^/` finds anything. So a test here doesn't show what SecOps does
+  with a pattern that matches empty text on a text list that isn't set.
 - In a UDM search each condition is tested by itself: != means that no value matches (tenant, #55), and any other
   condition matches when any value does. Only != and = were checked on a tenant.
 

@@ -81,13 +81,10 @@ can't work around them.
   ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)). The same goes for any other
   comparison under `not` that also adds `field != 0` (see [Numeric and boolean fields](numeric-and-boolean-fields.md)
   and [Fields that can hold several values](usage.md#fields-that-can-hold-several-values)).
-- **The same comparisons, without `not`, are tied to one list entry in YARA-L.** `|lt: 5` on such a field is written
-  `(field < 5 AND field != 0)`, and one value must meet both parts, so the backend can't write `any`, which applies to
-  one comparison. As a result, two of these comparisons joined with `and` must be met by the same entry of the list,
-  also when they are on two of its fields, such as `network.dns.questions.type|lt: 5` and
-  `network.dns.questions.class|lt: 5`. And in a correlation rule that groups by a field of that list, or uses its values
-  in the condition, only entries that meet the comparison are used, unless the comparison is one side of an `or`. Other
-  conditions can be met by different values
+- **The same comparisons, without `not`, are tested on one list entry at a time in YARA-L.** `|lt: 5` on such a field is
+  written `(field < 5 AND field != 0)`, and one value must meet both parts, so the backend can't write `any`, which
+  applies to one comparison. Such a comparison can limit which values of the list the rest of the rule uses, including a
+  correlation rule's groups and counted values
   ([#179](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/179)).
 - **`or` and "N of" work between two events only.** On a SecOps tenant, a rule with two events compiled `or` and
   `and !` in `condition:`, and one with three events compiled neither `or` nor `2 of`

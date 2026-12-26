@@ -704,7 +704,8 @@ def test_which_conditions_depend_on_how_any_and_all_read_a_field_that_isnt_set()
 @pytest.mark.parametrize("unset_is_empty", [False, True])
 @pytest.mark.parametrize(("field", "sel"), MEANING_CASES)
 def test_a_negated_condition_is_the_opposite_of_the_condition(field: str, sel: str, unset_is_empty: bool):
-    # Whatever "any" and "all" look at when the field isn't set, each event meets exactly one of the two.
+    # In this model each event meets exactly one of the two, whichever way it reads a field that isn't set. The notes in
+    # query_oracle.py name the case in which SecOps does otherwise.
     [positive, negated] = [
         compile_query(_tree_and_line(sel, condition)[1], unset_is_empty=unset_is_empty)
         for condition in ("sel", "not sel")

@@ -268,15 +268,14 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       two. A double negation isn't, because nothing is negated in the end.
     - Each member of a grouped alias decides for itself.
     - A negated condition that an empty value also matches (`'*'`, a `|re` that matches the empty string, an explicit
-      0, `false` or first enum name) is the exact opposite of the positive one, with no special case. What either does
-      for an event where the field isn't set is unverified (see "Sources of truth").
+      0, `false` or first enum name) is written like any other negated condition, with no special case. "Sources of
+      truth" says what is known about these conditions on an event where the field isn't set.
     - These write the bare name of a repeated field on purpose, so one value at a time is tested: an `_AllOf`
       (`(field < 5 AND field != 0)`), whose two comparisons must be about the same value; the correlation lines in
       `yara_l_sections.py` (the group variable, the counted field and its `!= ""` or `!= 0` line); an `outcome:` line;
       and a query expression, which is the operator's text. A `_FieldComparison` refuses a repeated field.
-    - Known limit: two positive `_AllOf` conditions joined with `and`, on one field or on two fields of one repeated
-      message, must be met by the same value or entry. An `_AllOf` that isn't one side of an `or` also limits which
-      entries of its list the group variable, the counted field and the `outcome:` lines of a rule use.
+    - Known limit: a positive `_AllOf` is tested on one entry of the list at a time, so it can limit which entries the
+      rest of the rule uses: another `_AllOf`, the group variable, the counted field and the `outcome:` lines.
     - Tests: `tests/test_repeated_fields.py` has the written text of each form. It also runs random rules
       (`tests/random_rules.py`) through `tests/query_oracle.py`, whose events can hold lists, and compares what the
       query finds with what the rule means. `tests/repeated_fields.py` lists the repeated fields the tests use by hand,
@@ -766,11 +765,9 @@ third. Read the detail page, not only an overview, because overviews leave out e
     characters a rule name may contain beyond the lower-case ASCII letters, digits and `_` the backend writes
     (Google's examples are `rule failed_logins_from_new_location {` on the meta section page and
     `rule DailyFailedLoginAttempts` on the getting-started page; whether SecOps requires exactly that is untested),
-    whether `all $event1.field != value` matches an event where the repeated field isn't set when the value is one an
-    unset field equals (`!= 0`, or `!= /^/`; #75), whether `any $event1.field = 0` matches such an event (#179; the
-    text form, `= /^/`, doesn't), what a UDM search condition on a repeated field means
-    in any form but `=` and `!=` with a value, such as `= false`, `<`, `>=`, `= ""`, `= 0` or
-    `NOT net.ip_in_range_cidr(...)` (#75),
+    whether `all $event1.field != 0` matches an event where the repeated field isn't set (#75), what a
+    UDM search condition on a repeated field means in any form but `=` and `!=` with a value, such as `= false`, `<`,
+    `>=`, `= ""`, `= 0` or `NOT net.ip_in_range_cidr(...)` (#75),
     whether UDM search's case-sensitivity toggle applies to a `/regex/` literal (#55), whether SecOps accepts the eight
     `meta:` keys added in #101 (`related`, `name`, `taxonomy`, `status`, `license`, `modified`, `fields`, `scope`),
     whether SecOps's
@@ -804,7 +801,9 @@ third. Read the detail page, not only an overview, because overviews leave out e
     `any $event1.principal.ip = "A"` and `any $event1.principal.ip = "B"` finds the event, and the same two lines
     without `any` find nothing. A UDM search with `principal.ip = "A" AND principal.ip = "B"` finds such an event
     (2026-12-26, #179). On events where `src.ip` isn't set (`all $event1.src.ip = ""` finds them),
-    `any $event1.src.ip = /^/ nocase` finds nothing (2026-12-26, #179).
+    neither `any $event1.src.ip = /^/ nocase` (#179) nor `all $event1.src.ip != /^/ nocase` (#75) finds anything. On
+    events where `network.dns.questions.type` isn't set, `any $event1.network.dns.questions.type = 0` finds them, and so
+    does `all $event1.network.dns.questions.type = 0` (#179; all 2026-12-26).
   - Settled on a SecOps tenant for grouped aliases (#55): UDM search accepts the bare aliases (`hash`, `hostname`,
     `user`, `ip`, `namespace`) with `=`, `!=`, a regular expression, `nocase`, `net.ip_in_range_cidr` and its `NOT`
     form, `= ""` and `!= ""` (U1); `hash = "<sha256>" nocase` finds the same events as an OR of the five sha256
