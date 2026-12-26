@@ -226,30 +226,38 @@ The SecOps backend supports the following output formats. Choose one with sigma-
 ## Fields that can hold several values
 
 Some UDM fields can hold several values in one event, such as `target.ip`, or `network.dns.questions.name`, because an
-event can have several DNS questions. In Sigma, `not` with a condition on such a field means that none of its values
-match. A UDM search with `!=` means that too. In a YARA-L rule it doesn't: a condition is tested on one value at a
-time, so `$event1.target.ip != "10.0.0.1"` also matches an event with that address and another one. A test on a SecOps
-tenant showed both ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)).
+event can have several DNS questions. In Sigma, a condition on such a field is met when any of its values meets it, and
+`not` means that none of them does. In a YARA-L rule, conditions with only the field name are tested on one value at a
+time, and one value must meet all of them. So a rule that asks for two addresses in `target.ip` would find nothing, and
+`$event1.target.ip != "10.0.0.1"` also matches an event with that address and another one.
 
-So on a field that can hold several values, some conditions in a YARA-L rule get the word `all` or `any` from Google's
-[repeated fields page](https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields)
-([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)):
+So on a field that can hold several values, the backend writes `any` or `all` in front of the field name in YARA-L.
+Google's [repeated fields page](https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields) says that
+conditions with these words look at the whole list
+([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75),
+[#179](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/179)):
 
 | Rule on `target.ip` | YARA-L |
 | --- | --- |
-| `10.0.0.1` | `$event1.target.ip = "10.0.0.1" nocase` |
+| `10.0.0.1` | `any $event1.target.ip = "10.0.0.1" nocase` |
 | the same under `not` | `all $event1.target.ip != "10.0.0.1" nocase` |
 | `['::', '::1']` under `not` | `(all $event1.target.ip != /^::$/ nocase AND all $event1.target.ip != /^::1$/ nocase)` |
+| `\|cidr: 10.0.0.0/8` | `net.ip_in_range_cidr(any $event1.target.ip, "10.0.0.0/8")` |
 | `\|cidr: 10.0.0.0/8` under `not` | `(NOT net.ip_in_range_cidr(any $event1.target.ip, "10.0.0.0/8"))` |
 | `null` | `all $event1.target.ip = ""` |
-| `null` under `not`, or `\|exists: true` | `$event1.target.ip != ""` |
+| `null` under `not`, or `\|exists: true` | `any $event1.target.ip != ""` |
 
-- `null`, an empty string and `|exists: false` mean that no value is set, so they need `all` without `not`, and need no
-  extra word with it.
+- Different values can meet the conditions of a rule. That includes conditions on two fields of one list entry, such as
+  the name and the type of a DNS question: a rule with both also finds an event in which one question has the name and
+  another has the type.
+- `null`, an empty string and `|exists: false` mean that no value is set, so they have `all` without `not`, and `any`
+  with it.
+- To find events where such a field isn't set, use `null`.
+- A comparison that also adds `field != 0`, such as `network.dns.questions.type|lt: 5`, has neither word, because one
+  value must meet both parts (see [Google SecOps limitations](limitations.md)). Under `not` it is an error in YARA-L.
+- The line of such a field in `outcome:` can list values that didn't meet any condition.
 - The backend finds these fields in the bundled UDM schema, which takes them from Google's UDM field list. A field with
   one value never gets the words, because SecOps rejects them there. The `default` format never has them.
-- `network.dns.questions.type|lt: 5` under `not` is an error in YARA-L, and so is any other comparison under `not` that
-  also adds `field != 0` on such a field (see [Google SecOps limitations](limitations.md)).
 
 ## Comparing two fields
 

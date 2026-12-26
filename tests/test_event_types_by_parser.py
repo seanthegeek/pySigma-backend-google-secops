@@ -15,6 +15,7 @@ from sigma.pipelines.secops.transformations import EventTypeFieldMappingTransfor
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.rule import SigmaRule
 from tests.query_oracle import query_line
+from tests.repeated_fields import any_value
 from tests.test_event_sources import UNDOCUMENTED_EVENT_ID
 
 HOST = "        principal.hostname: h"
@@ -39,7 +40,7 @@ def _event_id(event_ids: str) -> str:
 def _any_member(alias: str, text: str) -> str:
     """A grouped alias compared with a quoted text in YARA-L: the comparison on each member, joined with OR (#145)."""
     members = SecOpsBackend.udm_schema["GroupedFields"][alias]
-    return "(" + " OR ".join(f'$event1.{member} = "{text}" nocase' for member in members) + ")"
+    return any_value("(" + " OR ".join(f'$event1.{member} = "{text}" nocase' for member in members) + ")")
 
 
 def _expected(event_types: list[str], query: str, yara_l_query: str) -> dict[str, list[str]]:
@@ -155,7 +156,7 @@ CASES = {
     "48-file_event": (
         _rule(_category("file_event"), "    selection:\n        TargetFilename: a.txt"),
         _expected(
-            ["FILE_CREATION"], 'target.file.names = "a.txt" nocase', '$event1.target.file.names = "a.txt" nocase'
+            ["FILE_CREATION"], 'target.file.names = "a.txt" nocase', 'any $event1.target.file.names = "a.txt" nocase'
         ),
     ),
     "48-registry_event": (
@@ -192,7 +193,7 @@ CASES = {
     ),
     "48-linux-file_event": (
         _rule(_category("file_event", "linux"), "    selection:\n        TargetFilename: a.txt"),
-        _expected([], 'target.file.names = "a.txt" nocase', '$event1.target.file.names = "a.txt" nocase'),
+        _expected([], 'target.file.names = "a.txt" nocase', 'any $event1.target.file.names = "a.txt" nocase'),
     ),
     # #51: wmi isn't PROCESS_LAUNCH, and category, service and product names are looked up separately. (A wmi rule
     # that pins an event ID gets that ID's type: see the #57 cases.)
@@ -261,7 +262,7 @@ CASES = {
         _expected(
             ["PROCESS_UNCATEGORIZED"],
             'target.file.names = "a.txt" nocase',
-            '$event1.target.file.names = "a.txt" nocase',
+            'any $event1.target.file.names = "a.txt" nocase',
         ),
     ),
     # Sysmon event ID 12 gets no type (Google's row is unreadable) but keeps the registry mappings it had in 1.0.0, so
@@ -306,11 +307,11 @@ CASES = {
     ),
     "windows-service-apache": (
         _rule(_windows_service("apache"), "    selection:\n        DestinationIp: 1.2.3.4"),
-        _expected(["NETWORK_HTTP"], 'target.ip = "1.2.3.4" nocase', '$event1.target.ip = "1.2.3.4" nocase'),
+        _expected(["NETWORK_HTTP"], 'target.ip = "1.2.3.4" nocase', 'any $event1.target.ip = "1.2.3.4" nocase'),
     ),
     "linux-file_access": (
         _rule(_category("file_access", "linux"), "    selection:\n        TargetFilename: a"),
-        _expected(["FILE_READ"], 'target.file.names = "a" nocase', '$event1.target.file.names = "a" nocase'),
+        _expected(["FILE_READ"], 'target.file.names = "a" nocase', 'any $event1.target.file.names = "a" nocase'),
     ),
     # The filter decision never removes field mappings: these drop the filter (#47, #56, #46) but keep the query body
     # main wrote. Reproduced by the second Mythos review on 4df7d78; the first is Copilot's thread on 295154a.
@@ -347,7 +348,7 @@ CASES = {
             f"metadata.product_event_type = /^4624$|^{UNDOCUMENTED_EVENT_ID}$/ nocase"
             ' AND principal.ip = "1.2.3.4" nocase AND principal.hostname = "w" nocase',
             f"$event1.metadata.product_event_type = /^4624$|^{UNDOCUMENTED_EVENT_ID}$/ nocase"
-            ' AND $event1.principal.ip = "1.2.3.4" nocase AND $event1.principal.hostname = "w" nocase',
+            ' AND any $event1.principal.ip = "1.2.3.4" nocase AND $event1.principal.hostname = "w" nocase',
         ),
     ),
     "or-branch-keeps-process-mappings": (

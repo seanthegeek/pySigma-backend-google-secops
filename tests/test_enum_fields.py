@@ -50,9 +50,9 @@ YARA_L = (
 
 PROTOCOL = "network.ip_protocol"
 DIRECTION = "network.direction"
-# In front of a condition that is about every value of a field that can hold several (#75): "all" in YARA-L, and nothing
-# in the default format.
-ALL = "<all>"
+# In front of a condition that is about every value of a field that can hold several (#75), and of one that some value
+# has to meet (#179): "all" and "any" in YARA-L, and nothing in the default format.
+ALL, ANY = "<all>", "<any>"
 USER = 'principal.user.userid = "alice" nocase'
 
 
@@ -71,7 +71,8 @@ def _with_prefix(text: str, output_format: str) -> str:
 
 
 def _expected(query: str, output_format: str) -> str:
-    query = query.replace(ALL, "" if output_format == "default" else "all ")
+    for mark, word in ((ALL, "all "), (ANY, "any ")):
+        query = query.replace(mark, "" if output_format == "default" else word)
     query = _with_prefix(query, output_format)
     if output_format == "default":
         return f'metadata.event_type = "NETWORK_CONNECTION" AND {query_line(query)}'
@@ -184,7 +185,7 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
     # name-based nocase check missed (#33).
     "enum named differently from its field": (
         "principal.security_result.severity: high",
-        ('principal.security_result.severity = "HIGH"', f'{ALL}principal.security_result.severity != "HIGH"'),
+        (f'{ANY}principal.security_result.severity = "HIGH"', f'{ALL}principal.security_result.severity != "HIGH"'),
     ),
     # The one enum name with a space, written through the quoted-string writer.
     "name with a space": ("principal.platform: 'google cloud'", _one_of("principal.platform", "Google Cloud")),

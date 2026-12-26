@@ -9,8 +9,8 @@ on a Google SecOps tenant a quoted value and a regular expression on a numeric f
 [#83](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/83)). So on a numeric field the backend
 writes every condition as `field <operator> <number>`, never quoted, never a regular expression and never with
 `nocase`. In YARA-L, a condition on a numeric or boolean
-[field that can hold several values](usage.md#fields-that-can-hold-several-values) can also have `all` in front of the
-field name.
+[field that can hold several values](usage.md#fields-that-can-hold-several-values) has `any` or `all` in front of
+the field name, except a comparison that adds `field != 0`.
 
 | Rule | Query (`prepend_metadata=False`) |
 | --- | --- |
@@ -56,10 +56,9 @@ field name.
   numbers ("`0` for numbers", [match-syntax](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax)). On
   a SecOps tenant, `target.port = 0` finds events that have no `target.port` value and `target.port != 0` finds
   every event that has one, in UDM search and in YARA-L
-  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). Only `target.port` was checked
-  on a tenant; on other numeric fields the backend relies on Google's documented zero value. **`field = 0` also
-  matches an event whose field holds a real 0**, and `|exists: true` (`field != 0`) doesn't match one, because a
-  query can't tell an unset numeric field from one set to 0.
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). **`field = 0` also matches an
+  event whose field holds a real 0**, and `|exists: true` (`field != 0`) doesn't match one, because a query can't tell
+  an unset numeric field from one set to 0.
 - **A comparison treats an unset numeric field as 0** in SecOps: on a SecOps tenant `target.port < 1` returns events
   that have no `target.port` value
   ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). In Sigma a comparison doesn't
@@ -75,8 +74,8 @@ field name.
     out midnight.
   - A comparison that could match only 0, or nothing, among the values the field's type can hold is an error. On an
     unsigned field (`uint32`, `uint64`), that is `|lt: 0` (nothing is below 0), and `|lt: 1` and `|lte: 0` (only 0).
-    On any numeric field, it is `|gt` of the type's largest value. Write `field: 0` to match a field that is 0 or
-    unset.
+    On any numeric field, it is `|gt` of the type's largest value. Write `field: null` to match a field that is 0
+    or unset.
   - A signed field (`int32`, `int64`, `float`, `double`) can hold negative values, even though a rule can't write a
     negative number: `|lt: 0` is written `field < 0`, `|lte: 0` is `(field <= 0 AND field != 0)`, and `|gte: 0`
     keeps its lower limit, `(field >= 0 AND field != 0)`, so a negative value doesn't match it.

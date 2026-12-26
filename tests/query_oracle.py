@@ -21,10 +21,17 @@ repeated message that don't have the field). On the Sigma side a condition match
 null, an empty string and exists: false, which match when no value is set. The query side depends on the format, which
 it tells by the event variable:
 
-- A YARA-L query is tested on one copy of the event per value, and the whole query must hold for one copy. "all" and
-  "any" look at the whole list (https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields). With several
-  lists there is a copy for each combination of their values. That is right for fields that are repeated separately;
-  two fields of one repeated message keep to the same entry in SecOps, so don't put both in an event.
+- In a YARA-L query, a condition with "any" or "all" looks at the event's whole list. A condition without them (a bare
+  name) is tested on one copy of the event per value, and one copy must satisfy all the bare conditions
+  (https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields). With several lists there is a copy for each
+  combination of their values. Not modeled: bare conditions on two fields of one repeated message. SecOps tests those on
+  one entry of the message, and an event here has a list of values for each field, without the entries they came from.
+  So don't test such a query here. "any" and "all" don't need the entries.
+- Assumption: the page says "any" holds when "any element of the repeated field satisfies the condition", and not what
+  it looks at when the field isn't set. compile_query takes either answer (unset_is_empty). Neither is right for every
+  field: on a tenant (#55) `any ... = 0` finds events where a numeric list isn't set, but on events where a text list
+  isn't set neither `any ... = /^/` nor `all ... != /^/` finds anything. So a test here doesn't show what SecOps does
+  with a pattern that matches empty text on a text list that isn't set.
 - In a UDM search each condition is tested by itself: != means that no value matches (tenant, #55), and any other
   condition matches when any value does. Only != and = were checked on a tenant.
 
@@ -37,8 +44,8 @@ backend's query must be right either way.
 import ipaddress
 import itertools
 import re
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
 
 from sigma.conditions import (
     ConditionAND,
@@ -142,7 +149,9 @@ UNSET_ENUM_NAMES: dict[str, str] = {
 # query side compares 0 like any other number, as SecOps does. It rejects a quoted value and a regular expression on
 # these fields (_compare), which SecOps rejects on a numeric field (#55, #83), and a negative number, which the
 # backend never writes.
-UNSET_NUMBER_FIELDS: frozenset[str] = frozenset({"target.port", "network.dns.questions.type"})
+UNSET_NUMBER_FIELDS: frozenset[str] = frozenset(
+    {"target.port", "network.dns.questions.type", "security_result.risk_score"}
+)
 
 # The bool fields the oracle knows. An unset one holds false, as on a SecOps tenant (network.is_proxy, #55), and only
 # = is written on one.
@@ -288,31 +297,27 @@ _Test = Callable[[Event, Event], bool]
 
 @dataclass(frozen=True)
 class _Node:
-    """A part of a query. single has the fields it names without "any" or "all", and conflicts those of them that two
-    conditions joined with AND name, which one value has to satisfy together."""
+    """A part of a query. bare has the fields it names without "any" or "all"."""
 
     test: _Test
-    single: frozenset[str] = frozenset()
-    conflicts: frozenset[str] = field(default=frozenset())
-    # The token, when the part is one condition.
-    atom: re.Match[str] | None = None
+    bare: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
 class CompiledQuery:
-    """A query that can be tested on events. conflicts is as for _Node."""
+    """A query that can be tested on events. bare is as for _Node."""
 
     node: _Node
     in_rule: bool
 
     @property
-    def conflicts(self) -> frozenset[str]:
-        return self.node.conflicts
+    def bare(self) -> frozenset[str]:
+        return self.node.bare
 
     def __call__(self, event: Event) -> bool:
         if not self.in_rule:
             return self.node.test(event, event)
-        lists = sorted(name for name in self.node.single if isinstance(event[name], list))
+        lists = sorted(name for name in self.bare if isinstance(event[name], list))
         copies = itertools.product(*(values_of(name, event) for name in lists))
         return any(self.node.test({**event, **dict(zip(lists, copy, strict=True))}, event) for copy in copies)
 
@@ -363,7 +368,7 @@ def _field_comparison(match: re.Match[str], unset_differs: bool) -> _Node:
             return same
         return not same and (unset_differs or "" not in (first, second))
 
-    return _Node(test, frozenset(names), atom=match)
+    return _Node(test, frozenset(names))
 
 
 def _condition(match: re.Match[str], in_rule: bool, unset_is_empty: bool, unset_differs: bool) -> _Node:
@@ -387,24 +392,16 @@ def _condition(match: re.Match[str], in_rule: bool, unset_is_empty: bool, unset_
         return _compare(match, held)
 
     if modifier:
-        return _Node(modified, atom=match)
-    return _Node(one_value if in_rule else in_search, frozenset({name}), atom=match)
+        return _Node(modified)
+    return _Node(one_value if in_rule else in_search, frozenset({name}))
 
 
-def _joined_with_and(parts: list[_Node]) -> _Node:
-    conflicts = frozenset().union(*(part.conflicts for part in parts))
-    seen: frozenset[str] = frozenset()
-    for part in parts:
-        conflicts |= seen & part.single
-        seen |= part.single
-    atoms = [part.atom for part in parts if part.atom is not None]
-    if len(parts) == len(atoms) == 2:
-        first, second = atoms
-        # Two single conditions conflict only when they name the same field.
-        if first["op"] in ("<", "<=", ">=") and (second["op"], second["v"]) == ("!=", "0"):
-            # (f < 5 AND f != 0) is one comparison of the rule, which is about one value.
-            conflicts = frozenset()
-    return _Node(lambda copy, event: all(part.test(copy, event) for part in parts), seen, conflicts)
+def _joined(parts: list[_Node], holds: Callable[[Iterable[bool]], bool]) -> _Node:
+    """Parts joined with AND (holds is all) or OR (any)."""
+    if len(parts) == 1:
+        return parts[0]
+    bare = frozenset[str]().union(*(part.bare for part in parts))
+    return _Node(lambda copy, event: holds(part.test(copy, event) for part in parts), bare)
 
 
 def _compare(match: re.Match[str], actual: Scalar) -> bool:
@@ -457,8 +454,9 @@ def compile_query(
     a field name may carry.
 
     unset_is_empty says what "any" and "all" look at when an event's list is empty: the field's zero value, or no value
-    at all, for which "all" holds whatever the condition is. No tenant check tells the two apart. They differ only for a
-    condition that the zero value satisfies.
+    at all, for which "all" holds and "any" doesn't, whatever the condition is. Google's page doesn't say which. They
+    differ only for a condition that the zero value satisfies ("any"), or that it doesn't ("all"). The default is the
+    zero value, because the Sigma side also takes a field that isn't set to hold it.
 
     unset_differs says whether `a != b` between two fields holds when only one of them is set.
     """
@@ -481,27 +479,21 @@ def compile_query(
         while (token := peek()) is not None and token["kw"] == "OR":
             take()
             parts.append(parse_and())
-        if len(parts) == 1:
-            return parts[0]
-        return _Node(
-            lambda copy, event: any(part.test(copy, event) for part in parts),
-            frozenset().union(*(part.single for part in parts)),
-            frozenset().union(*(part.conflicts for part in parts)),
-        )
+        return _joined(parts, any)
 
     def parse_and() -> _Node:
         parts = [parse_not()]
         while (token := peek()) is not None and token["kw"] == "AND":
             take()
             parts.append(parse_not())
-        return parts[0] if len(parts) == 1 else _joined_with_and(parts)
+        return _joined(parts, all)
 
     def parse_not() -> _Node:
         token = peek()
         if token is not None and token["kw"] == "NOT":
             take()
             inner = parse_not()
-            return _Node(lambda copy, event: not inner.test(copy, event), inner.single, inner.conflicts)
+            return _Node(lambda copy, event: not inner.test(copy, event), inner.bare)
         if token is not None and token["lp"]:
             take()
             inner = parse_or()

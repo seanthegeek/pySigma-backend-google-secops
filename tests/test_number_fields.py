@@ -62,9 +62,10 @@ NUMERIC_FIELDS = (INT32, INT64, UINT32, UINT64, FLOAT, DOUBLE, LATITUDE, HOUR)
 # A grouped field, whose members are all strings, so it keeps the writers for strings.
 PROCESS_ID = "process_id"
 USER = 'principal.user.userid = "alice" nocase'
-# In front of a condition that is about every value of a field that can hold several (#75): "all" in YARA-L, and nothing
-# in the default format. FLOAT and DOUBLE are such fields, because an event can have several security_result entries.
-ALL = "<all>"
+# In front of a condition that is about every value of a field that can hold several (#75), and of one that some value
+# has to meet (#179): "all" and "any" in YARA-L, and nothing in the default format. FLOAT and DOUBLE are such fields,
+# because an event can have several security_result entries.
+ALL, ANY = "<all>", "<any>"
 
 
 def _convert(sel: str, condition: str, output_format: str) -> str:
@@ -93,7 +94,8 @@ def _process_id_texts(text: str, output_format: str) -> tuple[str, str]:
 
 
 def _expected(query: str, output_format: str) -> str:
-    query = query.replace(ALL, "" if output_format == "default" else "all ")
+    for mark, word in ((ALL, "all "), (ANY, "any ")):
+        query = query.replace(mark, "" if output_format == "default" else word)
     if output_format == "default":
         return f'metadata.event_type = "NETWORK_CONNECTION" AND {query_line(query)}'
     return YARA_L.format(query=query_line(_FIELD_NAMES.sub(r"$event1.\1", query)))
@@ -111,7 +113,8 @@ def _under(condition: str, positive: str, negated: str) -> str:
 
 def _is(field: str, number: str) -> tuple[str, str]:
     """The positive and negated text for field = number."""
-    return f"{field} = {number}", f"{ALL if field in (FLOAT, DOUBLE) else ''}{field} != {number}"
+    some, every = (ANY, ALL) if field in (FLOAT, DOUBLE) else ("", "")
+    return f"{some}{field} = {number}", f"{every}{field} != {number}"
 
 
 # The sel section, and the text written for sel and for not sel.
@@ -156,7 +159,7 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
     "gt 0": ("DestinationPort|gt: 0", (f"{INT32} > 0", f"{INT32} <= 0")),
     "gte": ("DestinationPort|gte: 1024", (f"{INT32} >= 1024", f"{INT32} < 1024")),
     "gte 1": ("DestinationPort|gte: 1", (f"{INT32} >= 1", f"{INT32} < 1")),
-    "comparison on a float field": ("security_result.risk_score|gt: 0.5", (f"{FLOAT} > 0.5", f"{ALL}{FLOAT} <= 0.5")),
+    "comparison on a float field": (f"{FLOAT}|gt: 0.5", (f"{ANY}{FLOAT} > 0.5", f"{ALL}{FLOAT} <= 0.5")),
     "lt on a float field": (
         f"{LATITUDE}|lt: 0.5",
         (f"({LATITUDE} < 0.5 AND {LATITUDE} != 0)", f"({LATITUDE} >= 0.5 OR {LATITUDE} = 0)"),
@@ -204,7 +207,7 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
     "empty string": ("DestinationPort: ''", _is(INT32, "0")),
     "exists false": ("DestinationPort|exists: false", _is(INT32, "0")),
     "exists true": ("DestinationPort|exists: true", (f"{INT32} != 0", f"{INT32} = 0")),
-    "null on a float field": ("security_result.risk_score: null", (f"{ALL}{FLOAT} = 0", f"{FLOAT} != 0")),
+    "null on a float field": ("security_result.risk_score: null", (f"{ALL}{FLOAT} = 0", f"{ANY}{FLOAT} != 0")),
     # An expansion is written value by value; |windash leaves a value without a dash as it is.
     "windash": ("DestinationPort|windash: '443'", _is(INT32, "443")),
     # The largest value of each integer type. int64's and uint64's are quoted: unquoted, pySigma reads them as
@@ -399,7 +402,7 @@ def _only_zero(comparison: str, field: str = UINT32, schema_type: str = "uint32"
     return (
         f"The comparison |{comparison} can't be used on the numeric field {field!r} ({schema_type}): the only value "
         "the field's type can hold in that range is 0, and SecOps compares a numeric field that isn't set as 0, so a "
-        "query can't tell the two apart; use the value 0 to match a field that is 0 or not set"
+        "query can't tell the two apart; use null to match a field that is 0 or not set"
     )
 
 

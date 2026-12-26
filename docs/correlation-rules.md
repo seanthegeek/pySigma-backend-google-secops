@@ -341,6 +341,31 @@ Several examples in the Sigma specification group by `ComputerName` or `User`, a
 also nests one correlation inside another. With this backend's field mappings, those group-by entries are refused for
 most log sources, and nested correlations are always refused.
 
+When an event holds several values in a group-by field, such as `target.ip`, each value is a group of its own. Google's
+[repeated fields page](https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields) says that a variable in the
+`match:` section takes each value of the field in turn. A base rule's condition on the same field chooses events, not
+values, so it doesn't limit the groups. For example, this base rule grouped by `DestinationIp`
+
+```yaml
+detection:
+    selection:
+        DestinationIp: 10.0.0.1
+    condition: selection
+```
+
+gives these lines:
+
+```text
+any $event1.target.ip = "10.0.0.1" nocase
+$group_destinationip = $event1.target.ip
+```
+
+An event whose `target.ip` holds `10.0.0.1` and `10.0.0.2` counts in the group of `10.0.0.1` and in the group of
+`10.0.0.2` ([#179](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/179)). The field that a
+`value_count`, `value_sum`, `value_avg` or `value_median` condition names works the same way: a base rule's condition on
+that field doesn't limit which of an event's values are used. A comparison that adds `field != 0` can limit both (see
+[Google SecOps limitations](limitations.md)).
+
 In a `temporal` or `temporal_ordered` rule, one entry can stand for a different UDM field in each event variable, as
 `account` does above, but the fields must be of a kind that can be equal: all text, all whole numbers, or all with the
 same list of names. Base rules that share an event variable need one field: an entry must be the same UDM field in all

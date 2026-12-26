@@ -23,7 +23,7 @@ from sigma.processing.transformations.base import DetectionItemTransformation, S
 from sigma.rule import SigmaDetectionItem, SigmaRule
 from sigma.types import Placeholder, SigmaExpansion, SigmaNumber, SigmaString, SpecialChars
 from tests.pipeline_helpers import RemoveText
-from tests.repeated_fields import every_value
+from tests.repeated_fields import any_value, every_value
 
 RULE = """
 title: t
@@ -115,7 +115,7 @@ def test_the_empty_value_gives_the_documented_text(field: str, step: str, output
 def test_a_grouped_alias_with_an_empty_value_is_every_member_in_yara_l(step: str):
     members = SecOpsBackend.udm_schema["GroupedFields"]["hostname"]
     positive = every_value("(" + " AND ".join(f'$event1.{m} = "" nocase' for m in members) + ")")
-    negated = "(" + " OR ".join(f'$event1.{m} != "" nocase' for m in members) + ")"
+    negated = any_value("(" + " OR ".join(f'$event1.{m} != "" nocase' for m in members) + ")")
     assert _convert("hostname", "'Q'", "sel", "yara_l", step) == _expected(positive, "yara_l")
     assert _convert("hostname", "'Q'", "not sel", "yara_l", step) == _expected(negated, "yara_l")
     assert _convert("hostname", "'Q'", "sel", "default", step) == _expected('hostname = "" nocase', "default")
@@ -216,7 +216,7 @@ def test_an_md5_value_with_an_empty_part_after_another_value_of_a_list():
     # In YARA-L the value recorded as MD5 goes only to the md5 members, and "*abc" goes to every member.
     members = SecOpsBackend.udm_schema["GroupedFields"]["hash"]
     patterns = {member: f"/abc$|{MD5}$/" if member.endswith(".md5") else "/abc$/" for member in members}
-    text = " OR ".join(f"$event1.{member} = {pattern} nocase" for member, pattern in patterns.items())
+    text = any_value(" OR ".join(f"$event1.{member} = {pattern} nocase" for member, pattern in patterns.items()))
     assert _convert("Hashes", value, "sel", "yara_l", "before") == _expected(f"({text})", "yara_l")
 
 
@@ -249,7 +249,7 @@ def test_an_emptied_value_after_another_value_of_an_expansion(step: str):
             ("\N{HORIZONTAL BAR}a", " OR "),
         )
     ]
-    forms[1] = every_value(forms[1])
+    forms = [every_value(form) if number == 1 else any_value(form) for number, form in enumerate(forms)]
     assert query == _expected("(" + " OR ".join(forms) + ")", "yara_l")
 
 
@@ -487,5 +487,5 @@ def test_a_recorded_hash_algorithm_still_routes_the_value_after_a_later_step_emp
     [query] = SecOpsBackend(pipeline).convert(SigmaCollection.from_yaml(rule), "yara_l")
     members = [f"$event1.{m}" for m in SecOpsBackend.udm_schema["GroupedFields"]["hash"] if m.endswith(".md5")]
     assert 0 < len(members) < len(SecOpsBackend.udm_schema["GroupedFields"]["hash"])
-    text = "(" + " OR ".join(f"{member} = /^{MD5}/ nocase" for member in members) + ")"
+    text = any_value("(" + " OR ".join(f"{member} = /^{MD5}/ nocase" for member in members) + ")")
     assert query == _expected(text, "yara_l")

@@ -1,4 +1,4 @@
-"""Random Sigma rules on fields with one and with several values, compared with the queries they convert to (#75).
+"""Random Sigma rules on fields with one and with several values, compared with their queries (#75, #179).
 
 random_rule() writes a rule from the fields, modifiers and values that _item() lists, with nested "and", "or" and "not".
 The fields hold one value, or are repeated, inside a repeated message, or grouped aliases.
@@ -16,7 +16,7 @@ from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.rule import SigmaRule
-from tests.query_oracle import Aliases, Event, Scalar, compile_query, sigma_matches, values_of, zero_value
+from tests.query_oracle import Aliases, Event, Scalar, compile_query, sigma_matches, zero_value
 
 ALIASES: Aliases = {
     name: tuple(SecOpsBackend.udm_schema["GroupedFields"][name]) for name in ("ip", "user", "namespace")
@@ -178,17 +178,16 @@ def _line(converted: str, output_format: str) -> str:
     return converted.split("\n  events:\n    ")[1].split("\n\n  condition:")[0]
 
 
-def compare_rule(rule: dict[str, Any], rng: random.Random, output_format: str, events: int) -> tuple[str, int]:
-    """Convert one rule and test it on random events. Returns how it went, and on how many events they differ.
+def compare_rule(rule: dict[str, Any], rng: random.Random, output_format: str, events: int) -> str:
+    """Convert one rule and test it on random events. Returns how it went.
 
     - "same": the rule and the query agree on every event;
-    - "refused": the negated comparison that YARA-L can't express on a repeated field;
-    - "one value for two conditions": the query has two conditions on one repeated field, joined with "and", which one
-      value has to satisfy together, while different values may satisfy the Sigma rule's. That is #179, a known
-      difference that #75 leaves alone. The query may miss an event that has several values for such a field, but must
-      never find one the rule doesn't.
+    - "refused": the negated comparison that YARA-L can't express on a repeated field.
 
-    Any other difference raises AssertionError.
+    Any difference raises AssertionError. In YARA-L so does a repeated field without "any" or "all", except the number
+    field, whose comparisons with an extra "!= 0" have neither. All of those are ranges that start above 0, because the
+    field holds no negative numbers, so one value that meets the smallest meets them all, and the known limit of such
+    comparisons (docs/limitations.md) makes no difference here.
     """
     collection = SigmaCollection.from_dicts([rule])
     try:
@@ -198,31 +197,22 @@ def compare_rule(rule: dict[str, Any], rng: random.Random, output_format: str, e
             rule,
             error,
         )
-        return "refused", 0
+        return "refused"
     line = _line(converted, output_format)
     query = compile_query(line)
     [parsed] = collection.rules
     assert isinstance(parsed, SigmaRule)
     tree = parsed.detection.parsed_condition[0].parsed
-    known = output_format == "yara_l" and bool(query.conflicts & {*SEVERAL_VALUES, *REPEATED_MEMBERS})
-    differences = 0
+    if output_format == "yara_l":
+        assert query.bare & {*SEVERAL_VALUES, *REPEATED_MEMBERS} <= {"network.dns.questions.type"}, (rule, line)
     for _ in range(events):
         event = random_event(rng, output_format)
         expected = sigma_matches(tree, event, ALIASES)
-        if query(event) != expected:
-            differences += 1
-            several = any(len(values_of(field, event)) > 1 for field in query.conflicts)
-            assert known and expected and several, (rule, line, event, expected)
-    return ("one value for two conditions" if known else "same"), differences
+        assert query(event) == expected, (rule, line, event, expected)
+    return "same"
 
 
-def compare_many(seed: int, rules: int, output_format: str, events: int = 25) -> tuple[Counter[str], int]:
-    """compare_rule() for random rules: how many went each way, and on how many events #179 made a difference."""
+def compare_many(seed: int, rules: int, output_format: str, events: int = 25) -> Counter[str]:
+    """compare_rule() for random rules: how many went each way."""
     rng = random.Random(seed)
-    counts: Counter[str] = Counter()
-    differences = 0
-    for _ in range(rules):
-        how, differs = compare_rule(random_rule(rng), rng, output_format, events)
-        counts[how] += 1
-        differences += differs
-    return counts, differences
+    return Counter(compare_rule(random_rule(rng), rng, output_format, events) for _ in range(rules))

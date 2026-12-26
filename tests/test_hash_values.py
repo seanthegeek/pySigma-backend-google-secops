@@ -20,7 +20,7 @@ from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import ValueListPlaceholderTransformation
 from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaRule
 from sigma.types import SigmaString
-from tests.repeated_fields import every_value
+from tests.repeated_fields import any_value, every_value
 
 RULE = """
 title: Hash values
@@ -226,7 +226,7 @@ H_VALUES = ProcessingPipeline(
             "yara_l",
             'rule hash_values {\n  meta:\n    rule_name = "Hash values"\n    status = "test"\n\n  events:\n'
             '    $event1.metadata.event_type = "PROCESS_LAUNCH"\n    ('
-            + " OR ".join(f"$event1.{member} = /^aa$|^bb$/ nocase" for member in HASH_MEMBERS)
+            + any_value(" OR ".join(f"$event1.{member} = /^aa$|^bb$/ nocase" for member in HASH_MEMBERS))
             + ")\n\n  condition:\n    $event1\n}",
         ),
     ],
@@ -391,7 +391,7 @@ def _members(algorithm: str | None, text: str) -> list[str]:
 
 
 def _any(algorithm: str | None, text: str) -> str:
-    return "(" + " OR ".join(_members(algorithm, text)) + ")"
+    return any_value("(" + " OR ".join(_members(algorithm, text)) + ")")
 
 
 def _none(algorithm: str | None, text: str) -> str:

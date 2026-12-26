@@ -23,6 +23,7 @@ from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import DropDetectionItemTransformation, QueryExpressionPlaceholderTransformation
 from sigma.rule import SigmaRule
 from tests.query_oracle import Event, compile_query, disagreements
+from tests.repeated_fields import any_value
 
 FORMATS = pytest.mark.parametrize("output_format", ["default", "yara_l"])
 
@@ -231,7 +232,7 @@ def test_an_expansion_on_a_grouped_alias(condition: str, line: str):
     )
     members = SecOpsBackend.udm_schema["GroupedFields"]["hostname"]
     any_ = " OR ".join(
-        "(" + " OR ".join(f'$event1.{member} = "{dash}a" nocase' for member in members) + ")"
+        any_value("(" + " OR ".join(f'$event1.{member} = "{dash}a" nocase' for member in members) + ")")
         for dash in ["-", "/", "–", "—", "―"]
     )
     line = line.format(any_=any_).replace("other", f'$event1.{IMG} = "x.exe" nocase')
