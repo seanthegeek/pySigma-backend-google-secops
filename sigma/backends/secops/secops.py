@@ -430,14 +430,12 @@ class _FieldComparison:
     """Two text fields of one event that hold the same value (|fieldref, #118).
 
     Positive: (first = second nocase AND first != ""). In a UDM search and in a rule a text field that isn't set reads
-    as "", so without the second part an event with neither field set could match. How SecOps compares two fields that
-    are both unset wasn't tested.
+    as "", so without the second part an event with neither field set could match.
 
     Negated, by De Morgan's law, and with both fields asked about:
     (first != second nocase OR first = "" OR second = ""). In Sigma a field that isn't set equals nothing, so an event
-    with only one of them set, or neither, matches. On a SecOps tenant, first != second in a UDM search didn't find
-    events with only the first field set (#55). Events with only the second one set, or neither, weren't tested, and
-    neither was any event with an unset field in a YARA-L rule. The text is right whatever SecOps does with them.
+    with only one of them set, or neither, matches. The conditions that compare with "" make the result right whatever
+    = and != between the two fields do when one of them isn't set.
 
     Both forms are in their own parentheses, as an _AllOf is, and a negated one gets a second pair inside an OR. The
     names have been checked and never stand for several values (SecOpsBackend._field_comparison), so neither needs "all"
@@ -1725,19 +1723,19 @@ class SecOpsBackend(TextQueryBackend):
         go through the same checks, the condition's own field first, and each must be a UDM field that holds text and
         stands for one value:
 
-        - a tenant check covered only text fields (#55), and nocase needs text;
+        - nocase needs text, and how SecOps compares other kinds of fields with each other isn't known;
         - a grouped alias such as user stands for several fields. In YARA-L this is asked about the alias before
           _field_written turns to its members, so both output formats give the same error;
-        - no tenant check shows how SecOps compares a field that can hold several values with another field.
+        - how SecOps compares a field that can hold several values with another field isn't known.
 
         After that, two names for one UDM field are refused. Two Sigma fields can map to the same UDM field, such as
         Image and CurrentDirectory in a process_creation rule, and a comparison of a field with itself holds for every
         event where the field is set. A rule that names one field twice (User|fieldref: User) is refused too, because
         only the UDM names are known here.
 
-        |contains, |startswith and |endswith are refused, because only equality was checked. The errors name a field
-        without the yara_l prefix, so both output formats give the same message, except the one for a name that isn't
-        safe to write (_check_field_name).
+        |contains, |startswith and |endswith are refused, because the backend only compares whether two fields are
+        equal. The errors name a field without the yara_l prefix, so both output formats give the same message, except
+        the one for a name that isn't safe to write (_check_field_name).
         """
         source = getattr(cond, "source", None)
         self._check_field_name(reference.field, source=source)

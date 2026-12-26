@@ -1,11 +1,8 @@
 """Comparing two fields of one event with |fieldref (#118), and mapping both of its fields (#65).
 
-What SecOps does with such a comparison was tested on a tenant on 2026-12-26 (#55): in a UDM search, a = b nocase finds
-events where the two values match, and a != b nocase finds events where both are set and differ, but not those where
-only a is set. A rule with $event1.a = $event1.b nocase compiles, and so does one with the negated form. Events with
-only b set, or neither, weren't tested, and no event with an unset field was tested in a rule. So the backend adds
-conditions for a field that isn't set, which make the query right whatever SecOps does, and refuses the kinds of
-comparison that weren't tested.
+In Sigma a field that isn't set equals nothing, and an unset text field reads as "", so the backend adds conditions that
+make the query right whatever `=` and `!=` do with an unset field.
+test_the_query_finds_what_the_rule_means runs with both answers of `!=` for an event where only one field is set.
 """
 
 import itertools
@@ -396,8 +393,7 @@ def _differences(selection: Any, condition: str, output_format: str, unset_diffe
     return sum(evaluate(event) != sigma_matches(tree, event) for event in EVENTS)
 
 
-# In a UDM search, a != b doesn't find an event with only a set. With only b set, and in a rule, that wasn't tested, so
-# the query must be right whether or not an unset field differs from a set one.
+# Whether a != b holds when only one field is set. The query must be right either way.
 MODELS = pytest.mark.parametrize(
     ("output_format", "unset_differs"), [("default", False), ("default", True), ("yara_l", False), ("yara_l", True)]
 )
@@ -423,14 +419,13 @@ def test_each_condition_for_an_unset_field_is_needed(condition: str, without: st
     [
         ({USER: "a", PARENT: "A"}, True, False),
         ({USER: "a", PARENT: "b"}, False, True),
+        # With unset_differs left at its default, != doesn't hold when only one field is set.
         ({USER: "a", PARENT: ""}, False, False),
-        # Assumptions: no event with only the second field set, or with neither, was tested on a tenant.
         ({USER: "", PARENT: "b"}, False, False),
         ({USER: "", PARENT: ""}, True, False),
     ],
 )
 def test_how_the_evaluator_reads_two_fields(event: Event, same: bool, different: bool):
-    """The first three rows are what a UDM search did on a tenant (#55); the last two are assumptions."""
     assert compile_query(f"{USER} = {PARENT} nocase")(event) is same
     assert compile_query(f"{USER} != {PARENT} nocase")(event) is different
 

@@ -765,8 +765,8 @@ third. Read the detail page, not only an overview, because overviews leave out e
     non-ASCII text could pass it and be rejected by SecOps if SecOps counts bytes), whether
     an unparenthesized query line, with no `OR` outside parentheses, under an unparenthesized event-type line
     compiles and gives the same results as the parenthesized form (#102), whether events join when their group values
-    differ only in letter case (C9), and whether `!=` between two fields in a YARA-L rule finds an event with one of
-    them unset (#118; all tracked in #55).
+    differ only in letter case (C9), and how a comparison of two fields treats an event where only the second one is
+    set, or neither (#118; all tracked in #55).
   - Settled on a SecOps tenant (#55): `!=` with a `/regex/` literal works in UDM search and YARA-L; an unanchored
     regular expression matches anywhere in the value (a substring match); `\/` inside a `/regex/` literal is read as
     a plain `/`; `//` inside a double-quoted string doesn't start a comment; and rule names made of lower-case ASCII
@@ -813,11 +813,12 @@ third. Read the detail page, not only an overview, because overviews leave out e
   - Settled on a SecOps tenant for comparing two fields of one event (#55, #118, 2026-12-26): a rule with
     `$event1.a = $event1.b nocase` compiles, and so does the negated form, `(a != b nocase OR a = "" OR b = "")` with
     `$event1.` in front of each field, in the full YARA-L output of SigmaHQ's cross-user process rule
-    (`proc_creation_win_susp_cross_user_process_spawn.yml`). In UDM search, `a = b nocase` finds events, and the two
-    values match in them (checked with `principal.hostname` and `principal.asset.hostname`), and `a != b nocase` finds
-    events where both are set and differ (checked with `metadata.vendor_name` and `metadata.product_name`), but not
-    events where only `a` is set. Not tested: events where only `b` is set, or neither, and any event with an unset
-    field in a YARA-L rule. The backend's text is right whatever SecOps does with them.
+    (`proc_creation_win_susp_cross_user_process_spawn.yml`). In UDM search, `a = b nocase` finds events whose two values
+    match (checked with `principal.hostname` and `principal.asset.hostname`), `a != b nocase` finds events where both
+    are set and differ (checked with `metadata.vendor_name` and `metadata.product_name`), and `= ""` finds events where
+    a text field isn't set (checked with `target.url`). In UDM search and in a rule, `a != b nocase` also finds events
+    where only `a` is set (checked with `metadata.vendor_name` and `target.url`). The backend's text doesn't depend on
+    that.
   - Settled on a SecOps tenant for bytes fields (#55, F1 to F3): in a rule, `metadata.id` compared with a quoted
     string, with or without `nocase`, or with a regular expression doesn't compile. Google's YARA-L
     [functions page](https://docs.cloud.google.com/chronicle/docs/yara-l/functions) documents `bytes.to_base64` and

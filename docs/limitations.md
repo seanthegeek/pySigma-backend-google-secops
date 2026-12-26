@@ -54,10 +54,7 @@ can't work around them.
 
   This applies to every value, including `null` and `|exists`. A query expression from your own processing pipeline is
   still written.
-- **Only text fields that hold one value can be compared with each other.** Of comparisons between two fields, only
-  whether such fields are equal was tested on a SecOps tenant
-  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55),
-  [#118](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/118)), so the backend refuses
+- **Only text fields that hold one value can be compared with each other.** The backend refuses
   [`|fieldref`](usage.md#comparing-two-fields) when either field:
   - doesn't hold text, such as a number, an enum, a boolean or a time;
   - is a [grouped field](grouped-fields.md), such as `hash` or `user`, which stands for several fields;
