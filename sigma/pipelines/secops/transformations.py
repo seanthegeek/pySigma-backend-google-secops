@@ -24,6 +24,7 @@ from sigma.types import (
     SigmaBool,
     SigmaCasedString,
     SigmaExpansion,
+    SigmaFieldReference,
     SigmaNumber,
     SigmaRegularExpression,
     SigmaString,
@@ -411,14 +412,23 @@ class ConvertEnumValueTransformation(ValueTransformation):
 @dataclass
 class EnsureValidUDMFieldsTransformation(DetectionItemTransformation):
     """
-    Ensure that all fields in the detection item are valid UDM fields.
+    Ensure that all fields in the detection item are valid UDM fields: the field the condition is on, and each field a
+    ``|fieldref`` value compares it with (#118).
+
+    A keyword (an item without a field) isn't checked, because the backend rejects it whatever its value is. Neither is
+    a field reference inside an expansion (``|windash|fieldref``): pySigma's field mappings don't look there, and the
+    backend rejects it.
     """
 
     udm_schema: dict
 
     def apply_detection_item(self, detection_item: SigmaDetectionItem) -> None:
-        if detection_item.field and not is_valid_udm_field(detection_item.field, self.udm_schema):
-            raise InvalidUDMFieldError(detection_item.field, source=detection_item.source)
+        if not detection_item.field:
+            return
+        referenced = [value.field for value in detection_item.value if isinstance(value, SigmaFieldReference)]
+        for field in (detection_item.field, *referenced):
+            if not is_valid_udm_field(field, self.udm_schema):
+                raise InvalidUDMFieldError(field, source=detection_item.source)
 
 
 # Name of the plain Python attribute that holds the rule's own `event_types` value, as written in the rule file. It is
@@ -524,7 +534,13 @@ class SetRuleEventSourceTransformation(PreprocessingTransformation):
 
 
 class EventTypeFieldMappingTransformation(FieldMappingTransformation):
-    """Maps field names with the field groups that `SetRuleEventSourceTransformation` recorded for the rule.
+    """Maps field names with the common mappings and the field groups that `SetRuleEventSourceTransformation` recorded
+    for the rule.
+
+    One step maps every field. A second step for the common mappings, run only on the conditions the first step left
+    alone, would skip a `|fieldref` condition: pySigma counts a condition as mapped once it has looked at the field it
+    refers to, also when that step maps neither field (`FieldMappingTransformationBase.apply_detection_item` in
+    pySigma's sigma/processing/transformations/base.py, the same in 2.4.1 and 2.5.0; #65).
 
     The mapping is built fresh for each rule, so one rule's mappings never carry over to the next (#32).
     """
@@ -542,13 +558,14 @@ class EventTypeFieldMappingTransformation(FieldMappingTransformation):
 
     @staticmethod
     def _mapping_for(rule: SigmaRule | SigmaCorrelationRule) -> dict[str | None, str | list[str]]:
-        """Return the merged field mapping of the rule's field groups. Where two groups map the same field
-        differently, the earlier group in `EventSource.field_groups` wins."""
+        """Return the common mappings with the mappings of the rule's field groups over them. Where two groups map the
+        same field differently, the earlier group in `EventSource.field_groups` wins. A rule with no recorded
+        `EventSource`, such as a correlation rule, or with no groups has the common mappings alone."""
+        all_mappings = get_field_mappings()
+        mapping: dict[str | None, str | list[str]] = {**all_mappings["common"]}
         source = getattr(rule, _EVENT_SOURCE_ATTRIBUTE, None)
         if not isinstance(source, EventSource):
-            return {}
-        all_mappings = get_field_mappings()
-        mapping: dict[str | None, str | list[str]] = {}
+            return mapping
         # Reversed, so the first group is applied last and wins.
         for field_group in reversed(source.field_groups):
             mapping.update(all_mappings[field_group])

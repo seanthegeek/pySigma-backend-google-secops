@@ -210,10 +210,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `_or_written`, `_field_written` and `_negation_of`. Each returns a `_Written`: the text, the operator at its
     top level, which tells the caller where to add parentheses, and `bare_or`, whether the text has an OR outside
     parentheses or the backend can't tell. `bare_or` is false for a single comparison or function call, for a
-    condition that writes its own parentheses (an `_AnyOf`, an `_AllOf`, a negated `|cidr` call, an OR below the
-    top of the tree), for a negated `_AnyOf`, for a value list and a negated one, and for every AND; it is true for
-    an OR without parentheses of more than one part, or of one part that has a bare OR, and for plain text from
-    pySigma's writers (a query expression).
+    condition that writes its own parentheses (an `_AnyOf`, an `_AllOf`, a `_FieldComparison`, a negated `|cidr` call,
+    an OR below the top of the tree), for a negated `_AnyOf`, for a value list and a negated one, and for every AND; it
+    is true for an OR without parentheses of more than one part, or of one part that has a bare OR, and for plain text
+    from pySigma's writers (a query expression).
     `convert_condition` and the public `convert_condition_or`, `convert_condition_and`, `convert_condition_not` and
     `convert_condition_field_eq_val` return the text it gives.
     A positive expansion (`|windash`, `|base64offset`) is built in `_field_written` as an OR of its values with no
@@ -239,12 +239,12 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `_BoolComparison` (a bool field), written with the opposite literal, an `_AnyOf` (several names on an enum field),
     written as `(field = "A" OR field = "B")` and when negated as `field != "A" AND field != "B"`, an `_AllOf` (a
     comparison on a numeric field that also needs `field != 0`), written as `(field < N AND field != 0)` and when
-    negated as `(field >= N OR field = 0)`, or a `_FunctionCall` (`|cidr`), written as `(NOT ...)`. In YARA-L these
-    texts differ on a field that can hold several values (see "Repeated fields" below). A value whose writer
-    returns plain text (a query expression) raises `NotImplementedError` when negated (see "Errors" under "Python
-    coding standards"). A negated value list goes through
-    `convert_condition_as_in_not_expression`. A condition a pipeline removed (`None` in the tree) is left out, negated
-    or not, as pySigma's base backend does.
+    negated as `(field >= N OR field = 0)`, a `_FieldComparison` (`|fieldref`, see "Field references" below), or a
+    `_FunctionCall` (`|cidr`), written as `(NOT ...)`. In YARA-L these texts differ on a field that can hold several
+    values (see "Repeated fields" below). A value whose writer returns plain text (a query expression) raises
+    `NotImplementedError` when negated (see "Errors" under "Python coding standards"). A negated value list goes
+    through `convert_condition_as_in_not_expression`. A condition a pipeline removed (`None` in the tree) is left out,
+    negated or not, as pySigma's base backend does.
   - Repeated fields (#75): SecOps tests a condition in a YARA-L rule on one value of a repeated field at a time, so `!=`
     also matches an event where only some values differ. A `_Comparison`, a `_BoolComparison` and an `_AnyOf` hold a
     `_Field` (a `_FunctionCall` holds two finished calls): the name's text, and `repeated`, which `_is_repeated` sets
@@ -341,6 +341,21 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
 
     Otherwise it is one list, with `nocase` unless its values are all `|cased` (#29): the two list writers use the
     `case_sensitive_` templates for a `|cased` value.
+  - Field references (#118): `_field_condition` sends a `SigmaFieldReference` on a field without a typed writer to
+    `_field_comparison`, which returns a `_FieldComparison` of two checked names:
+    `(a = b nocase AND a != "")`, and negated `(a != b nocase OR a = "" OR b = "")`, both in their own parentheses. A
+    text field that isn't set reads as `""`, and in Sigma it equals nothing, so the first form needs `a != ""` and the
+    negated one both `= ""` conditions. `|cased` leaves out `nocase` on the comparison.
+    - Refused, with the same error in both formats: `|contains`, `|startswith` and `|endswith` with `|fieldref`, and a
+      comparison in which either field isn't in the schema, is a grouped alias, doesn't hold text or can hold several
+      values, checked in that order for the condition's own field and then for the other. A typed writer refuses a field
+      reference on its field before that, with its own error. A grouped alias is refused before `_field_written` turns
+      to its members.
+    - `_field_written` refuses an expansion of field references (`|windash|fieldref`): pySigma's field mappings, the
+      step that adds `$event1.` included, don't reach a reference inside an expansion.
+    - pySigma never puts a field reference in a value list (see "Value lists").
+    - `tests/test_field_references.py` compares the queries with the rules on sample events, with both possible
+      meanings of `!=` in a YARA-L rule (see "Sources of truth").
   - Refused fields (#94): `_refused_condition` raises `SigmaFeatureNotSupportedByBackendError` for every condition on a
     field of kind `message` (a group of fields, such as `principal`) or `other` (a timestamp, bytes and the other
     types `UDMFieldType` lists), so nothing is written for one. A query expression from a pipeline is still written,
@@ -443,12 +458,15 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      `metadata.event_type` (`ConvertSysmonRegistryEventTypeTransformation`, using `sysmon_registry_event_types` in
      `mappings.py`). Any other value is an error. A negated `EventType` is an error too, because several Sysmon
      words give one UDM type, so excluding one would exclude the others;
-  5. maps Sigma field names to UDM fields;
+  5. maps Sigma field names to UDM fields, both fields of a `|fieldref` condition included. One step
+     (`EventTypeFieldMappingTransformation`) maps every field, with the rule's field groups over the common mappings.
+     Keep it one step: pySigma counts a `|fieldref` condition as mapped once a mapping step has looked at the field it
+     refers to, so a later step that runs only on conditions no earlier step mapped skips it (#65);
   6. renames `grouped.<alias>` to `<alias>` for the eight aliases in both `TopLevelFields["grouped"]` and
      `GroupedFields` (`GroupedAliasFieldNameTransformation`, #148): on a tenant `grouped.hash` is accepted but finds
      no events (#55, U5, G8, G9). It covers detection fields, field references and `rule.fields`.
      `grouped.namespace` is left as it is and the next step rejects it;
-  7. checks field names against the UDM schema;
+  7. checks field names against the UDM schema, and the names `|fieldref` refers to;
   8. on a field whose name ends in `integrity_level_rid` (`IntegrityLevel`, or the UDM field written directly), turns
      the six integrity level names and seven `S-1-16-` SIDs into the number UDM stores, ignoring case
      (`ConvertIntegrityLevelTransformation`, using `integrity_level_rids` in `mappings.py`), and writes names, SIDs,
@@ -787,6 +805,11 @@ third. Read the detail page, not only an overview, because overviews leave out e
     `over 5m before $event1` only the first A (C15), as it should. When `$event1` and `$event2` both match the same
     single event, the rule with `over 5m after $event1` reports nothing, so that window includes the timestamp of the
     event it is tied to (C16; not tested with `before`).
+  - Settled on a SecOps tenant for comparing two fields of one event (#55, #118, 2026-12-26): a rule with
+    `$event1.a = $event1.b nocase` compiles. In UDM search, `a = b nocase` finds only the events where the two values
+    match (checked with `principal.hostname` and `principal.asset.hostname`), and `a != b nocase` finds events where
+    both are set and differ, but not events where only one is set. Not tested: whether `!=` between two fields in a
+    YARA-L rule finds an event where one is unset. The backend's text is right either way.
   - Settled on a SecOps tenant for bytes fields (#55, F1 to F3): in a rule, `metadata.id` compared with a quoted
     string, with or without `nocase`, or with a regular expression doesn't compile. Google's YARA-L
     [functions page](https://docs.cloud.google.com/chronicle/docs/yara-l/functions) documents `bytes.to_base64` and
@@ -1181,6 +1204,8 @@ These rules come from bugs that reviews found in this package.
     `SecOpsBackend._refused_condition` raises (#94);
   - a `|cidr` value: `SecOpsBackend.convert_condition_field_eq_val_cidr`, which writes the network in Python's
     notation and rejects an IPv6 scope ID;
+  - a `|fieldref` value, the name of a field: `SecOpsBackend._field_comparison`, which writes it only after finding it
+    in the UDM schema, through `escape_and_quote_field` (see "Field names" below);
   - a condition on a grouped alias in YARA-L: `SecOpsBackend._member_condition` and `_list_written`, which write the
     value on each member field through the writers above; the member names come from the schema's `GroupedFields`,
     and `_AnyMember.text` adds only AND, OR and parentheses;
@@ -1221,17 +1246,19 @@ These rules come from bugs that reviews found in this package.
 - **Field names:** the backend writes field names into the query without quoting or escaping, because Google's
   UDM search and YARA-L documentation describe no way to quote one. Two checks keep a field name from adding query
   structure:
-  - **Pipeline:** `EnsureValidUDMFieldsTransformation` (`transformations.py`) checks every field name with
-    `is_valid_udm_field` (`validators.py`), which requires each dot-separated part to name a field at its level of
-    `udm_field_schema.json`. A field whose type has no fields of its own (a string, number, enum or timestamp) ends
-    the name. A failure raises `InvalidUDMFieldError`, a pySigma error, so sigma-cli reports it in one line and
-    `-s` skips the rule. This check runs only when `secops_udm_pipeline()` is applied.
+  - **Pipeline:** `EnsureValidUDMFieldsTransformation` (`transformations.py`) checks every field name, those
+    `|fieldref` values refer to included, with `is_valid_udm_field` (`validators.py`), which requires each
+    dot-separated part to name a field at its level of `udm_field_schema.json`. A field whose type has no fields of its
+    own (a string, number, enum or timestamp) ends the name. A failure raises `InvalidUDMFieldError`, a pySigma error,
+    so sigma-cli reports it in one line and `-s` skips the rule. This check runs only when `secops_udm_pipeline()` is
+    applied.
   - **Backend:** `SecOpsBackend._check_field_name` (`sigma/backends/secops/secops.py`) raises
     `SigmaFeatureNotSupportedByBackendError` unless the whole name matches `FIELD_NAME_PATTERN`: dot-separated parts
     of ASCII letters, digits and underscores, each starting with a letter or underscore, optionally after one `$name.`
-    event variable (the yara_l pipeline adds `$event1.`). It runs whatever pipeline is used, from five places:
+    event variable (the yara_l pipeline adds `$event1.`). It runs whatever pipeline is used, from six places:
     - the `escape_and_quote_field` override, which the value writers (the backend's and pySigma 2.2.0's) call for
       every condition type except CIDR (field references included);
+    - `_field_comparison`, for the field a `|fieldref` value refers to, before asking the schema about it;
     - `_field_written`, before any value writer runs, because pySigma's `convert_condition_field_eq_val_cidr` writes
       the field name without calling `escape_and_quote_field`;
     - `convert_condition_as_in_expression` and `convert_condition_as_in_not_expression`, which check the name before

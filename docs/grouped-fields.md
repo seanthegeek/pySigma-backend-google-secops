@@ -79,9 +79,11 @@ it:
 - `|all` is an `AND` of the values, each an `OR` of the members.
 - A value the backend rejects on the grouped field is rejected in both formats. For a single value the error is the
   same. For a list it can differ. For example, the error for a line break can quote the list's regular expression, and
-  on `hash` the one YARA-L writes for a member leaves out the values that go only to other members. The error for a
-  comparison such as `|gt` names the grouped field; the errors for a field reference and a boolean, which come from
-  pySigma, name no field.
+  on `hash` the one YARA-L writes for a member leaves out the values that go only to other members. The errors for
+  a comparison such as `|gt` and for a field reference name the grouped field; the error for a boolean, which comes from
+  pySigma, names no field.
+- A grouped field can't be [compared with another field](usage.md#comparing-two-fields) (`|fieldref`), in either format,
+  because it stands for several fields.
 - Some members can hold several values in one event, such as `principal.ip`, and others only one, such as
   `principal.artifact.ip`. Under `not`, and for `null`, an empty string and `|exists: false`, YARA-L needs an extra word
   for the first kind, so `ip: 10.0.0.1` under `not` has `all $event1.principal.ip != "10.0.0.1" nocase` and

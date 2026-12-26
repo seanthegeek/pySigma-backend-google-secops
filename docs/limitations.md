@@ -54,6 +54,17 @@ can't work around them.
 
   This applies to every value, including `null` and `|exists`. A query expression from your own processing pipeline is
   still written.
+- **Only text fields that hold one value can be compared with each other.** Of comparisons between two fields, only
+  whether such fields are equal was tested on a SecOps tenant
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55),
+  [#118](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/118)), so the backend refuses
+  [`|fieldref`](usage.md#comparing-two-fields) when either field:
+  - doesn't hold text, such as a number, an enum, a boolean or a time;
+  - is a [grouped field](grouped-fields.md), such as `hash` or `user`, which stands for several fields;
+  - can hold several values in one event, such as `target.file.names`.
+
+  It also refuses `|fieldref` together with `|contains`, `|startswith` or `|endswith`, or with `|windash` or
+  `|base64offset`.
 - **A match window is from 1 minute to 48 hours.** Google's
   [match section page](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax) gives these limits, so a
   [correlation rule](correlation-rules.md) with a shorter or longer `timespan` is refused.

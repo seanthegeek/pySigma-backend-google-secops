@@ -17,9 +17,10 @@ sigma convert -t secops -p secops_udm -f yara_l -s ~/sigma/rules
 
 With `-s`, sigma-cli skips each rule that fails with a pySigma error, such as one with a field the pipeline can't map
 to a UDM field, lists it, and converts the rest. That includes a rule that uses a feature the backend can't express
-(keywords, field references, some [correlation rules](correlation-rules.md)): the backend reports it as a
-`SigmaFeatureNotSupportedByBackendError`, which sigma-cli skips like any other pySigma error. When you convert in
-Python with `collect_errors` on, `backend.errors` can hold a `SigmaCorrelationRule` as well as a `SigmaRule`.
+(keywords, some [field references](#comparing-two-fields), some [correlation rules](correlation-rules.md)): the backend
+reports it as a `SigmaFeatureNotSupportedByBackendError`, which sigma-cli skips like any other pySigma error. When you
+convert in Python with `collect_errors` on, `backend.errors` can hold a `SigmaCorrelationRule` as well as a
+`SigmaRule`.
 
 ## Python Script
 
@@ -249,6 +250,31 @@ So on a field that can hold several values, some conditions in a YARA-L rule get
   one value never gets the words, because SecOps rejects them there. The `default` format never has them.
 - `network.dns.questions.type|lt: 5` under `not` is an error in YARA-L, and so is any other comparison under `not` that
   also adds `field != 0` on such a field (see [Google SecOps limitations](limitations.md)).
+
+## Comparing two fields
+
+`|fieldref` compares a field with another field of the same event
+([#118](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/118)). In a `process_creation` rule, where
+`User` is `target.user.userid` and `ParentUser` is `principal.user.userid`, `User|fieldref: ParentUser` is written:
+
+```text
+(target.user.userid = principal.user.userid nocase AND target.user.userid != "")
+```
+
+Under `not`, or with `|neq`, it is written:
+
+```text
+(target.user.userid != principal.user.userid nocase OR target.user.userid = "" OR principal.user.userid = "")
+```
+
+- A YARA-L rule has the same text, with `$event1.` in front of each field.
+- A field that isn't set equals nothing. So the first form leaves out events where neither field is set, and the second
+  finds events where only one is, or neither. A UDM search needs the extra conditions for that: on a SecOps tenant, `!=`
+  between two fields didn't find an event where only one of them was set
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)).
+- `|cased|fieldref` leaves out `nocase`.
+- A list of fields becomes one comparison for each, joined with `OR`, or with `AND` for `|all`.
+- Both fields must hold text, and one value. [Limitations](limitations.md) lists what is refused.
 
 ## Processing Pipelines
 

@@ -2,17 +2,13 @@ import json
 from importlib import resources
 
 from sigma.processing.conditions import (
-    DetectionItemProcessingItemAppliedCondition,
     IncludeFieldCondition,
     RuleProcessingStateCondition,
 )
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline, QueryPostprocessingItem
-from sigma.processing.transformations import (
-    FieldMappingTransformation,
-)
 
 from .hashes import IMPORT_HASH_FIELD
-from .mappings import enum_mappings, get_field_mappings
+from .mappings import enum_mappings
 from .postprocessing import PrependMetadataPostprocessingTransformation
 from .transformations import (
     ConvertDnsRecordTypeTransformation,
@@ -70,16 +66,6 @@ def _event_type_field_mapping_proc_item() -> ProcessingItem:
     return ProcessingItem(
         identifier="secops_event_type_field_mappings",
         transformation=EventTypeFieldMappingTransformation(),
-    )
-
-
-def _common_field_mappings_proc_item() -> ProcessingItem:
-    return ProcessingItem(
-        identifier="secops_common_field_mappings",
-        transformation=FieldMappingTransformation(get_field_mappings().get("common")),
-        detection_item_conditions=[DetectionItemProcessingItemAppliedCondition("secops_event_type_field_mappings")],
-        detection_item_condition_linking=any,
-        detection_item_condition_negation=True,
     )
 
 
@@ -149,7 +135,6 @@ def secops_udm_pipeline(prepend_metadata: bool = True) -> ProcessingPipeline:
             _set_event_source_proc_item(),
             _convert_sysmon_registry_event_type_proc_item(),
             _event_type_field_mapping_proc_item(),
-            _common_field_mappings_proc_item(),
             _grouped_alias_field_name_proc_item(),
             _udm_validation_proc_item(),
             _convert_integrity_level_proc_item(),
