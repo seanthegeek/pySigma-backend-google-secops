@@ -192,7 +192,7 @@ REJECTED: dict[str, tuple[str, str]] = {
     "cidr": (f"{B}|cidr: 10.0.0.0/8", _rejected("A SigmaCIDRExpression value")),
     "lt": (f"{B}|lt: 1", _rejected("A SigmaCompareExpression value")),
     "gt": (f"{B}|gt: 0", _rejected("A SigmaCompareExpression value")),
-    "field reference": (f"{B}|fieldref: User", _rejected("A SigmaFieldReference value")),
+    "field reference": (f"{B}|fieldref: User", _rejected("A field reference (|fieldref)")),
     "list with a rejected value": (f"{B}: [true, 1]", _rejected("Value '1'")),
 }
 

@@ -54,6 +54,18 @@ can't work around them.
 
   This applies to every value, including `null` and `|exists`. A query expression from your own processing pipeline is
   still written.
+- **Only text fields that hold one value can be compared with each other.** The backend refuses
+  [`|fieldref`](usage.md#comparing-two-fields) when either field:
+  - doesn't hold text, such as a number, an enum, a boolean or a time;
+  - is a [grouped field](grouped-fields.md), such as `hash` or `user`, which stands for several fields;
+  - can hold several values in one event, such as `target.file.names`.
+
+  It also refuses `|fieldref` together with `|contains`, `|startswith` or `|endswith`, or with `|windash` or
+  `|base64offset`.
+- **Two Sigma fields that map to one UDM field can't be compared.** In a `process_creation` rule, `Image` and
+  `CurrentDirectory` are both `target.process.file.full_path`, so `Image|fieldref: CurrentDirectory` would compare that
+  field with itself and find every event where it is set. The backend refuses it. It also refuses a field compared with
+  itself, such as `User|fieldref: User`, because it sees only the UDM names.
 - **A match window is from 1 minute to 48 hours.** Google's
   [match section page](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax) gives these limits, so a
   [correlation rule](correlation-rules.md) with a shorter or longer `timespan` is refused.

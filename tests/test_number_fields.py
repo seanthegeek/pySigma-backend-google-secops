@@ -410,9 +410,9 @@ def _wildcards(text: str) -> str:
     )
 
 
-def _rejected_type(type_name: str) -> str:
+def _rejected_type(described: str) -> str:
     return (
-        f"A {type_name} value can't be used on the numeric field {INT32!r} (int32): the SecOps backend writes only "
+        f"{described} can't be used on the numeric field {INT32!r} (int32): the SecOps backend writes only "
         "numbers, strings of decimal digits, comparisons with a number, null, an empty string and exists on a "
         "numeric field"
     )
@@ -544,10 +544,10 @@ REJECTED: dict[str, tuple[str, str]] = {
     "startswith": ("DestinationPort|startswith: '44'", _wildcards("44*")),
     "endswith": ("DestinationPort|endswith: '44'", _wildcards("*44")),
     # Every value type other than numbers, strings, comparisons, null and exists.
-    "re": ("DestinationPort|re: '^443$'", _rejected_type("SigmaRegularExpression")),
-    "cidr": ("DestinationPort|cidr: 10.0.0.0/8", _rejected_type("SigmaCIDRExpression")),
-    "boolean": ("DestinationPort: true", _rejected_type("SigmaBool")),
-    "field reference": ("DestinationPort|fieldref: User", _rejected_type("SigmaFieldReference")),
+    "re": ("DestinationPort|re: '^443$'", _rejected_type("A SigmaRegularExpression value")),
+    "cidr": ("DestinationPort|cidr: 10.0.0.0/8", _rejected_type("A SigmaCIDRExpression value")),
+    "boolean": ("DestinationPort: true", _rejected_type("A SigmaBool value")),
+    "field reference": ("DestinationPort|fieldref: User", _rejected_type("A field reference (|fieldref)")),
     "timestamp part": ("DestinationPort|hour: 3", "The SecOps backend doesn't support the timestamp modifier |hour"),
     "timestamp comparison": (
         "DestinationPort|hour|lt: 6",

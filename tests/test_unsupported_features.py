@@ -3,7 +3,7 @@
 pySigma collects only SigmaError when `collect_errors` is on, which is what sigma-cli's `-s` option uses to skip a
 rule (pySigma 2.4.1, sigma/conversion/base.py, the `except SigmaError` handlers in `convert_rule` and
 `convert_correlation_rule`). Since 2.4.1, pySigma raises SigmaFeatureNotSupportedByBackendError itself for what it
-can't write (a field reference), and that error is also a NotImplementedError. The backend's own plain
+can't write (a boolean on a text field), and that error is also a NotImplementedError. The backend's own plain
 NotImplementedError raises (a keyword, a negated event type, a negated query expression) are translated by
 `SecOpsBackend.convert_rule` into the same error type, with the original as its cause. For a correlation rule,
 `SecOpsBackend.convert_correlation_rule` raises the error type directly, and adds the file and collects it itself. An
@@ -56,7 +56,7 @@ NEGATED_EVENT_TYPE_ERROR = (
 # has a cause).
 ORIGIN = {
     "b_keyword.yml": "backend",
-    "c_fieldref.yml": "pysigma",
+    "c_fieldref.yml": "direct",
     "d_negated_event_type.yml": "backend",
     "e_bool.yml": "pysigma",
     "f_negated_expression.yml": "backend",
@@ -90,10 +90,11 @@ detection:
 title: fieldref
 logsource: {category: process_creation, product: windows}
 detection:
-  sel: {Image|fieldref: ParentImage}
+  sel: {Image|fieldref|contains: ParentImage}
   condition: sel
 """,
-        "Field reference expression is not supported by backend.",
+        "A field reference (|fieldref) can't be combined with |contains, |startswith or |endswith: the SecOps backend "
+        "only compares whether two fields are equal",
     ),
     "d_negated_event_type.yml": (
         """

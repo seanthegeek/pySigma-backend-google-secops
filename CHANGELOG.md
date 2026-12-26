@@ -250,9 +250,10 @@ by AttackIQ as `pysigma-backend-secops`.
   `|expand`) raises `SigmaFeatureNotSupportedByBackendError`, because the backend has no way to write
   its opposite. A keyword (a value without a field name) of any value type other than a query expression, including
   one with `|windash`, `|lt`, `|fieldref` or `null`, raises `SigmaFeatureNotSupportedByBackendError` with one message,
-  negated or not. Every feature the backend can't express (keywords, field references, a negated query expression,
-  a negated `EventType`, some correlation rules and the like) is reported as a `SigmaFeatureNotSupportedByBackendError`
-  with the rule's file named once in the message, so sigma-cli's `-s` option skips the rule and converts the rest
+  negated or not. Every feature the backend can't express (keywords, some field references, a negated query
+  expression, a negated `EventType`, some correlation rules and the like) is reported as a
+  `SigmaFeatureNotSupportedByBackendError` with the rule's file named once in the message, so sigma-cli's `-s` option
+  skips the rule and converts the rest
   ([#136](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/136),
   [#151](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/151)).
   A condition that a pipeline removes (for example with pySigma's `DropDetectionItemTransformation`) is left out of
@@ -684,8 +685,8 @@ by AttackIQ as `pysigma-backend-secops`.
   when the log source's category, service and product were all unknown to the lookup, for example
   `{product: windows, service: security}`, `{product: windows}` or `{product: linux, service: auditd}`. Such a value
   can't name an event type, so it is now skipped: `EventID|gte: 4624` converts to
-  `metadata.product_event_type >= 4624`, with no filter. `EventID|fieldref` still raises an error, now
-  `InvalidUDMFieldError`.
+  `metadata.product_event_type >= 4624`, with no filter. `EventID|fieldref` converts too, when the other field can be
+  compared with it.
 - The `wmi` service got `PROCESS_LAUNCH`, a type Google's parser never gives WMI-Activity events, and category,
   service and product names were looked up in one merged table, so a product named `dns` or a service named
   `process_creation` got a type and field mappings
@@ -725,6 +726,12 @@ by AttackIQ as `pysigma-backend-secops`.
   rule and converts the rest
   ([#107](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/107)). The error is
   `InvalidUDMFieldError`, a `SigmaTransformationError`.
+- A field that only the common mappings have, such as `EventID` or `Hashes`, wasn't mapped in a `|fieldref` condition
+  when it was the field compared, and neither was such a field as the one it is compared with. The error said that
+  `EventID` "is not a valid UDM field" ([#65](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/65)).
+  Now one pipeline step, `secops_event_type_field_mappings`, maps every field. The step `secops_common_field_mappings`
+  is gone, which matters only to a pipeline of your own that names it. A field compared with `|fieldref` that isn't a
+  UDM field after mapping is reported as `InvalidUDMFieldError`, whichever of the two it is.
 - Registry rename rules convert, and look for the old name where Google stores it. `category: registry_rename` had no
   registry field mappings, so a rule for it that used `TargetObject` or `NewName` failed with `InvalidUDMFieldError`
   ([#68](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/68)), and `TargetObject` was always
@@ -745,6 +752,13 @@ by AttackIQ as `pysigma-backend-secops`.
   group-by fields that stand for several UDM fields (such as `ComputerName`), more than 20 group-by entries, processing
   pipelines that rearrange a rule's `fields` or refuse unknown names, and the `default` format are refused.
   See [Correlation rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/correlation-rules.md).
+- `|fieldref`, which compares two fields of one event, converts in both formats
+  ([#118](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/118)). `User|fieldref: ParentUser` is
+  `(target.user.userid = principal.user.userid nocase AND target.user.userid != "")`, and `not` and `|neq` also find
+  events where either field isn't set. Fields that don't hold text, grouped fields, fields that can hold several values,
+  two Sigma fields that map to one UDM field (such as `Image` and `CurrentDirectory` in a `process_creation` rule), and
+  `|contains`, `|startswith`, `|endswith`, `|windash` and `|base64offset` with `|fieldref` are refused. See
+  [Usage](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/usage.md#comparing-two-fields).
 - YARA-L rules have an `outcome:` section between `events:` and `condition:`
   ([#116](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/116)). It holds `$risk_score`, from
   the rule's `level` (critical 90, high 80, medium 50, low 20, informational 1: the lowest score of the range Google

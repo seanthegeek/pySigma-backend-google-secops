@@ -115,6 +115,7 @@ SHAPES: dict[str, str] = {
     "enum exists": "Protocol|exists: true",
     "enum not exists": "Protocol|exists: false",
     "enum re or unset": "Protocol|re: '^(TCP)?$'",
+    "field reference": "Image|fieldref: User",
 }
 
 CONDITIONS = [
@@ -134,6 +135,19 @@ CONDITIONS = [
 # without negation, as the backend wrote it before this change. sel2 (in "1 of sel*" and "all of sel*") is
 # User: bob, and other is User: alice.
 EXPECTED: dict[str, dict[str, str]] = {
+    "field reference": {
+        "sel": '(IMG = USER nocase AND IMG != "")',
+        "not sel": '(IMG != USER nocase OR IMG = "" OR USER = "")',
+        "other and not sel": 'USER = "alice" nocase AND (IMG != USER nocase OR IMG = "" OR USER = "")',
+        "other or not sel": 'USER = "alice" nocase OR ((IMG != USER nocase OR IMG = "" OR USER = ""))',
+        "not (sel and other)": '((IMG != USER nocase OR IMG = "" OR USER = "")) OR (USER != "alice" nocase)',
+        "not (sel or other)": '(IMG != USER nocase OR IMG = "" OR USER = "") AND USER != "alice" nocase',
+        "not 1 of sel*": '(IMG != USER nocase OR IMG = "" OR USER = "") AND USER != "bob" nocase',
+        "not all of sel*": '((IMG != USER nocase OR IMG = "" OR USER = "")) OR (USER != "bob" nocase)',
+        "not (not sel)": '(IMG = USER nocase AND IMG != "")',
+        "not (other and not sel)": '(USER != "alice" nocase) OR (IMG = USER nocase AND IMG != "")',
+        "other and not (not sel)": 'USER = "alice" nocase AND (IMG = USER nocase AND IMG != "")',
+    },
     "number": {
         "sel": "PORT = 80",
         "not sel": "PORT != 80",
@@ -891,15 +905,15 @@ NEGATED_BY_SHAPE: dict[type, str] = {
     SigmaExists: "exists true",
     SigmaCIDRExpression: "cidr",
     SigmaExpansion: "windash",
+    SigmaFieldReference: "field reference",
 }
-# Since pySigma 2.4.1, its writers raise SigmaFeatureNotSupportedByBackendError for booleans and field references.
+# Since pySigma 2.4.1, its writer raises SigmaFeatureNotSupportedByBackendError for booleans.
 # The backend rejects timestamp parts before writing a number (#64). None of these go through _unsupported.
 # Check each writer's full message and the error type sigma-cli needs to skip the rule with -s.
 REJECTED: dict[type, tuple[str, str]] = {
     # A boolean on an enum field is rejected with that writer's own message, or on network.direction turned into a
     # name by the pipeline (tests/test_enum_fields.py), so a string field is used here.
     SigmaBool: ("Image: true", "Boolean value True not supported by the backend."),
-    SigmaFieldReference: ("Image|fieldref: User", "Field reference expression is not supported by backend."),
     SigmaTimestampPart: ("DestinationPort|hour: 3", "The SecOps backend doesn't support the timestamp modifier |hour"),
 }
 # A query expression is written positively and rejected when negated: test_negated_plain_text_condition_is_rejected.

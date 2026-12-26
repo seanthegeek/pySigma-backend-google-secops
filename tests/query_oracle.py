@@ -2,12 +2,13 @@
 
 The Sigma side follows the Sigma specification's meaning of each value type, working on the parsed condition tree.
 The query side reads the text of a default-format query: field comparisons (`=`, `!=`, `<`, `<=`, `>`, `>=`) with a
-quoted string, a /regular expression/ or a whole number, an optional `nocase`, `net.ip_in_range_cidr(field, "net")`,
-`AND`, `OR`, `NOT` and parentheses, where NOT binds tighter than AND and AND tighter than OR (the order Google's
-YARA-L expressions page gives). Anything else in the query raises UnsupportedQuery, so a change to the backend's
-output syntax fails the tests instead of passing unchecked. A field name may carry a YARA-L event variable, which both
-sides remove, so the text of a YARA-L events: line can be read too. It must be the variable the caller says the query
-is about (`$event1.` if the caller says nothing), so a query that names another event is refused.
+quoted string, a /regular expression/, a whole number or another field, an optional `nocase`,
+`net.ip_in_range_cidr(field, "net")`, `AND`, `OR`, `NOT` and parentheses, where NOT binds tighter than AND and AND
+tighter than OR (the order Google's YARA-L expressions page gives). Anything else in the query raises UnsupportedQuery,
+so a change to the backend's output syntax fails the tests instead of passing unchecked. A field name may carry a
+YARA-L event variable, which both sides remove, so the text of a YARA-L events: line can be read too. It must be the
+variable the caller says the query is about (`$event1.` if the caller says nothing), so a query that names another
+event is refused.
 
 A grouped alias (such as hash or user) stands for several member fields. The callers name the aliases they use and
 their members (`aliases`); events hold the members' values. On the Sigma side a condition on an alias holds when it
@@ -26,6 +27,11 @@ it tells by the event variable:
   two fields of one repeated message keep to the same entry in SecOps, so don't put both in an event.
 - In a UDM search each condition is tested by itself: != means that no value matches (tenant, #55), and any other
   condition matches when any value does. Only != and = were checked on a tenant.
+
+A comparison of two text fields (|fieldref, #118) is about fields that hold one value. On the Sigma side a field that
+isn't set equals nothing. On the query side an unset field reads as "". So `a = b` holds here when both are unset, and
+`a != b` doesn't. When only one is set, the caller chooses whether `a != b` holds (`unset_differs`), because the
+backend's query must be right either way.
 """
 
 import ipaddress
@@ -47,6 +53,7 @@ from sigma.types import (
     SigmaCompareExpression,
     SigmaExists,
     SigmaExpansion,
+    SigmaFieldReference,
     SigmaNull,
     SigmaNumber,
     SigmaRegularExpression,
@@ -88,7 +95,8 @@ SAMPLES: dict[str, list[Scalar]] = {
     # negative literal, but an event can hold one.
     "target.port": [-1, 0, 80, 443, 1000, 1023, 1024, 1025, 2000],
     "target.ip": ["10.1.1.1", "192.168.1.1", "8.8.8.8"],
-    "principal.user.userid": ["alice", "bob", "carol"],
+    # "ABC" is a sample of principal.process.file.full_path in another case, for a comparison of the two fields.
+    "principal.user.userid": ["alice", "bob", "ABC"],
     # Every name of the network.ip_protocol enum (udm_field_schema.json). There is no "" sample: in this oracle's
     # model the first name also stands for an unset field (see UNSET_ENUM_NAMES).
     "network.ip_protocol": [
@@ -179,6 +187,11 @@ def _leaf_matches(cond: ConditionFieldEqualsValueExpression, event: Event, alias
     field, value = cond.field.removeprefix(EVENT_VARIABLE), cond.value
     if isinstance(value, SigmaExpansion):
         return any(_leaf_matches(ConditionFieldEqualsValueExpression(field, v), event, aliases) for v in value.values)
+    if isinstance(value, SigmaFieldReference):
+        first, second = event[field], event[value.field.removeprefix(EVENT_VARIABLE)]
+        assert isinstance(first, str) and isinstance(second, str)
+        # A field that isn't set equals nothing.
+        return "" not in (first, second) and _same_text(first, second, nocase=not value.cased)
     unset = (
         isinstance(value, SigmaNull)
         or (isinstance(value, SigmaString) and not value.s)
@@ -192,6 +205,10 @@ def _leaf_matches(cond: ConditionFieldEqualsValueExpression, event: Event, alias
         # A field whose values are all the zero value may be unset (see UNSET_ENUM_NAMES and UNSET_NUMBER_FIELDS).
         return all(actual == zero_value(field) for actual in values) is unset
     return any(_one_value_matches(field, value, actual) for actual in values)
+
+
+def _same_text(first: str, second: str, nocase: bool) -> bool:
+    return first.casefold() == second.casefold() if nocase else first == second
 
 
 def _one_value_matches(field: str, value: object, actual: Scalar) -> bool:
@@ -258,7 +275,8 @@ _TOKEN = re.compile(
     |(?P<kw>AND|OR|NOT)\b
     |net\.ip_in_range_cidr\((?:(?P<cm>any|all)\ )?(?P<cf>(?:\$event[0-9]+\.)?[A-Za-z_][\w.]*),\ "(?P<cv>[^"]*)"\)
     |(?:(?P<m>any|all)\ )?(?P<f>(?:\$event[0-9]+\.)?[A-Za-z_][\w.]*)
-    \ (?P<op>!=|<=|>=|=|<|>)\ (?P<v>"(?:[^"\\]|\\.)*"|/(?:[^/\\]|\\.)*/|-?\d+|true\b|false\b)(?P<nc>\ nocase)?
+    \ (?P<op>!=|<=|>=|=|<|>)\ (?P<v>"(?:[^"\\]|\\.)*"|/(?:[^/\\]|\\.)*/|-?\d+|true\b|false\b
+        |(?P<other>(?:\$event[0-9]+\.)?[A-Za-z_]\w*(?:\.\w+)+))(?P<nc>\ nocase)?
     )""",
     re.X,
 )
@@ -303,6 +321,11 @@ def _without_variable(field: str) -> str:
     return re.sub(r"^\$event[0-9]+\.", "", field)
 
 
+def _names(match: re.Match[str]) -> list[str]:
+    """The fields a token names, with their event variables."""
+    return [name for name in (match["cf"], match["f"], match["other"]) if name]
+
+
 def _tokens(query: str, variable: str) -> tuple[list[re.Match[str]], bool]:
     """The tokens of a query, and whether it is part of a YARA-L rule: then every field has the event variable."""
     position, tokens = 0, []
@@ -310,12 +333,12 @@ def _tokens(query: str, variable: str) -> tuple[list[re.Match[str]], bool]:
         match = _TOKEN.match(query, position)
         if match is None:
             raise UnsupportedQuery(f"Can't read the query at {query[position : position + 60]!r}")
-        name = match["cf"] or match["f"] or ""
-        if name.startswith("$") and not name.startswith(variable):
-            raise UnsupportedQuery(f"The query is about {variable!r}, but names {name!r}")
+        for name in _names(match):
+            if name.startswith("$") and not name.startswith(variable):
+                raise UnsupportedQuery(f"The query is about {variable!r}, but names {name!r}")
         tokens.append(match)
         position = match.end()
-    with_variable = {name.startswith("$") for token in tokens if (name := token["cf"] or token["f"])}
+    with_variable = {name.startswith("$") for token in tokens for name in _names(token)}
     if len(with_variable) > 1:
         raise UnsupportedQuery(f"Some fields have an event variable and some don't in {query!r}")
     in_rule = True in with_variable
@@ -324,8 +347,29 @@ def _tokens(query: str, variable: str) -> tuple[list[re.Match[str]], bool]:
     return tokens, in_rule
 
 
-def _condition(match: re.Match[str], in_rule: bool, unset_is_empty: bool) -> _Node:
-    """One condition. unset_is_empty is as for compile_query."""
+def _field_comparison(match: re.Match[str], unset_differs: bool) -> _Node:
+    """A comparison of two fields. unset_differs is as for compile_query."""
+    names = [_without_variable(match["f"]), _without_variable(match["other"])]
+    if match["m"] or match["op"] not in ("=", "!="):
+        raise UnsupportedQuery(f"The backend compares two fields only with = and !=: {match[0]!r}")
+    if any(name in UNSET_ENUM_NAMES or name in UNSET_NUMBER_FIELDS or name in BOOL_FIELDS for name in names):
+        raise UnsupportedQuery(f"The backend compares only text fields with each other: {match[0]!r}")
+
+    def test(copy: Event, original: Event) -> bool:
+        first, second = (copy[name] for name in names)
+        assert isinstance(first, str) and isinstance(second, str)
+        same = _same_text(first, second, nocase=bool(match["nc"]))
+        if match["op"] == "=":
+            return same
+        return not same and (unset_differs or "" not in (first, second))
+
+    return _Node(test, frozenset(names), atom=match)
+
+
+def _condition(match: re.Match[str], in_rule: bool, unset_is_empty: bool, unset_differs: bool) -> _Node:
+    """One condition. unset_is_empty and unset_differs are as for compile_query."""
+    if match["other"]:
+        return _field_comparison(match, unset_differs)
     name = _without_variable(match["cf"] or match["f"])
     modifier = match["cm"] or match["m"]
 
@@ -406,13 +450,17 @@ def _compare(match: re.Match[str], actual: Scalar) -> bool:
     raise UnsupportedQuery(f"Operator {operator} on a string or regular expression in {match[0]!r}")
 
 
-def compile_query(query: str, variable: str = EVENT_VARIABLE, unset_is_empty: bool = False) -> CompiledQuery:
+def compile_query(
+    query: str, variable: str = EVENT_VARIABLE, unset_is_empty: bool = False, unset_differs: bool = False
+) -> CompiledQuery:
     """Read the query text once and return a function that evaluates it on an event. variable is the only event variable
     a field name may carry.
 
     unset_is_empty says what "any" and "all" look at when an event's list is empty: the field's zero value, or no value
     at all, for which "all" holds whatever the condition is. No tenant check tells the two apart. They differ only for a
     condition that the zero value satisfies.
+
+    unset_differs says whether `a != b` between two fields holds when only one of them is set.
     """
     tokens, in_rule = _tokens(query, variable)
     position = 0
@@ -463,7 +511,7 @@ def compile_query(query: str, variable: str = EVENT_VARIABLE, unset_is_empty: bo
         atom = take()
         if atom["kw"] or atom["rp"]:
             raise UnsupportedQuery(f"Unexpected {atom[0]!r} in {query!r}")
-        return _condition(atom, in_rule, unset_is_empty)
+        return _condition(atom, in_rule, unset_is_empty, unset_differs)
 
     node = parse_or()
     if position != len(tokens):

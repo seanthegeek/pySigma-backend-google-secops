@@ -807,8 +807,8 @@ def test_backend_rejects_field_name_with_query_syntax(detection, output_format, 
 def test_backend_rejects_field_reference_to_field_name_with_query_syntax(output_format, field_prefix):
     """The referenced field's name is checked too, not only the field the condition is on.
 
-    pySigma passes both names through escape_and_quote_field before it finds that this backend
-    has no field-reference expression, so the guard's error comes first.
+    This backend has no pipeline that knows the field, and the name is checked before the UDM schema is asked about it,
+    so the guard's error comes first.
     """
     backend = SecOpsBackend(ProcessingPipeline())
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
@@ -976,9 +976,9 @@ def test_field_name_error_names_the_rule_file(tmp_path, detection, condition, ou
 @pytest.mark.parametrize("collect_errors", [False, True], ids=["raising", "collecting"])
 @pytest.mark.parametrize("output_format", ["default", "yara_l"])
 def test_fieldref_name_error_names_the_rule_file_once(tmp_path, output_format, collect_errors):
-    """A `|fieldref` to an unsafe field name raises from `escape_and_quote_field`, which has no location, so
-    pySigma's convert_rule fills in the file. The backend's convert_rule must let that error through unchanged;
-    translating it again as a NotImplementedError would name the file twice (pySigma 2.4.1 and later)."""
+    """A `|fieldref` to an unsafe field name raises an error with the condition's location. The backend's convert_rule
+    must let that error through unchanged; translating it again as a NotImplementedError would name the file twice
+    (pySigma 2.4.1 and later)."""
     rule_file = tmp_path / "rule.yml"
     rule_file.write_text(
         "title: Test\nstatus: test\nlogsource:\n  category: process_creation\n  product: windows\n"

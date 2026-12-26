@@ -154,13 +154,16 @@ _VARIABLE = re.compile(r"\$\w+")
 #   (SecOpsBackend._string_field_number_text). A list on an enum, numeric or bool field never gets there: each value
 #   goes to that field's typed writer;
 # - a |cidr value: SecOpsBackend.convert_condition_field_eq_val_cidr, which writes the network
-#   in Python's notation and rejects an IPv6 scope ID.
+#   in Python's notation and rejects an IPv6 scope ID;
+# - a |fieldref value is the name of a field and is written as one: SecOpsBackend._field_comparison, through
+#   escape_and_quote_field like the condition's own field, after finding it in the UDM schema (#118).
 # For a single field condition (not a value list), _field_condition puts the written value into a
-# _Comparison, _BoolComparison, _AnyOf, _AllOf or _FunctionCall, whose text() adds only the checked field name,
-# fixed operators (AND and OR between the parts of an _AnyOf or _AllOf), the fixed literals true and false,
-# "nocase", parentheses (around an _AnyOf or _AllOf, and "(NOT ...)" for a negated function call), and in YARA-L the
-# word "all" or "any" in front of a repeated field (_Field.modified, #75). In YARA-L a condition on a grouped alias is
-# an _AnyMember of those, one per member field from the schema, whose text() adds only AND, OR and parentheses (#145).
+# _Comparison, _BoolComparison, _AnyOf, _AllOf, _FieldComparison or _FunctionCall, whose text() adds only the checked
+# field names, fixed operators (AND and OR between the parts of an _AnyOf, _AllOf or _FieldComparison), the fixed
+# literals true, false and "", "nocase", parentheses (around an _AnyOf, _AllOf or _FieldComparison, and "(NOT ...)"
+# for a negated function call), and in YARA-L the word "all" or "any" in front of a repeated field (_Field.modified,
+# #75). In YARA-L a condition on a grouped alias is an _AnyMember of those, one per member field from the schema, whose
+# text() adds only AND, OR and parentheses (#145).
 # Every pattern reaches the query through _regex_literal, the only code that adds the /
 # delimiters, and quoted strings and patterns are checked for line breaks and lone surrogates
 # (_check_value_text in quoting.py).
@@ -415,6 +418,40 @@ class _AllOf:
         return "(" + joiner.join(part.text(negated) for part in self.parts) + ")"
 
 
+def _described_type(value: object) -> str:
+    """What the writers of enum, numeric and bool fields call a value of a type they don't write, in an error."""
+    if isinstance(value, SigmaFieldReference):
+        return "A field reference (|fieldref)"
+    return f"A {type(value).__name__} value"
+
+
+@dataclass(frozen=True)
+class _FieldComparison:
+    """Two text fields of one event that hold the same value (|fieldref, #118).
+
+    Positive: (first = second nocase AND first != ""). In a UDM search and in a rule a text field that isn't set reads
+    as "", so without the second part an event with neither field set could match.
+
+    Negated, by De Morgan's law, and with both fields asked about:
+    (first != second nocase OR first = "" OR second = ""). In Sigma a field that isn't set equals nothing, so an event
+    with only one of them set, or neither, matches.
+
+    Both forms are in their own parentheses, as an _AllOf is, and a negated one gets a second pair inside an OR. The
+    names have been checked and never stand for several values (SecOpsBackend._field_comparison), so neither needs "all"
+    or "any". nocase is false for |cased.
+    """
+
+    first: str
+    second: str
+    nocase: bool
+
+    def text(self, negated: bool) -> str:
+        end = " nocase" if self.nocase else ""
+        if negated:
+            return f'({self.first} != {self.second}{end} OR {self.first} = "" OR {self.second} = "")'
+        return f'({self.first} = {self.second}{end} AND {self.first} != "")'
+
+
 @dataclass(frozen=True)
 class _FunctionCall:
     """A function call that is true or false by itself, such as net.ip_in_range_cidr(...).
@@ -667,13 +704,17 @@ class SecOpsBackend(TextQueryBackend):
       (#75, see _Field and _is_repeated). A negated comparison that also needs field != 0 can't be written on such a
       field and is refused. The default format has neither word: in UDM search != on such a field means that no value
       matches (#55).
+    - A field reference (|fieldref) is written as a comparison of the two fields, with conditions that keep a field
+      that isn't set from counting as equal (#118, see _FieldComparison). Both must be text fields that hold one value,
+      they must be two different UDM fields, and |contains, |startswith and |endswith are refused with it (see
+      _field_comparison).
     - A correlation rule (#97) is converted to a YARA-L rule with a match: section (see convert_correlation_rule):
       every type but value_percentile, and a temporal type only when all its rules must match. The backend doesn't
       write one as a UDM search, so the default format refuses it.
-    - A rule the backend can't express (a keyword, a field reference, a negated condition with no opposite form, a
+    - A rule the backend can't express (a keyword, a negated condition with no opposite form, a
       value_percentile correlation rule, and so on) raises SigmaFeatureNotSupportedByBackendError, which the backend
       collects when collect_errors is on, so sigma-cli's -s option skips the rule. pySigma raises and collects that
-      error for its own checks (a field reference and so on). The backend's own plain
+      error for its own checks (a boolean on a text field and so on). The backend's own plain
       NotImplementedError raises are translated by convert_rule (see _unsupported).
     - The notes inherited from AttackIQ say that UDM search matches only the first condition
       under a NOT and gives inconsistent results for NOT compared with !=. That is why the
@@ -721,9 +762,10 @@ class SecOpsBackend(TextQueryBackend):
     eq_token: ClassVar[str] = "="
     ne_token: ClassVar[str] = "!="
 
-    # A field condition is written by _field_condition as a _Comparison, a _BoolComparison, an _AnyOf, an _AllOf or
-    # a _FunctionCall, not through pySigma's expression templates. These two write each value of a negated value list,
-    # the second one a |cased value: {regex} is a whole /.../ literal from _regex_literal, delimiters included.
+    # A field condition is written by _field_condition as a _Comparison, a _BoolComparison, an _AnyOf, an _AllOf, a
+    # _FieldComparison or a _FunctionCall, not through pySigma's expression templates. These two write each value of a
+    # negated value list, the second one a |cased value: {regex} is a whole /.../ literal from _regex_literal,
+    # delimiters included.
     re_not_expression: ClassVar[str] = "{field} != {regex} nocase"
     case_sensitive_re_not_expression: ClassVar[str] = "{field} != {regex}"
     re_escape_char: ClassVar[str] = "\\"
@@ -1419,11 +1461,12 @@ class SecOpsBackend(TextQueryBackend):
         """Write one field condition, or, when negated is true, a condition with the opposite meaning.
 
         This is the only place a field condition is negated. _field_condition returns the condition as a
-        _Comparison, a _BoolComparison, an _AnyOf, an _AllOf or a _FunctionCall without knowing about the negation,
-        and this method writes it with the opposite operator (for an _AnyOf, != joined with AND; for an _AllOf, the
-        opposite of each comparison joined with OR), a _BoolComparison with the opposite literal, or a function call
-        with NOT in front of it. On a repeated field in YARA-L those texts also have "all" or "any" (see _Field), and
-        a negated _AllOf is refused. None of those texts has an OR outside parentheses.
+        _Comparison, a _BoolComparison, an _AnyOf, an _AllOf, a _FieldComparison or a _FunctionCall without knowing
+        about the negation, and this method writes it with the opposite operator (for an _AnyOf, != joined with AND; for
+        an _AllOf, the opposite of each comparison joined with OR; for a _FieldComparison, that and a condition for
+        each field that isn't set), a _BoolComparison with the opposite literal, or a function call with NOT in front of
+        it. On a repeated field in YARA-L those texts also have "all" or "any" (see _Field), and a negated _AllOf is
+        refused. None of those texts has an OR outside parentheses.
         A value type whose writer returns plain text can't be negated this way, so a negated one raises
         NotImplementedError instead of being written without its negation. A positive one is written as it is, and
         the backend can't tell whether it has an OR outside parentheses.
@@ -1435,10 +1478,18 @@ class SecOpsBackend(TextQueryBackend):
         An expansion (|windash, |base64offset) stands for an OR of its values. Positive, it is written as that OR,
         built here as a ConditionOR with no parent, so that, as with pySigma 2.2.0's
         convert_condition_field_eq_expansion, it has no parentheses of its own; an AND that contains it adds them
-        (#16, see _grouped_in). Negated, it is an AND of its negated values.
+        (#16, see _grouped_in). Negated, it is an AND of its negated values. An expansion of field references
+        (|windash|fieldref) is refused: it would change the field's name, and pySigma's field mappings, the one that
+        adds the event variable included, don't reach a field reference inside an expansion.
         """
         source = getattr(cond, "source", None)
         if isinstance(cond.value, SigmaExpansion):
+            if any(isinstance(value, SigmaFieldReference) for value in cond.value.values):
+                raise SigmaFeatureNotSupportedByBackendError(
+                    "A field reference (|fieldref) can't be combined with a modifier that makes several values of one, "
+                    "such as |windash",
+                    source=source,
+                )
             values = [ConditionFieldEqualsValueExpression(cond.field, value) for value in cond.value.values]
             if negated:
                 return self._joined("AND", [self._field_written(value, state, True) for value in values])
@@ -1453,7 +1504,9 @@ class SecOpsBackend(TextQueryBackend):
         members = self._member_fields(cond.field, cond.value)
         if members is not None:
             condition = self._member_condition(cond, state, members)
-        if isinstance(condition, (_Comparison, _BoolComparison, _AnyOf, _AllOf, _FunctionCall, _AnyMember)):
+        if isinstance(
+            condition, (_Comparison, _BoolComparison, _AnyOf, _AllOf, _FieldComparison, _FunctionCall, _AnyMember)
+        ):
             if negated:
                 self._check_negatable(cond, condition)
             return _Written(condition.text(negated), "NOT" if negated else "", False)
@@ -1468,7 +1521,7 @@ class SecOpsBackend(TextQueryBackend):
     @staticmethod
     def _check_negatable(
         cond: ConditionFieldEqualsValueExpression,
-        condition: _Comparison | _BoolComparison | _AnyOf | _AllOf | _FunctionCall | _AnyMember,
+        condition: _Comparison | _BoolComparison | _AnyOf | _AllOf | _FieldComparison | _FunctionCall | _AnyMember,
     ) -> None:
         """Refuse a negated condition that YARA-L can't express on a repeated field: an _AllOf (see there).
 
@@ -1586,7 +1639,7 @@ class SecOpsBackend(TextQueryBackend):
 
     def _field_condition(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
-    ) -> _Comparison | _BoolComparison | _AnyOf | _AllOf | _FunctionCall | Any:
+    ) -> _Comparison | _BoolComparison | _AnyOf | _AllOf | _FieldComparison | _FunctionCall | Any:
         """Write a field condition for each value type pySigma 2.2.0 has (see its convert_condition_field_eq_val).
 
         Timestamp parts are unsupported. For other values except query expressions, a field whose kind of value
@@ -1595,10 +1648,10 @@ class SecOpsBackend(TextQueryBackend):
         a timestamp, bytes or a field of another such type goes to _refused_condition, which raises. A number or a
         comparison on a string field (or a grouped field whose members are all strings) goes to
         _number_on_string_field. For other fields: strings, numbers, regular expressions, comparisons, null and
-        exists become a _Comparison, and CIDR values a _FunctionCall. The other types keep pySigma's writers, which
-        return plain text or raise: a boolean or a field reference raises SigmaFeatureNotSupportedByBackendError
-        (pySigma raises it since 2.4.1), because the backend defines no template for them, and a query expression
-        returns its text. An expansion never gets here:
+        exists become a _Comparison, CIDR values a _FunctionCall, and field references a _FieldComparison
+        (_field_comparison). The other types keep pySigma's writers, which return plain text or raise: a boolean raises
+        SigmaFeatureNotSupportedByBackendError (pySigma raises it since 2.4.1), because the backend defines no template
+        for it, and a query expression returns its text. An expansion never gets here:
         _field_written writes it as an OR of its values, each of which comes back here.
         """
         value = cond.value
@@ -1650,7 +1703,7 @@ class SecOpsBackend(TextQueryBackend):
         if isinstance(value, SigmaBool):
             return self.convert_condition_field_eq_val_bool(cond, state)
         if isinstance(value, SigmaFieldReference):
-            return self.convert_condition_field_eq_field(cond, state)
+            return self._field_comparison(cond, value)
         if isinstance(value, SigmaQueryExpression):
             return self.convert_condition_field_eq_query_expr(cond, state)
         # Only a value type that pySigma 2.2.0 doesn't have gets here (an expansion is written by _field_written).
@@ -1658,6 +1711,74 @@ class SecOpsBackend(TextQueryBackend):
         raise NotImplementedError(
             f"A {type(value).__name__} value isn't supported by the SecOps backend (field {cond.field!r})"
         )
+
+    def _field_comparison(
+        self, cond: ConditionFieldEqualsValueExpression, reference: SigmaFieldReference
+    ) -> _FieldComparison:
+        """Write a comparison of two fields of one event (|fieldref, #118), or refuse it.
+
+        A field that is an enum, holds a number or a bool, or is of a kind _refused_condition rejects never gets here as
+        the condition's own field: its writer in _TYPED_WRITERS has rejected the field reference. Otherwise both fields
+        go through the same checks, the condition's own field first, and each must be a UDM field that holds text and
+        stands for one value:
+
+        - nocase needs text, and how SecOps compares other kinds of fields with each other isn't known;
+        - a grouped alias such as user stands for several fields. In YARA-L this is asked about the alias before
+          _field_written turns to its members, so both output formats give the same error;
+        - how SecOps compares a field that can hold several values with another field isn't known.
+
+        After that, two names for one UDM field are refused. Two Sigma fields can map to the same UDM field, such as
+        Image and CurrentDirectory in a process_creation rule, and a comparison of a field with itself holds for every
+        event where the field is set. A rule that names one field twice (User|fieldref: User) is refused too, because
+        only the UDM names are known here.
+
+        |contains, |startswith and |endswith are refused, because the backend only compares whether two fields are
+        equal. The errors name a field without the yara_l prefix, so both output formats give the same message, except
+        the one for a name that isn't safe to write (_check_field_name).
+        """
+        source = getattr(cond, "source", None)
+        self._check_field_name(reference.field, source=source)
+        if reference.starts_with or reference.ends_with:
+            raise SigmaFeatureNotSupportedByBackendError(
+                "A field reference (|fieldref) can't be combined with |contains, |startswith or |endswith: the SecOps "
+                "backend only compares whether two fields are equal",
+                source=source,
+            )
+        for name in (cond.field, reference.field):
+            field = strip_event_variable(name)
+            if value_kind(field, self.udm_schema) is None:
+                reason = "it isn't a UDM field"
+            elif self._grouped_alias(name) is not None:
+                reason = "it is a grouped field, which stands for several UDM fields"
+            elif value_kind(field, self.udm_schema) != "string":
+                reason = "it isn't a text field"
+            elif is_repeated(field, self.udm_schema):
+                reason = "it can hold several values in one event"
+            else:
+                continue
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"The field {field!r} can't be compared with another field (|fieldref): {reason}", source=source
+            )
+        field = strip_event_variable(cond.field)
+        if field == strip_event_variable(reference.field):
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"The fields can't be compared (|fieldref): both are {field!r} in UDM", source=source
+            )
+        return _FieldComparison(
+            self.escape_and_quote_field(cond.field),
+            self.escape_and_quote_field(reference.field),
+            nocase=not reference.cased,
+        )
+
+    def convert_condition_field_eq_field(
+        self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
+    ) -> Any:
+        """Write a field reference (|fieldref) as a rule's conversion does (_field_written).
+
+        pySigma's version writes field_equals_field_expression, which this backend doesn't set, so it would say that
+        field references aren't supported. The backend's own writer doesn't call this method.
+        """
+        return self.convert_condition_field_eq_val(cond, state)
 
     def _number_on_string_field(self, cond: ConditionFieldEqualsValueExpression, field: _Field) -> _Comparison:
         """Write a number, or a |lt, |lte, |gt or |gte comparison, on a string field (#84).
@@ -1906,7 +2027,7 @@ class SecOpsBackend(TextQueryBackend):
                     matching = [name for name in names if name.isascii() and name.lower() == literal_text.lower()]
         else:
             raise SigmaFeatureNotSupportedByBackendError(
-                f"A {type(value).__name__} value can't be used on the enum field {udm_field!r}: the SecOps backend "
+                f"{_described_type(value)} can't be used on the enum field {udm_field!r}: the SecOps backend "
                 "writes only strings, regular expressions, null and exists on a field that takes one of a fixed list "
                 "of names",
                 source=source,
@@ -2038,7 +2159,7 @@ class SecOpsBackend(TextQueryBackend):
             number = self._sigma_number_text(value.number, field_type, described_field, source, comparison=value.op)
             return self._number_comparison(field, value.op, number, field_type, described_field, source)
         raise SigmaFeatureNotSupportedByBackendError(
-            f"A {type(value).__name__} value can't be used on {described_field}: the SecOps backend writes only "
+            f"{_described_type(value)} can't be used on {described_field}: the SecOps backend writes only "
             "numbers, strings of decimal digits, comparisons with a number, null, an empty string and exists on a "
             "numeric field",
             source=source,
@@ -2174,11 +2295,7 @@ class SecOpsBackend(TextQueryBackend):
                     return _BoolComparison(field, text.lower() == "true")
         # Only a string or a number is quoted in the message; the text of other values (a regular expression, a field
         # reference) would be a dump of pySigma's object, which differs between the two output formats.
-        shown = (
-            f"Value {str(value)!r}"
-            if isinstance(value, (SigmaString, SigmaNumber))
-            else f"A {type(value).__name__} value"
-        )
+        shown = f"Value {str(value)!r}" if isinstance(value, (SigmaString, SigmaNumber)) else _described_type(value)
         raise SigmaFeatureNotSupportedByBackendError(
             f"{shown} can't be used on the boolean field "
             f"{strip_event_variable(cond.field)!r}: the SecOps backend writes only true, false, the strings 'true' "
