@@ -434,8 +434,7 @@ class _FieldComparison:
 
     Negated, by De Morgan's law, and with both fields asked about:
     (first != second nocase OR first = "" OR second = ""). In Sigma a field that isn't set equals nothing, so an event
-    with only one of them set, or neither, matches. The conditions that compare with "" make the result right whatever
-    = and != between the two fields do when one of them isn't set.
+    with only one of them set, or neither, matches.
 
     Both forms are in their own parentheses, as an _AllOf is, and a negated one gets a second pair inside an OR. The
     names have been checked and never stand for several values (SecOpsBackend._field_comparison), so neither needs "all"

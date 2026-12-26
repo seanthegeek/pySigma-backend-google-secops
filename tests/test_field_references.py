@@ -1,7 +1,7 @@
 """Comparing two fields of one event with |fieldref (#118), and mapping both of its fields (#65).
 
-In Sigma a field that isn't set equals nothing, and an unset text field reads as "", so the backend adds conditions that
-make the query right whatever `=` and `!=` do with an unset field.
+In Sigma a field that isn't set equals nothing, and an unset text field reads as "", so the backend adds conditions for
+a field that isn't set.
 test_the_query_finds_what_the_rule_means runs with both answers of `!=` for an event where only one field is set.
 """
 

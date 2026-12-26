@@ -269,8 +269,7 @@ Under `not`, or with `|neq`, it is written:
 
 - A YARA-L rule has the same text, with `$event1.` in front of each field.
 - In Sigma a field that isn't set equals nothing, so the first form leaves out events where neither field is set, and
-  the second finds events where only one is, or neither. An unset text field reads as `""`, so the extra conditions give
-  the right result whatever `=` and `!=` do with an unset field.
+  the second finds events where only one is, or neither.
 - `|cased|fieldref` leaves out `nocase`.
 - A list of fields becomes one comparison for each, joined with `OR`, or with `AND` for `|all`.
 - Both fields must hold text, and one value, and they must be two different UDM fields.

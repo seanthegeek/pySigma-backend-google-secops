@@ -764,9 +764,8 @@ third. Read the detail page, not only an overview, because overviews leave out e
     1,000,000 rule limit counts characters or UTF-8 bytes (M7 in #55; the backend counts characters, so a rule with
     non-ASCII text could pass it and be rejected by SecOps if SecOps counts bytes), whether
     an unparenthesized query line, with no `OR` outside parentheses, under an unparenthesized event-type line
-    compiles and gives the same results as the parenthesized form (#102), whether events join when their group values
-    differ only in letter case (C9), and how a comparison of two fields treats an event where only the second one is
-    set, or neither (#118; all tracked in #55).
+    compiles and gives the same results as the parenthesized form (#102), and whether events join when their group
+    values differ only in letter case (C9; all tracked in #55).
   - Settled on a SecOps tenant (#55): `!=` with a `/regex/` literal works in UDM search and YARA-L; an unanchored
     regular expression matches anywhere in the value (a substring match); `\/` inside a `/regex/` literal is read as
     a plain `/`; `//` inside a double-quoted string doesn't start a comment; and rule names made of lower-case ASCII
@@ -817,8 +816,7 @@ third. Read the detail page, not only an overview, because overviews leave out e
     match (checked with `principal.hostname` and `principal.asset.hostname`), `a != b nocase` finds events where both
     are set and differ (checked with `metadata.vendor_name` and `metadata.product_name`), and `= ""` finds events where
     a text field isn't set (checked with `target.url`). In UDM search and in a rule, `a != b nocase` also finds events
-    where only `a` is set (checked with `metadata.vendor_name` and `target.url`). The backend's text doesn't depend on
-    that.
+    where only `a` is set (checked with `metadata.vendor_name` and `target.url`).
   - Settled on a SecOps tenant for bytes fields (#55, F1 to F3): in a rule, `metadata.id` compared with a quoted
     string, with or without `nocase`, or with a regular expression doesn't compile. Google's YARA-L
     [functions page](https://docs.cloud.google.com/chronicle/docs/yara-l/functions) documents `bytes.to_base64` and
