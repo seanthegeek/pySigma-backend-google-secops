@@ -402,7 +402,7 @@ def _only_zero(comparison: str, field: str = UINT32, schema_type: str = "uint32"
     return (
         f"The comparison |{comparison} can't be used on the numeric field {field!r} ({schema_type}): the only value "
         "the field's type can hold in that range is 0, and SecOps compares a numeric field that isn't set as 0, so a "
-        "query can't tell the two apart; use the value 0 to match a field that is 0 or not set"
+        "query can't tell the two apart; use null to match a field that is 0 or not set"
     )
 
 

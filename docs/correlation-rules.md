@@ -363,8 +363,8 @@ $group_destinationip = $event1.target.ip
 An event whose `target.ip` holds `10.0.0.1` and `10.0.0.2` counts in the group of `10.0.0.1` and in the group of
 `10.0.0.2` ([#179](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/179)). The field that a
 `value_count`, `value_sum`, `value_avg` or `value_median` condition names works the same way: a base rule's condition on
-that field doesn't limit which of an event's values are used. The exception, for both, is a comparison that adds
-`field != 0` (see [Google SecOps limitations](limitations.md)).
+that field doesn't limit which of an event's values are used. A comparison that adds `field != 0` can limit both (see
+[Google SecOps limitations](limitations.md)).
 
 In a `temporal` or `temporal_ordered` rule, one entry can stand for a different UDM field in each event variable, as
 `account` does above, but the fields must be of a kind that can be equal: all text, all whole numbers, or all with the

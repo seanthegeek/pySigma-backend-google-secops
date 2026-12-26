@@ -252,11 +252,14 @@ conditions with these words look at the whole list
   another has the type.
 - `null`, an empty string and `|exists: false` mean that no value is set, so they have `all` without `not`, and `any`
   with it.
+- To find events where such a field isn't set, use `null`, not another value that SecOps also reads an unset field as,
+  such as `0`, `false` or an enum's first name, and not a wildcard or pattern that matches empty text, such as `*`.
 - A comparison that also adds `field != 0`, such as `network.dns.questions.type|lt: 5`, has neither word, because one
   value must meet both parts (see [Google SecOps limitations](limitations.md)). Under `not` it is an error in YARA-L.
-- The line of such a field in `outcome:` can list every value the field has in the matching events, not only those that
-  met a condition. The exception is a rule with a comparison that adds `field != 0` on the same field, or on another
-  field of the same list entry.
+- The line of such a field in `outcome:` can list values that didn't meet any condition, because a condition with `any`
+  or `all` doesn't limit which of an event's values are listed. A comparison that adds `field != 0` can limit them, and
+  so can a [correlation rule](correlation-rules.md)'s group-by field or counted field, when it is a field of the same
+  list.
 - The backend finds these fields in the bundled UDM schema, which takes them from Google's UDM field list. A field with
   one value never gets the words, because SecOps rejects them there. The `default` format never has them.
 

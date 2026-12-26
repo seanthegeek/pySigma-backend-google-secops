@@ -275,8 +275,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       `yara_l_sections.py` (the group variable, the counted field and its `!= ""` or `!= 0` line); an `outcome:` line;
       and a query expression, which is the operator's text. A `_FieldComparison` refuses a repeated field.
     - Known limit: two positive `_AllOf` conditions joined with `and`, on one field or on two fields of one repeated
-      message, must be met by the same value or entry, and an `_AllOf` on a correlation rule's group-by field limits the
-      groups to the values that meet it.
+      message, must be met by the same value or entry. An `_AllOf` that isn't one side of an `or` also limits which
+      entries of its list the group variable, the counted field and the `outcome:` lines of a rule use.
     - Tests: `tests/test_repeated_fields.py` has the written text of each form. It also runs random rules
       (`tests/random_rules.py`) through `tests/query_oracle.py`, whose events can hold lists, and compares what the
       query finds with what the rule means. `tests/repeated_fields.py` lists the repeated fields the tests use by hand,
@@ -767,8 +767,8 @@ third. Read the detail page, not only an overview, because overviews leave out e
     (Google's examples are `rule failed_logins_from_new_location {` on the meta section page and
     `rule DailyFailedLoginAttempts` on the getting-started page; whether SecOps requires exactly that is untested),
     whether `all $event1.field != value` matches an event where the repeated field isn't set when the value is one an
-    unset field equals (`!= 0`, or `!= /^/`; #75), whether `any $event1.field = value` matches such an event when the
-    value is one an unset field equals (`= 0`, or `= /^/`; #179), what a UDM search condition on a repeated field means
+    unset field equals (`!= 0`, or `!= /^/`; #75), whether `any $event1.field = 0` matches such an event (#179; the
+    text form, `= /^/`, doesn't), what a UDM search condition on a repeated field means
     in any form but `=` and `!=` with a value, such as `= false`, `<`, `>=`, `= ""`, `= 0` or
     `NOT net.ip_in_range_cidr(...)` (#75),
     whether UDM search's case-sensitivity toggle applies to a `/regex/` literal (#55), whether SecOps accepts the eight
@@ -803,7 +803,8 @@ third. Read the detail page, not only an overview, because overviews leave out e
     without `any`. On an event whose `principal.ip` holds addresses A and B, a rule with
     `any $event1.principal.ip = "A"` and `any $event1.principal.ip = "B"` finds the event, and the same two lines
     without `any` find nothing. A UDM search with `principal.ip = "A" AND principal.ip = "B"` finds such an event
-    (2026-12-26, #179).
+    (2026-12-26, #179). On events where `src.ip` isn't set (`all $event1.src.ip = ""` finds them),
+    `any $event1.src.ip = /^/ nocase` finds nothing (2026-12-26, #179).
   - Settled on a SecOps tenant for grouped aliases (#55): UDM search accepts the bare aliases (`hash`, `hostname`,
     `user`, `ip`, `namespace`) with `=`, `!=`, a regular expression, `nocase`, `net.ip_in_range_cidr` and its `NOT`
     form, `= ""` and `!= ""` (U1); `hash = "<sha256>" nocase` finds the same events as an OR of the five sha256

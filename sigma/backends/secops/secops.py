@@ -320,8 +320,8 @@ class _Field:
     - "some value is set" is any f != "", and "no value is set" is all f = "", because f = "" matches when any one
       value is empty.
 
-    The only condition that uses the bare name of a repeated field is an _AllOf, whose two comparisons must be about
-    the same value.
+    An _AllOf uses the bare name, because its two comparisons must be about the same value. AGENTS.md ("Repeated
+    fields") lists what else does.
 
     modified() is the only code that writes "all" or "any". A field that holds one value never gets them: SecOps answers
     "cannot apply any/all on non-repeated fields" (#55). UDM search rejects "all", and doesn't need it for !=, which
@@ -2248,8 +2248,8 @@ class SecOpsBackend(TextQueryBackend):
         if unmatchable:
             reason = (
                 "the only value the field's type can hold in that range is 0, and SecOps compares a numeric field "
-                "that isn't set as 0, so a query can't tell the two apart; use the value 0 to match a field that is "
-                "0 or not set"
+                "that isn't set as 0, so a query can't tell the two apart; use null to match a field that is 0 or "
+                "not set"
                 if includes_zero
                 else "no value the field's type can hold is in that range, so the condition could never match"
             )

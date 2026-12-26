@@ -75,8 +75,8 @@ the field name, except a comparison that adds `field != 0`.
     out midnight.
   - A comparison that could match only 0, or nothing, among the values the field's type can hold is an error. On an
     unsigned field (`uint32`, `uint64`), that is `|lt: 0` (nothing is below 0), and `|lt: 1` and `|lte: 0` (only 0).
-    On any numeric field, it is `|gt` of the type's largest value. Write `field: 0` to match a field that is 0 or
-    unset.
+    On any numeric field, it is `|gt` of the type's largest value. Write `field: null` to match a field that is 0
+    or unset.
   - A signed field (`int32`, `int64`, `float`, `double`) can hold negative values, even though a rule can't write a
     negative number: `|lt: 0` is written `field < 0`, `|lte: 0` is `(field <= 0 AND field != 0)`, and `|gte: 0`
     keeps its lower limit, `(field >= 0 AND field != 0)`, so a negative value doesn't match it.
