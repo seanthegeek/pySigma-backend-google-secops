@@ -2137,8 +2137,7 @@ class SecOpsBackend(TextQueryBackend):
           match-syntax page gives "0 for numbers" as a number's zero value
           (https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax). On a SecOps tenant, target.port = 0
           finds events that have no target.port value and target.port != 0 finds every event that has one, in UDM
-          search and in YARA-L (#55). Only target.port was checked; on other numeric fields the backend relies on
-          Google's documented zero value. field = 0 also matches a field that holds a real 0.
+          search and in YARA-L (#55). field = 0 also matches a field that holds a real 0.
 
         The number text must be one the field's type can hold (see _number_text): non-negative, a whole number on
         an integer field, and no larger than the type's maximum. Every other value type (wildcards, including

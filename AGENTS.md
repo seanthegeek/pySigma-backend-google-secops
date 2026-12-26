@@ -275,7 +275,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       `yara_l_sections.py` (the group variable, the counted field and its `!= ""` or `!= 0` line); an `outcome:` line;
       and a query expression, which is the operator's text. A `_FieldComparison` refuses a repeated field.
     - Known limit: a positive `_AllOf` is tested on one entry of the list at a time, so it can limit which entries the
-      rest of the rule uses: another `_AllOf`, the group variable, the counted field and the `outcome:` lines.
+      rest of the rule uses.
     - Tests: `tests/test_repeated_fields.py` has the written text of each form. It also runs random rules
       (`tests/random_rules.py`) through `tests/query_oracle.py`, whose events can hold lists, and compares what the
       query finds with what the rule means. `tests/repeated_fields.py` lists the repeated fields the tests use by hand,
@@ -765,7 +765,8 @@ third. Read the detail page, not only an overview, because overviews leave out e
     characters a rule name may contain beyond the lower-case ASCII letters, digits and `_` the backend writes
     (Google's examples are `rule failed_logins_from_new_location {` on the meta section page and
     `rule DailyFailedLoginAttempts` on the getting-started page; whether SecOps requires exactly that is untested),
-    whether `all $event1.field != 0` matches an event where the repeated field isn't set (#75), what a
+    whether these conditions match an event where the repeated field isn't set: `all $event1.field != 0`, `any` or `all`
+    with an explicit `true` or `false` on a bool field, and with the first name on an enum field (#75, #179), what a
     UDM search condition on a repeated field means in any form but `=` and `!=` with a value, such as `= false`, `<`,
     `>=`, `= ""`, `= 0` or `NOT net.ip_in_range_cidr(...)` (#75),
     whether UDM search's case-sensitivity toggle applies to a `/regex/` literal (#55), whether SecOps accepts the eight

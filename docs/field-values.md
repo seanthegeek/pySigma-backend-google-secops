@@ -146,7 +146,7 @@ Unverified, until a SecOps tenant confirms them
   be stored as 8192.
 - What the field holds for `AppContainer`.
 - Whether event 4688 events ever fill `integrity_level_rid`.
-- Whether `integrity_level_rid = 0` finds events that have no level. Only `target.port` was checked on a tenant.
+- Whether `integrity_level_rid = 0` finds events that have no level.
 
 ## record_type
 

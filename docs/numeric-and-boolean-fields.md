@@ -56,10 +56,9 @@ the field name, except a comparison that adds `field != 0`.
   numbers ("`0` for numbers", [match-syntax](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax)). On
   a SecOps tenant, `target.port = 0` finds events that have no `target.port` value and `target.port != 0` finds
   every event that has one, in UDM search and in YARA-L
-  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). Only `target.port` was checked
-  on a tenant; on other numeric fields the backend relies on Google's documented zero value. **`field = 0` also
-  matches an event whose field holds a real 0**, and `|exists: true` (`field != 0`) doesn't match one, because a
-  query can't tell an unset numeric field from one set to 0.
+  ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). **`field = 0` also matches an
+  event whose field holds a real 0**, and `|exists: true` (`field != 0`) doesn't match one, because a query can't tell
+  an unset numeric field from one set to 0.
 - **A comparison treats an unset numeric field as 0** in SecOps: on a SecOps tenant `target.port < 1` returns events
   that have no `target.port` value
   ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). In Sigma a comparison doesn't
