@@ -103,6 +103,14 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Fixed
 
+- A condition on a field that holds a time, bytes or a group of fields, such as `metadata.event_timestamp`,
+  `metadata.id` or `principal`, raises `SigmaFeatureNotSupportedByBackendError`
+  ([#94](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/94)). So do the fields of the types
+  `google.protobuf.struct`, `google.type.latlng`, `google.type.interval`, `id`, `id.namespace` and `entity_risk`.
+  1.0.0 converted conditions on the fields of these types that it knew, writing the value as text, a number or a
+  regular expression. A SecOps tenant rejected a rule that compared `metadata.id` with a quoted string or a regular
+  expression ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). A query expression from
+  your own processing pipeline is still written.
 - `convert_rule()` uses the output format of each call
   ([#5](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/5)). In 1.0.0 a backend object kept the
   pipeline of its first conversion, so `yara_l` after `default` returned a bare query with no `rule` around it, and
