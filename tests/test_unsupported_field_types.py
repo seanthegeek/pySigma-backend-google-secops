@@ -38,7 +38,8 @@ def _message(field: str, reason: str) -> str:
     return f"The field {field!r} can't be used in a condition: {reason}"
 
 
-# One field of each schema type the backend refuses, and a top-level group of fields.
+# One field of each schema type the backend refuses, and three groups of fields: a top-level one, a nested one and one
+# the schema lists no fields for.
 FIELDS = {
     "top-level group": ("principal", GROUP),
     "nested group": ("network.dns", GROUP),

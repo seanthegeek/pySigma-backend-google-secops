@@ -40,13 +40,10 @@ can't work around them.
 - **A condition can't use a field that holds a time, bytes or a group of fields.** The backend rejects such a
   condition with `SigmaFeatureNotSupportedByBackendError`, so sigma-cli's `-s` option skips the rule
   ([#94](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/94)):
-  - a group of fields, such as `principal` or `network.dns`, isn't a value. Use one of its fields, such as
-    `principal.hostname`;
-  - the backend can't compare a time. Google's
+  - a group of fields, such as `principal` or `network.dns`, isn't a value;
+  - the backend can't compare a time, such as `metadata.event_timestamp`. Google's
     [search best practices page](https://docs.cloud.google.com/chronicle/docs/investigation/udm-search-best-practices)
-    gives a timestamp compared with text as an invalid query, and says a search's time range is based on the timestamp
-    of the parsed event. So for the event's own time (`metadata.event_timestamp`), set the time range of your search.
-    That doesn't cover other times, such as a file's modification time;
+    gives a timestamp compared with text as an invalid query;
   - a Sigma value doesn't say how its text stands for bytes, such as `metadata.id`. On a SecOps tenant, a rule
     comparing `metadata.id` with a quoted string or a regular expression didn't compile
     ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55), checks F1 to F3). Google's
