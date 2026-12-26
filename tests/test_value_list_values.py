@@ -112,8 +112,8 @@ ONE_LIST: dict[str, tuple[dict | list, list[Value]]] = {
     "cased startswith": ({"F|cased|startswith": ["Abc", "D/f"]}, [("^Abc", "", True), (r"^D\/f", "", True)]),
     "cased endswith": ({"F|cased|endswith": ["Abc", "Def"]}, [("Abc$", "", True), ("Def$", "", True)]),
     "cased wildcards": (
-        {"F|cased": ["A*c", "D?f", "*"]},
-        [("^A.*c$", "", True), ("^D.f$", "", True), ("^", "", True)],
+        {"F|cased": ["A*c", "D?f", "?*"]},
+        [("^A.*c$", "", True), ("^D.f$", "", True), ("^.", "", True)],
     ),
     "cased, written as maps": (
         [{"F|cased": "Abc"}, {"F|cased|endswith": "Def"}],

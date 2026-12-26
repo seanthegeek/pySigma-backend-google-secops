@@ -59,13 +59,13 @@ it:
   anchored and escaped as it would be alone
   ([#18](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/18),
   [#28](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/28)). For `hostname: ['a', 'b.c']`, both
-  formats write `/^a$|^b\.c$/ nocase`, on the alias in the default format and on each member in YARA-L. A value made
-  only of `*` (`'*'`, `'**'` or `|contains: ''`) is `^` in the list, which matches every value, the same events as that
-  value alone. A list whose values are all `|cased` has no `nocase`
+  formats write `/^a$|^b\.c$/ nocase`, on the alias in the default format and on each member in YARA-L. A list whose
+  values are all `|cased` has no `nocase`
   ([#29](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/29)).
 - Some lists are written value by value instead, so each value gets its own condition, written as it would be alone (an
   exact match for a string without wildcards). Among them are:
-  - a list with a value that isn't a string or a number, such as `null`, in both formats and on any field.
+  - a list with a value that isn't a string or a number, such as `null`, or with a value of only `*`, which means that
+    [the field is set](usage.md#testing-whether-a-field-is-set), in both formats and on any field.
     `hostname: ['a', null]` is `(hostname = "a" nocase OR hostname = "")` in the default format;
   - a list with an empty value (`''`), in both formats. On a grouped field it means that no member is set, which `^$` in
     a regular expression doesn't say. `hostname: ['', 'b.c']` is `(hostname = "" nocase OR hostname = "b.c" nocase)` in

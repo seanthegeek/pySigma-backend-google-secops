@@ -593,17 +593,12 @@ def _enum_texts(pos: str, neg: str, *, double_parens: bool = False) -> dict[str,
     }
 
 
-# The names of the network.ip_protocol enum, in the schema's order.
-IP_PROTOCOLS = [
-    "UNKNOWN_IP_PROTOCOL", "EIGRP", "ESP", "ETHERIP", "GRE", "ICMP", "ICMP6", "IGMP", "IP6IN4", "PIM", "SCTP",
-    "TCP", "UDP", "VRRP",
-]  # fmt: skip
-
 # On an enum field SecOps rejects a regular expression and nocase (#79, #33), so the backend matches the rule's value
 # against the enum's names and writes the names it matches as = "NAME". The wrong-case value tcp becomes "TCP",
-# ic* matches ICMP and ICMP6, and * matches every name. The backend never writes "" on an enum field: it treats an
-# unset enum field as holding its first name (only network.ip_protocol was checked on a tenant, #55), so null and
-# exists compare with UNKNOWN_IP_PROTOCOL, and a pattern that matches the empty string matches that name too.
+# ic* matches ICMP and ICMP6. "*" alone means that the field is set (#187). The backend never writes "" on an enum
+# field: it treats an unset enum field as holding its first name (only network.ip_protocol was checked on a tenant,
+# #55), so null and exists compare with UNKNOWN_IP_PROTOCOL, and a |re pattern that matches the empty string matches
+# that name too.
 EXPECTED["enum value"] = {
     "sel": 'PROTO = "TCP"',
     "not sel": 'PROTO != "TCP"',
@@ -620,9 +615,9 @@ EXPECTED["enum value"] = {
 EXPECTED["enum list"] = _enum_expected(["TCP", "UDP"], double_parens=True)
 EXPECTED["enum startswith"] = _enum_expected(["ICMP", "ICMP6"])
 EXPECTED["enum re"] = _enum_expected(["ICMP", "ICMP6", "IGMP"])
-EXPECTED["enum any"] = _enum_expected(IP_PROTOCOLS)
 EXPECTED["enum null"] = _enum_texts('PROTO = "UNKNOWN_IP_PROTOCOL"', 'PROTO != "UNKNOWN_IP_PROTOCOL"')
 EXPECTED["enum exists"] = _enum_texts('PROTO != "UNKNOWN_IP_PROTOCOL"', 'PROTO = "UNKNOWN_IP_PROTOCOL"')
+EXPECTED["enum any"] = EXPECTED["enum exists"]
 EXPECTED["enum empty string"] = EXPECTED["enum null"]
 EXPECTED["enum not exists"] = EXPECTED["enum null"]
 EXPECTED["enum re or unset"] = _enum_expected(["UNKNOWN_IP_PROTOCOL", "TCP"])

@@ -187,6 +187,14 @@ def test_conversion(
         ("IntegrityLevel|cased: ''", *_is("0")),
         ("IntegrityLevel|exists: true", f"{FIELD} != 0", f"{FIELD} = 0"),
         ("IntegrityLevel|exists: false", *_is("0")),
+        # "*" alone means that the field is set (#187).
+        ("IntegrityLevel: '*'", f"{FIELD} != 0", f"{FIELD} = 0"),
+        ("IntegrityLevel|cased: '*'", f"{FIELD} != 0", f"{FIELD} = 0"),
+        (
+            "IntegrityLevel: [High, '*']",
+            f"({FIELD} = 12288 OR {FIELD} != 0)",
+            f"{FIELD} != 12288 AND {FIELD} = 0",
+        ),
         ("IntegrityLevel|gte: 12288", f"{FIELD} >= 12288", f"{FIELD} < 12288"),
         # Two different numbers are both kept.
         (
@@ -312,6 +320,7 @@ REJECTED = {
     "leading space": ("IntegrityLevel: ' 12288'", _message(" 12288")),
     "leading zero": ("IntegrityLevel: '012288'", _message("012288")),
     "wildcard": ("IntegrityLevel: 'High*'", _message("High*")),
+    "any text": ("IntegrityLevel: '?*'", _message("?*")),
     "single-character wildcard": ("IntegrityLevel: 'Hig?'", _message("Hig?")),
     "contains": ("IntegrityLevel|contains: High", _message("*High*")),
     "startswith": ("IntegrityLevel|startswith: High", _message("High*")),

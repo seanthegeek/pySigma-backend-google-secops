@@ -99,6 +99,15 @@ CASES = [
     ("record_type: ''", f"{ALL}{FIELD} = 0", f"{ANY}{FIELD} != 0"),
     ("record_type|cased: ''", f"{ALL}{FIELD} = 0", f"{ANY}{FIELD} != 0"),
     ("record_type|exists: true", f"{ANY}{FIELD} != 0", f"{ALL}{FIELD} = 0"),
+    # "*" alone means that the field is set, and is never merged with a number or another "*" (#187).
+    ("record_type: '*'", f"{ANY}{FIELD} != 0", f"{ALL}{FIELD} = 0"),
+    ("record_type|cased: '**'", f"{ANY}{FIELD} != 0", f"{ALL}{FIELD} = 0"),
+    ("record_type|contains: ''", f"{ANY}{FIELD} != 0", f"{ALL}{FIELD} = 0"),
+    (
+        "record_type: ['*', TXT, 16, '*']",
+        f"({ANY}{FIELD} != 0 OR {ANY}{FIELD} = 16 OR {ANY}{FIELD} != 0)",
+        f"{ALL}{FIELD} = 0 AND {ALL}{FIELD} != 16 AND {ALL}{FIELD} = 0",
+    ),
     (
         "record_type: [TXT, 16, 'NULL']",
         f"({ANY}{FIELD} = 16 OR {ANY}{FIELD} = 10)",
@@ -175,7 +184,8 @@ def test_log_sources_with_the_network_mappings(category: str) -> None:
     [
         ("record_type: ANY", "ANY"),
         ("record_type: ALL", "ALL"),
-        ("record_type: '*'", "*"),
+        ("record_type: '?*'", "?*"),
+        ("record_type: ['*', TXT*]", "TXT*"),
         ("record_type: TXT*", "TXT*"),
         ("record_type|contains: TXT", "*TXT*"),
         ("record_type|startswith: TXT", "TXT*"),
@@ -230,6 +240,14 @@ def test_the_converted_rule_can_still_be_saved() -> None:
     SecOpsBackend(secops_udm_pipeline()).convert(rule)
     saved = rule.rules[0].to_dict()
     assert saved["detection"]["sel"] == {FIELD: 16}
+
+
+def test_a_converted_rule_with_a_star_can_be_saved_and_read_again() -> None:
+    rule = SigmaCollection.from_yaml(RULE.format(sel="record_type: ['*', TXT]", condition="sel", category="dns"))
+    [query] = SecOpsBackend(secops_udm_pipeline()).convert(rule)
+    saved = rule.rules[0].to_dict()
+    assert saved["detection"]["sel"] == {FIELD: ["*", 16]}
+    assert SecOpsBackend(secops_udm_pipeline()).convert(SigmaCollection.from_dicts([saved])) == [query]
 
 
 def _documented_rows() -> list[tuple[str, str]]:

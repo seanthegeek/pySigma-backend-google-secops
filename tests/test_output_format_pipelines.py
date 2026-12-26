@@ -419,9 +419,9 @@ def test_the_combined_pipeline_is_the_one_pysigma_makes(output_format: str | Non
     assert our_backend == their_backend
     name = output_format or "default"
     own_steps = (
-        ["default_drop_empty_text"]
+        ["default_drop_empty_text", "default_star_to_exists"]
         if name == "default"
-        else ["yara_l_drop_empty_text", "yara_l_prepend_event_variable"]
+        else ["yara_l_drop_empty_text", "yara_l_star_to_exists", "yara_l_prepend_event_variable"]
     )
     assert [step.identifier for step in pipeline.items] == ["of_the_backend", "remove_q", *own_steps, "of_the_format"]
     assert [step.identifier for step in pipeline.postprocessing_items] == [

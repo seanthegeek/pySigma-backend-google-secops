@@ -81,7 +81,8 @@ the field name, except a comparison that adds `field != 0`.
     keeps its lower limit, `(field >= 0 AND field != 0)`, so a negative value doesn't match it.
   - `|gt`, and `|gte` with a number above 0, are written as they are.
 - These are errors (`SigmaFeatureNotSupportedByBackendError`): a value with wildcards (including `contains`,
-  `startswith` and `endswith`), and a `|re`, `|cidr`, boolean or field reference value.
+  `startswith` and `endswith`), except one of only `*`, which means that
+  [the field is set](usage.md#testing-whether-a-field-is-set), and a `|re`, `|cidr`, boolean or field reference value.
 - `IntegrityLevel` (`target.process.integrity_level_rid`) is a numeric field: its names and SIDs become numbers, as
   [Field values](field-values.md#integritylevel) describes.
 - `record_type` (`network.dns.questions.type`) is a numeric field too: DNS record type names become numbers, as
@@ -157,5 +158,6 @@ None of the backend's field mappings points at a boolean field, so a rule names 
   `field = true`**, so it doesn't match an event where the field is set to `false`: a query can't tell that from an
   unset field.
 - These are errors (`SigmaFeatureNotSupportedByBackendError`): a number (including `0` and `1`), any other string, a
-  value with wildcards (including `contains`, `startswith` and `endswith`), a spelling of `true` or `false` that
-  isn't plain ASCII, and a `|re`, `|cidr`, comparison or field reference value.
+  value with wildcards (including `contains`, `startswith` and `endswith`), except one of only `*`, which means that
+  [the field is set](usage.md#testing-whether-a-field-is-set), a spelling of `true` or `false` that isn't plain ASCII,
+  and a `|re`, `|cidr`, comparison or field reference value.

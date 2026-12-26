@@ -23,6 +23,7 @@ from sigma.types import (
     Placeholder,
     SigmaBool,
     SigmaCasedString,
+    SigmaExists,
     SigmaExpansion,
     SigmaFieldReference,
     SigmaNumber,
@@ -285,6 +286,56 @@ class DropEmptyTextTransformation(DetectionItemTransformation):
         # (original_value None) stays that way.
         if detection_item.original_value is not None:
             detection_item.original_value = [_without_empty_text(value) for value in detection_item.original_value]
+        self.processing_item_applied(detection_item)
+        return None
+
+
+def _is_only_stars(value: SigmaType) -> bool:
+    """Whether a value is "*" alone: a string made only of "*" wildcards, such as '*', '**' and |contains: ''.
+
+    The empty string has no wildcard, so it isn't one.
+    """
+    return (
+        isinstance(value, SigmaString)
+        and len(value.s) > 0
+        and all(part == SpecialChars.WILDCARD_MULTI for part in value.s)
+    )
+
+
+def _with_stars_as_exists(value: SigmaType) -> SigmaType:
+    """|exists: true for a value that is "*" alone, also inside an expansion; any other value stays the same object."""
+    if _is_only_stars(value):
+        return SigmaExists(True)
+    if isinstance(value, SigmaExpansion):
+        values = [_with_stars_as_exists(inner) for inner in value.values]
+        if all(new is old for new, old in zip(values, value.values, strict=True)):
+            return value
+        expansion = copy.copy(value)
+        expansion.values = values
+        return expansion
+    return value
+
+
+@dataclass
+class StarToExistsTransformation(DetectionItemTransformation):
+    """Replaces each value that is "*" alone (_is_only_stars) with |exists: true, because it means the same (#187).
+
+    So the backend writes it as "the field is set", and negated as "the field isn't set", on every kind of field. A
+    value without a field (a keyword) is left alone, and so is every other value.
+
+    Each of this package's output format pipelines has this step right after DropEmptyTextTransformation, which can
+    leave a value with only "*". There it runs after every step of the backend's and the caller's pipelines, so it also
+    covers a "*" that one of those made, for example from a placeholder. original_value, which to_plain() reads, isn't
+    changed, so a converted rule is still saved with the text the rule had.
+    """
+
+    def apply_detection_item(self, detection_item: SigmaDetectionItem) -> SigmaDetection | None:
+        if detection_item.field is None:
+            return None
+        values = [_with_stars_as_exists(value) for value in detection_item.value]
+        if all(new is old for new, old in zip(values, detection_item.value, strict=True)):
+            return None
+        detection_item.value = values
         self.processing_item_applied(detection_item)
         return None
 
@@ -698,18 +749,19 @@ class _ConvertNamesToNumbersTransformation(DetectionItemTransformation):
     (`_table`) and words the error for any other string (`_error_message`). `_applies_to` is given the field name after
     the field mappings.
 
-    Only a plain ASCII string is looked up, without regard to case. A string of plain decimal digits and an empty
-    string (cased or not) are left for the backend's number writer. Any other string raises
-    `SigmaTransformationError`: another name, a wildcard (also from `|contains`, `|startswith` and `|endswith`), a
-    placeholder, a `|cased` string, a quoted number with a leading zero or a sign, and non-ASCII text. Values that
-    are not strings (numbers, `null`, `|exists`, comparisons, regular expressions, `|cidr`, booleans, field
-    references, expansions) are left alone, so the backend writes them or gives its own error.
+    Only a plain ASCII string is looked up, without regard to case. A string of plain decimal digits, an empty string
+    and `*` alone (`_is_only_stars`), the last two cased or not, are passed on: the backend writes `*` alone as
+    `|exists: true` (`StarToExistsTransformation`). Any other string raises `SigmaTransformationError`: another name,
+    any other value with a wildcard (also from `|contains`, `|startswith` and `|endswith`), a placeholder, a `|cased`
+    string, a quoted number with a leading zero or a sign, and non-ASCII text. Values that are not strings (numbers,
+    `null`, `|exists`, comparisons, regular expressions, `|cidr`, booleans, field references, expansions) are left
+    alone, so the backend writes them or gives its own error.
 
     Names, numbers and strings of plain digits that stand for the same number are written once, in the order they
     first appear, also with `|all`. Only an exact whole number merges: a float is never merged, so a number above 2^53
     that pySigma read inexactly still reaches the backend's error. A string of plain digits is compared by its
-    whole-number value, and one too large for the field still reaches the backend's own error. `''`, `null`,
-    `|exists` and comparisons are passed on to the numeric writer and never merged.
+    whole-number value, and one too large for the field still reaches the backend's own error. `''`, `*`
+    alone, `null`, `|exists` and comparisons are passed on and never merged.
     """
 
     @abstractmethod
@@ -755,8 +807,8 @@ class _ConvertNamesToNumbersTransformation(DetectionItemTransformation):
                     seen.add(number)
                 results.append(value)
                 continue
-            # An empty string, cased or not, has no case to keep: it is passed on for the number writer, as `''` is.
-            if not value.s:
+            # An empty string and "*" alone, cased or not, have no case to keep and are passed on for the backend.
+            if not value.s or _is_only_stars(value):
                 results.append(value)
                 continue
             plain = value.to_plain()

@@ -111,14 +111,16 @@ for it, so UDM may never hold 8448, and a rule that asks for it may match nothin
 - Names, SIDs, numbers and strings of plain digits that stand for the same number are written once, in the order
   they first appear, also with `|all`: `[High, S-1-16-12288, 12288, '12288']` becomes a single `= 12288`. A digit
   string is compared by its whole-number value, and one too large for the field still reaches the numeric field's
-  own error. `''` (cased or not), `null`, `|exists` and comparisons (`IntegrityLevel|gte: 12288` gives
-  `>= 12288`) go on to the numeric writer and are never merged.
+  own error. `''` and `*` alone (cased or not), `null`, `|exists` and comparisons (`IntegrityLevel|gte: 12288`
+  gives `>= 12288`) are written as on any numeric field and are never merged. `*` alone means that
+  [the field is set](usage.md#testing-whether-a-field-is-set).
 - Negation works. A name and its SID give one number, so `not High` is `!= 12288`.
 - These are errors: any other name (`AppContainer`, `Medium Plus`), any other SID, a wildcard (also from `|contains`,
-  `|startswith` and `|endswith`), the `cased` modifier on any text but `''`, a placeholder, a quoted number with a
-  leading zero or a sign, and non-ASCII text. The message lists what is accepted. Other value kinds (`|re`, `|cidr`,
-  booleans, field references) get the numeric field's own error. A value written without quotes is read by YAML
-  first: `-5` gets the numeric field's own error, `+5` is `= 5`, `017` is `= 15` and `0x3000` is `= 12288`.
+  `|startswith` and `|endswith`) except `*` alone, the `cased` modifier on any text but `''` and `*` alone, a
+  placeholder, a quoted number with a leading zero or a sign, and non-ASCII text. The message lists what is accepted.
+  Other value kinds (`|re`, `|cidr`, booleans, field references) get the numeric field's own error. A value written
+  without quotes is read by YAML first: `-5` gets the numeric field's own error, `+5` is `= 5`, `017` is `= 15` and
+  `0x3000` is `= 12288`.
 
 **`Untrusted` also matches events that have no integrity level.** It is written `= 0`, and an unset numeric field
 reads as 0 ([the caveat on the numeric page](numeric-and-boolean-fields.md)). Those events include `PROCESS_LAUNCH`
@@ -184,9 +186,10 @@ field from the record type name with the same numbers. Whether parsers for other
 - Names, numbers and strings of plain digits that stand for the same number are written once: `[TXT, 16]` becomes a
   single `= 16`.
 - These are errors: an unknown name, `ANY` and `ALL` (write 255), a wildcard (also from `|contains`, `|startswith` and
-  `|endswith`), the `cased` modifier on any text but `''`, a placeholder, a quoted number with a leading zero or a
-  sign, and non-ASCII text. A number written without quotes is read by YAML first: `020` is `= 16`, `+16` is `= 16`,
-  and `-16` gets the numeric field's own error.
+  `|endswith`) except `*` alone ([the field is set](usage.md#testing-whether-a-field-is-set)), the `cased` modifier on
+  any text but `''` and `*` alone, a placeholder, a quoted number with a leading zero or a sign, and non-ASCII text. A
+  number written without quotes is read by YAML first: `020` is `= 16`, `+16` is `= 16`, and `-16` gets the numeric
+  field's own error.
 - The other record type fields, such as `network.dns.answers.type`, take numbers only.
 
 ## Hashes

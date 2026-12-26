@@ -67,7 +67,7 @@ from sigma.pipelines.secops.postprocessing import (
     record_correlation_body,
 )
 from sigma.pipelines.secops.quoting import _check_value_text, quoted_string
-from sigma.pipelines.secops.transformations import DropEmptyTextTransformation
+from sigma.pipelines.secops.transformations import DropEmptyTextTransformation, StarToExistsTransformation
 from sigma.pipelines.secops.yara_l import yara_l_pipeline
 from sigma.pipelines.secops.yara_l_sections import (
     MAX_OUTCOME_VARIABLES,
@@ -256,8 +256,8 @@ def _anchored(pattern: str, leading: bool, trailing: bool) -> str:
     """Anchor a pattern from _regex_body so it matches the whole value, as the Sigma value does.
 
     "^" is added unless the value started with a "*" wildcard, and "$" unless it ended with
-    one. A value made only of "*" wildcards matches anything and becomes "^", never an
-    empty pattern.
+    one. A value made only of "*" wildcards becomes "^", never an empty pattern. Only a direct
+    call has one: the output format pipelines turn it into exists: true (#187).
     """
     if not pattern:
         return "^"
@@ -611,7 +611,10 @@ _ConversionCallback = Callable[[SigmaRule | SigmaCorrelationRule, str | None, in
 # The value of SecOpsBackend.output_format_processing_pipeline. Everything that uses the class shares these pipelines.
 _OUTPUT_FORMAT_PIPELINES = {
     "default": ProcessingPipeline(
-        [ProcessingItem(DropEmptyTextTransformation(), identifier="default_drop_empty_text")]
+        [
+            ProcessingItem(DropEmptyTextTransformation(), identifier="default_drop_empty_text"),
+            ProcessingItem(StarToExistsTransformation(), identifier="default_star_to_exists"),
+        ]
     ),
     "yara_l": yara_l_pipeline(),
 }
@@ -698,6 +701,8 @@ class SecOpsBackend(TextQueryBackend):
     - A condition on a field that is a group of fields (principal, network.dns) or holds a time, bytes or a value of
       another type the backend can't write (see _refused_condition) is rejected (#94). A query expression from a
       pipeline is still written.
+    - "*" alone, such as '*' or |contains: '', means that the field is set (#187). The output format pipelines turn it
+      into exists: true (StarToExistsTransformation) before the backend reads it.
     - Forward slashes delimit regex in UDM, so values written inside a regex escape them.
     - The aim is to write nocase wherever Sigma's meaning is case-insensitive and SecOps allows it, so
       those comparisons don't depend on UDM search's case-sensitivity toggle (case-insensitive by default).
@@ -1874,8 +1879,9 @@ class SecOpsBackend(TextQueryBackend):
         only for an OR, never an AND such as |all gives (convert_and_as_in is false), whose parts are all conditions on
         one and the same field with a string or a number as the value. Wildcards are allowed
         (in_expressions_allow_wildcards). So a list with null, a |re pattern, a |cidr value, an expansion or any other
-        type of value is written as its separate conditions, each through _field_written. On top of that, the same
-        happens in these cases:
+        type of value is written as its separate conditions, each through _field_written. So is a list with "*" alone,
+        which is exists: true by then (StarToExistsTransformation, #187). On top of that, the same happens in these
+        cases:
 
         - a value is a timestamp part, which _field_condition rejects;
         - some values are |cased and some aren't (a number counts as not cased), as when one condition ORs a |cased
@@ -1895,9 +1901,7 @@ class SecOpsBackend(TextQueryBackend):
 
         In every case the whole list is written value by value, not only the value that caused it. Otherwise it is one
         list (one per member on an alias in YARA-L), which keeps a rule with a long list of hashes short, against the
-        length SecOps accepts (MAX_RULE_CHARACTERS). A value made only of "*", such as '*' and |contains: '', stays in
-        an alias's list as "^", which matches the same events as the value by itself, because OR distributes over the
-        members.
+        length SecOps accepts (MAX_RULE_CHARACTERS).
 
         On a string field, or a grouped alias whose members are all strings, each number of a list that pySigma's
         version allows gets the checks a single number gets (_string_field_number_text), before any of the list is
@@ -1972,9 +1976,9 @@ class SecOpsBackend(TextQueryBackend):
 
         - null and an empty string are written as field = "FIRST", and exists as field != "FIRST" (exists: false
           as field = "FIRST"), where FIRST is the field's first name in the schema;
-        - a wildcard or |re pattern that also matches the empty string, found by running the compiled pattern on
-          "", matches the first name too, which is added unless the pattern already matched it. A pattern that
-          matches only "" writes field = "FIRST" alone.
+        - a |re pattern that also matches the empty string, found by running the compiled pattern on "", matches
+          the first name too, which is added unless the pattern already matched it. A pattern that matches only ""
+          writes field = "FIRST" alone.
 
         Every pattern runs on the RE2 engine, which takes time in proportion to the length of the text and
         never backtracks, so a pattern from a rule can't make the conversion hang. Python's re would, for example
@@ -2884,7 +2888,8 @@ class SecOpsBackend(TextQueryBackend):
         it ends with one ('cmd' is ^cmd$, |endswith: 'cmd' is cmd$, |contains: 'cmd' is cmd). "|"
         binds less tightly than anything else in RE2, so each anchor belongs to its own alternative.
         An empty string is "^$", which matches only an empty value, and a value made only of "*"
-        wildcards is "^", which matches anything; neither is ever an empty pattern. A number is
+        wildcards, which only a direct call has (see _anchored), is "^"; neither is ever an empty
+        pattern. A number is
         written as the text str() gives it, escaped and anchored the same way; on a string field,
         decide_convert_condition_as_in_expression has already checked it as a single number is checked (#162).
         Whether the regex ignores case is decided by the callers (nocase, left out for |cased values, #29).
