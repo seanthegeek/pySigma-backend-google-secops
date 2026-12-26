@@ -379,7 +379,7 @@ def test_a_condition_the_pipeline_empties_adds_no_query():
         ),
         pytest.param(
             "{a: {principal.ip|cidr: 10.0.0.0/8}, condition: a}",
-            'net.ip_in_range_cidr($event1.principal.ip, "10.0.0.0/8")',
+            'net.ip_in_range_cidr(any $event1.principal.ip, "10.0.0.0/8")',
             id="cidr",
         ),
         pytest.param(
@@ -425,7 +425,7 @@ def test_a_query_with_an_or_is_grouped_in_each_alternative():
         expected_rule(
             [
                 '(($event1.principal.hostname = "x" nocase OR $event1.target.port = 1) OR '
-                '(net.ip_in_range_cidr($event1.principal.ip, "10.0.0.0/8")))',
+                '(net.ip_in_range_cidr(any $event1.principal.ip, "10.0.0.0/8")))',
                 GROUP_LINE,
             ],
             "#event1 >= 10",
@@ -1084,7 +1084,7 @@ def test_a_field_whose_name_is_too_long_with_the_event_is_left_out():
         pytest.param(
             "{a: {principal.ip|cidr: 10.0.0.0/8}, b: {target.port|gt: 5}, condition: a or b}",
             "USER_LOGIN",
-            [LOGIN_TYPES, '(net.ip_in_range_cidr($event1.principal.ip, "10.0.0.0/8") OR $event1.target.port > 5)'],
+            [LOGIN_TYPES, '(net.ip_in_range_cidr(any $event1.principal.ip, "10.0.0.0/8") OR $event1.target.port > 5)'],
             id="or",
         ),
         pytest.param(
@@ -1237,7 +1237,7 @@ def _slot_two(base: str, *pipelines: ProcessingPipeline) -> list[tuple[str, bool
     [
         (
             "{a: {principal.ip|cidr: 10.0.0.0/8}, b: {target.port|gt: 5}, condition: a or b}",
-            'net.ip_in_range_cidr($event2.principal.ip, "10.0.0.0/8") OR $event2.target.port > 5',
+            'net.ip_in_range_cidr(any $event2.principal.ip, "10.0.0.0/8") OR $event2.target.port > 5',
             False,
         ),
         (
@@ -1318,7 +1318,7 @@ def test_a_group_by_field_is_mapped_as_the_base_rules_own_fields_were(steps: Cal
         expected_rule(
             [
                 LOGIN_TYPES,
-                '$event1.principal.ip = "10.0.0.1" nocase',
+                'any $event1.principal.ip = "10.0.0.1" nocase',
                 "$group_sourceaddress = $event1.principal.ip",
             ],
             "#event1 >= 10",

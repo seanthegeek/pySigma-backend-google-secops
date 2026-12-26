@@ -80,7 +80,7 @@ def test_names_below_noun_type_fields_are_still_checked(field: str) -> None:
     ("output_format", "expected"),
     [
         ("default", 'security_result.about.file.sha256 = "0123abcd" nocase'),
-        ("yara_l", YARA_L.format(condition='$event1.security_result.about.file.sha256 = "0123abcd" nocase')),
+        ("yara_l", YARA_L.format(condition='any $event1.security_result.about.file.sha256 = "0123abcd" nocase')),
     ],
 )
 def test_rule_on_security_result_about_converts(output_format: str, expected: str) -> None:

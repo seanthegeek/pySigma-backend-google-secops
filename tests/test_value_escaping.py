@@ -716,7 +716,7 @@ def test_cidr_with_line_break_in_scope_id_is_rejected(line_break, escaped, outpu
 )
 def test_cidr_without_scope_id_converts_as_before(value, query, output_format):
     assert _convert_network({"sel": {"DestinationIp|cidr": value}}, "sel", output_format) == [
-        _expected_network(output_format, query.format(field="target.ip"), query.format(field="$event1.target.ip"))
+        _expected_network(output_format, query.format(field="target.ip"), query.format(field="any $event1.target.ip"))
     ]
 
 

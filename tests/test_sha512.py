@@ -15,6 +15,7 @@ from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaTransf
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import ValueListPlaceholderTransformation
+from tests.repeated_fields import any_value
 
 PAGE = Path(__file__).resolve().parent.parent / "docs" / "field-values.md"
 
@@ -163,7 +164,7 @@ def test_values_of_another_shape_still_convert(detection: str, field: str, text:
     assert _convert(detection) == f"{PREFIX}{field} {text}"
     if field == "hash":
         members = SecOpsBackend.udm_schema["GroupedFields"]["hash"]
-        line = "(" + " OR ".join(f"$event1.{member} {text}" for member in members) + ")"
+        line = any_value("(" + " OR ".join(f"$event1.{member} {text}" for member in members) + ")")
     else:
         line = f"$event1.{field} {text}"
     assert _convert(detection, output_format="yara_l") == _yara_l(line)
@@ -219,7 +220,7 @@ def test_a_placeholder_filled_after_secops_udm_is_not_checked(output_format: str
     members = SecOpsBackend.udm_schema["GroupedFields"]["hash"]
     expected = {
         "default": f'{PREFIX}hash = "{DIGEST}" nocase',
-        "yara_l": _yara_l("(" + " OR ".join(f'$event1.{m} = "{DIGEST}" nocase' for m in members) + ")"),
+        "yara_l": _yara_l(any_value("(" + " OR ".join(f'$event1.{m} = "{DIGEST}" nocase' for m in members) + ")")),
     }
     assert backend.convert(SigmaCollection.from_yaml(rule), output_format) == [expected[output_format]]
 
@@ -232,6 +233,8 @@ def test_sha512_in_the_fields_list_is_no_error():
     assert SecOpsBackend(secops_udm_pipeline()).convert(SigmaCollection.from_yaml(rule), "yara_l") == [
         'rule sha512_values {\n  meta:\n    rule_name = "Sha512 values"\n    status = "test"\n'
         '    fields = "$event1.sha512"\n\n  events:\n    $event1.metadata.event_type = "PROCESS_LAUNCH"\n    ('
-        + " OR ".join(f'$event1.{m} = "aa" nocase' for m in SecOpsBackend.udm_schema["GroupedFields"]["hash"])
+        + any_value(
+            " OR ".join(f'$event1.{m} = "aa" nocase' for m in SecOpsBackend.udm_schema["GroupedFields"]["hash"])
+        )
         + ")\n\n  condition:\n    $event1\n}"
     ]

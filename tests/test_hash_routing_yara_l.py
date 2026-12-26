@@ -17,7 +17,7 @@ from sigma.processing.transformations.base import StringValueTransformation
 from sigma.rule import SigmaRule
 from sigma.types import SigmaString
 from tests.query_oracle import Event, disagreements
-from tests.repeated_fields import every_value
+from tests.repeated_fields import any_value, every_value
 
 RULE = """
 title: Routing
@@ -44,7 +44,7 @@ def _members(algorithm: str | None) -> list[str]:
 
 
 def _any(algorithm: str | None, text: str) -> str:
-    return "(" + " OR ".join(f"{member} {text}" for member in _members(algorithm)) + ")"
+    return any_value("(" + " OR ".join(f"{member} {text}" for member in _members(algorithm)) + ")")
 
 
 def _none(algorithm: str | None, text: str) -> str:
@@ -114,7 +114,7 @@ def test_a_list_gives_each_member_its_own_values_and_the_unrouted_ones():
         "(" + " AND ".join(f"$event1.{m} != /{v}/ nocase" for v in values(m).split("|")) + ")" for m in HASH_MEMBERS
     )
     sel = "Hashes|contains: ['MD5=aa', 'SHA1=bb', 'cc']"
-    assert _yara_l(sel) == _rule_text(positive)
+    assert _yara_l(sel) == _rule_text(any_value(positive))
     assert _yara_l(sel, "not sel") == _rule_text(every_value(negated))
 
 
@@ -179,7 +179,7 @@ def test_a_list_with_an_empty_string_is_written_value_by_value(condition: str):
         every_empty = "(" + _none(None, '= "" nocase') + ")"
         line = f"({_any('sha1', '= ' + sha1)} OR {every_empty})"
     else:
-        some_set = "(" + " OR ".join(f'{member} != "" nocase' for member in _members(None)) + ")"
+        some_set = _any(None, '!= "" nocase')
         line = f"{_none('sha1', '!= ' + sha1)} AND {some_set}"
     collection = SigmaCollection.from_yaml(RULE.format(sel=sel, condition=condition))
     rule_text = SecOpsBackend(secops_udm_pipeline()).convert(collection, "yara_l")[0]
@@ -211,7 +211,7 @@ def _lists(patterns: dict[str, list[str]]) -> tuple[str, str]:
     negated = " AND ".join(
         "(" + " AND ".join(f"$event1.{m} != /{v}/ nocase" for v in values(m)) + ")" for m in HASH_MEMBERS
     )
-    return positive, every_value(negated)
+    return any_value(positive), every_value(negated)
 
 
 _STAR_ABC = _lists({"md5": ["^", "^abc$"], "sha1": ["^"], "sha256": ["^"]})

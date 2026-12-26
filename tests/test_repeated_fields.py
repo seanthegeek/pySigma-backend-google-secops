@@ -1,12 +1,12 @@
-"""Conditions on fields that can hold several values in one event, in YARA-L (#75).
+"""Conditions on fields that can hold several values in one event, in YARA-L (#75, #179).
 
 A UDM field is one when Google's UDM field list marks it, or any part of its name, "repeated": target.ip, and
-network.dns.questions.name, because an event can have several questions. A YARA-L rule tests a condition on such a field
-on one value at a time, so $event1.target.ip != "A" also finds an event that has A and another address, which a test on
-a SecOps tenant confirmed (#55). Sigma's "not" means that no value is A, so the backend writes "all" in front of the
-field name, and for null "all" too, which then means that no value is set
-(https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields). UDM search rejects "all", and its != already
-means that no value matches (#55), so the default format has neither word.
+network.dns.questions.name, because an event can have several questions. In a YARA-L rule, one value of such a field has
+to meet every condition on it, and $event1.target.ip != "A" also finds an event that has A and another address. In Sigma
+a condition holds when some value meets it, and "not" means that none does. So the backend writes "any" in front of the
+field name, which looks at the whole list, and for a negated condition "all"
+(https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields). null has "all" without "not", because it means
+that no value is set. The default format has neither word.
 
 The expected text is written out here, and the queries are also compared with the rules' meaning on events that hold
 lists (tests/query_oracle.py), for the rules below and for random ones (tests/random_rules.py).
@@ -14,7 +14,7 @@ lists (tests/query_oracle.py), for the rules below and for random ones (tests/ra
 
 import copy
 import itertools
-import random
+import re
 from pathlib import Path
 from typing import Any
 
@@ -27,9 +27,26 @@ from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import QueryExpressionPlaceholderTransformation
 from sigma.rule import SigmaRule
+from sigma.types import (
+    SigmaBool,
+    SigmaCasedString,
+    SigmaCIDRExpression,
+    SigmaCompareExpression,
+    SigmaExists,
+    SigmaExpansion,
+    SigmaFieldReference,
+    SigmaNull,
+    SigmaNumber,
+    SigmaQueryExpression,
+    SigmaRegularExpression,
+    SigmaString,
+    SigmaTimestampPart,
+    SigmaType,
+)
 from tests.correlation_helpers import collection, correlation, expected_rule, new_backend
-from tests.query_oracle import Event, Scalar, UnsupportedQuery, compile_query, disagreements, query_line
-from tests.random_rules import ALIASES, compare_many, compare_rule
+from tests.query_oracle import Event, Scalar, UnsupportedQuery, compile_query, disagreements, query_line, sigma_matches
+from tests.random_rules import ALIASES, compare_many
+from tests.repeated_fields import REPEATED as REPEATED_FIELDS
 from tests.yara_l_checker import rule_problems
 
 RULE = """
@@ -65,42 +82,42 @@ IN_A_REPEATED_MESSAGE = "network.dns.questions.name"
 BOTH = "intermediary.ip"
 ONE_VALUE = "principal.artifact.ip"
 
-# For each shape: the sel section, and the text for sel and for not sel. {f} is the field, {a} is "all " where the field
-# can hold several values, and {y} "any ".
+# For each shape: the sel section, and the text for sel and for not sel. {f} is the field. {a} is "all " and {y} "any "
+# where the field can hold several values, and nothing where it holds one.
 TEXT_SHAPES: dict[str, tuple[str, str, str]] = {
-    "string": ("{f}: abc", '{f} = "abc" nocase', '{a}{f} != "abc" nocase'),
-    "cased": ("{f}|cased: Abc", '{f} = "Abc"', '{a}{f} != "Abc"'),
-    "wildcard": ("{f}|contains: abc", "{f} = /abc/ nocase", "{a}{f} != /abc/ nocase"),
-    "only a wildcard": ("{f}: '*'", "{f} = /^/ nocase", "{a}{f} != /^/ nocase"),
-    "re": ("{f}|re: 'a.c'", "{f} = /a.c/", "{a}{f} != /a.c/"),
-    "number": ("{f}: 5", '{f} = "5" nocase', '{a}{f} != "5" nocase'),
-    "neq": ("{f}|neq: abc", '{a}{f} != "abc" nocase', '{f} = "abc" nocase'),
+    "string": ("{f}: abc", '{y}{f} = "abc" nocase', '{a}{f} != "abc" nocase'),
+    "cased": ("{f}|cased: Abc", '{y}{f} = "Abc"', '{a}{f} != "Abc"'),
+    "wildcard": ("{f}|contains: abc", "{y}{f} = /abc/ nocase", "{a}{f} != /abc/ nocase"),
+    "only a wildcard": ("{f}: '*'", "{y}{f} = /^/ nocase", "{a}{f} != /^/ nocase"),
+    "re": ("{f}|re: 'a.c'", "{y}{f} = /a.c/", "{a}{f} != /a.c/"),
+    "number": ("{f}: 5", '{y}{f} = "5" nocase', '{a}{f} != "5" nocase'),
+    "neq": ("{f}|neq: abc", '{a}{f} != "abc" nocase', '{y}{f} = "abc" nocase'),
     "cidr": (
         "{f}|cidr: 10.0.0.0/8",
-        'net.ip_in_range_cidr({f}, "10.0.0.0/8")',
+        'net.ip_in_range_cidr({y}{f}, "10.0.0.0/8")',
         '(NOT net.ip_in_range_cidr({y}{f}, "10.0.0.0/8"))',
     ),
-    "null": ("{f}: null", '{a}{f} = ""', '{f} != ""'),
-    "empty string": ("{f}: ''", '{a}{f} = "" nocase', '{f} != "" nocase'),
-    "cased empty string": ("{f}|cased: ''", '{a}{f} = ""', '{f} != ""'),
-    "exists": ("{f}|exists: true", '{f} != ""', '{a}{f} = ""'),
-    "not exists": ("{f}|exists: false", '{a}{f} = ""', '{f} != ""'),
-    "list": ("{f}: [a, 'b*']", "{f} = /^a$|^b/ nocase", "({a}{f} != /^a$/ nocase AND {a}{f} != /^b/ nocase)"),
-    "cased list": ("{f}|cased: [a, b]", "{f} = /^a$|^b$/", "({a}{f} != /^a$/ AND {a}{f} != /^b$/)"),
-    "re list": ("{f}|re: [a, b]", "({f} = /a/ OR {f} = /b/)", "{a}{f} != /a/ AND {a}{f} != /b/"),
+    "null": ("{f}: null", '{a}{f} = ""', '{y}{f} != ""'),
+    "empty string": ("{f}: ''", '{a}{f} = "" nocase', '{y}{f} != "" nocase'),
+    "cased empty string": ("{f}|cased: ''", '{a}{f} = ""', '{y}{f} != ""'),
+    "exists": ("{f}|exists: true", '{y}{f} != ""', '{a}{f} = ""'),
+    "not exists": ("{f}|exists: false", '{a}{f} = ""', '{y}{f} != ""'),
+    "list": ("{f}: [a, 'b*']", "{y}{f} = /^a$|^b/ nocase", "({a}{f} != /^a$/ nocase AND {a}{f} != /^b/ nocase)"),
+    "cased list": ("{f}|cased: [a, b]", "{y}{f} = /^a$|^b$/", "({a}{f} != /^a$/ AND {a}{f} != /^b$/)"),
+    "re list": ("{f}|re: [a, b]", "({y}{f} = /a/ OR {y}{f} = /b/)", "{a}{f} != /a/ AND {a}{f} != /b/"),
     "list with null": (
         "{f}: [a, null]",
-        '({f} = "a" nocase OR {a}{f} = "")',
-        '{a}{f} != "a" nocase AND {f} != ""',
+        '({y}{f} = "a" nocase OR {a}{f} = "")',
+        '{a}{f} != "a" nocase AND {y}{f} != ""',
     ),
     "all": (
         "{f}|contains|all: [a, b]",
-        "{f} = /a/ nocase AND {f} = /b/ nocase",
+        "{y}{f} = /a/ nocase AND {y}{f} = /b/ nocase",
         "({a}{f} != /a/ nocase) OR ({a}{f} != /b/ nocase)",
     ),
     "windash": (
         "{f}|windash: '-a'",
-        " OR ".join('{f} = "' + dash + 'a" nocase' for dash in "-/\u2013\u2014\u2015"),
+        " OR ".join('{y}{f} = "' + dash + 'a" nocase' for dash in "-/\u2013\u2014\u2015"),
         " AND ".join('{a}{f} != "' + dash + 'a" nocase' for dash in "-/\u2013\u2014\u2015"),
     ),
 }
@@ -137,8 +154,8 @@ def test_a_list_with_an_empty_string(field: str):
     sel = f"{field}: ['', a]"
     f = f"$event1.{field}"
     if field == REPEATED:
-        assert _convert(sel) == _rule_text(f'(all {f} = "" nocase OR {f} = "a" nocase)')
-        assert _convert(sel, "not sel") == _rule_text(f'{f} != "" nocase AND all {f} != "a" nocase')
+        assert _convert(sel) == _rule_text(f'(all {f} = "" nocase OR any {f} = "a" nocase)')
+        assert _convert(sel, "not sel") == _rule_text(f'any {f} != "" nocase AND all {f} != "a" nocase')
     else:
         assert _convert(sel) == _rule_text(f"{f} = /^$|^a$/ nocase")
         assert _convert(sel, "not sel") == _rule_text(f"({f} != /^$/ nocase AND {f} != /^a$/ nocase)")
@@ -154,46 +171,50 @@ BOOL, ONE_BOOL = "security_result.verdict_info.pwn", "network.is_proxy"
 @pytest.mark.parametrize(
     ("sel", "positive", "negated"),
     [
-        (f"{ENUM}: block", '$event1.{f} = "BLOCK"', 'all $event1.{f} != "BLOCK"'),
+        (f"{ENUM}: block", 'any $event1.{f} = "BLOCK"', 'all $event1.{f} != "BLOCK"'),
         (
             f"{ENUM}: allow*",
-            '($event1.{f} = "ALLOW" OR $event1.{f} = "ALLOW_WITH_MODIFICATION")',
+            '(any $event1.{f} = "ALLOW" OR any $event1.{f} = "ALLOW_WITH_MODIFICATION")',
             'all $event1.{f} != "ALLOW" AND all $event1.{f} != "ALLOW_WITH_MODIFICATION"',
         ),
         # The first name in the rule is a value like any other, although an enum field that isn't set reads as it too.
-        (f"{ENUM}: UNKNOWN_ACTION", '$event1.{f} = "UNKNOWN_ACTION"', 'all $event1.{f} != "UNKNOWN_ACTION"'),
-        (f"{ENUM}: null", 'all $event1.{f} = "UNKNOWN_ACTION"', '$event1.{f} != "UNKNOWN_ACTION"'),
-        (f"{ENUM}: ''", 'all $event1.{f} = "UNKNOWN_ACTION"', '$event1.{f} != "UNKNOWN_ACTION"'),
-        (f"{ENUM}|exists: true", '$event1.{f} != "UNKNOWN_ACTION"', 'all $event1.{f} = "UNKNOWN_ACTION"'),
-        (f"{ENUM}|exists: false", 'all $event1.{f} = "UNKNOWN_ACTION"', '$event1.{f} != "UNKNOWN_ACTION"'),
+        (f"{ENUM}: UNKNOWN_ACTION", 'any $event1.{f} = "UNKNOWN_ACTION"', 'all $event1.{f} != "UNKNOWN_ACTION"'),
+        (f"{ENUM}: null", 'all $event1.{f} = "UNKNOWN_ACTION"', 'any $event1.{f} != "UNKNOWN_ACTION"'),
+        (f"{ENUM}: ''", 'all $event1.{f} = "UNKNOWN_ACTION"', 'any $event1.{f} != "UNKNOWN_ACTION"'),
+        (f"{ENUM}|exists: true", 'any $event1.{f} != "UNKNOWN_ACTION"', 'all $event1.{f} = "UNKNOWN_ACTION"'),
+        (f"{ENUM}|exists: false", 'all $event1.{f} = "UNKNOWN_ACTION"', 'any $event1.{f} != "UNKNOWN_ACTION"'),
         (
             f"{ENUM}: [block, null]",
-            '($event1.{f} = "BLOCK" OR all $event1.{f} = "UNKNOWN_ACTION")',
-            'all $event1.{f} != "BLOCK" AND $event1.{f} != "UNKNOWN_ACTION"',
+            '(any $event1.{f} = "BLOCK" OR all $event1.{f} = "UNKNOWN_ACTION")',
+            'all $event1.{f} != "BLOCK" AND any $event1.{f} != "UNKNOWN_ACTION"',
         ),
         (f"{ONE_ENUM}: tcp", '$event1.{f} = "TCP"', '$event1.{f} != "TCP"'),
         (f"{ONE_ENUM}: null", '$event1.{f} = "UNKNOWN_IP_PROTOCOL"', '$event1.{f} != "UNKNOWN_IP_PROTOCOL"'),
-        (f"{NUMBER}: 5", "$event1.{f} = 5", "all $event1.{f} != 5"),
+        (f"{NUMBER}: 5", "any $event1.{f} = 5", "all $event1.{f} != 5"),
         # An explicit 0 is a value like any other; null asks whether the field is set.
-        (f"{NUMBER}: 0", "$event1.{f} = 0", "all $event1.{f} != 0"),
-        (f"{NUMBER}: null", "all $event1.{f} = 0", "$event1.{f} != 0"),
-        (f"{NUMBER}: ''", "all $event1.{f} = 0", "$event1.{f} != 0"),
-        (f"{NUMBER}|exists: true", "$event1.{f} != 0", "all $event1.{f} = 0"),
-        (f"{NUMBER}|exists: false", "all $event1.{f} = 0", "$event1.{f} != 0"),
-        (f"{NUMBER}: [5, 6]", "($event1.{f} = 5 OR $event1.{f} = 6)", "all $event1.{f} != 5 AND all $event1.{f} != 6"),
-        (f"{NUMBER}|gt: 5", "$event1.{f} > 5", "all $event1.{f} <= 5"),
-        (f"{NUMBER}|gte: 5", "$event1.{f} >= 5", "all $event1.{f} < 5"),
+        (f"{NUMBER}: 0", "any $event1.{f} = 0", "all $event1.{f} != 0"),
+        (f"{NUMBER}: null", "all $event1.{f} = 0", "any $event1.{f} != 0"),
+        (f"{NUMBER}: ''", "all $event1.{f} = 0", "any $event1.{f} != 0"),
+        (f"{NUMBER}|exists: true", "any $event1.{f} != 0", "all $event1.{f} = 0"),
+        (f"{NUMBER}|exists: false", "all $event1.{f} = 0", "any $event1.{f} != 0"),
+        (
+            f"{NUMBER}: [5, 6]",
+            "(any $event1.{f} = 5 OR any $event1.{f} = 6)",
+            "all $event1.{f} != 5 AND all $event1.{f} != 6",
+        ),
+        (f"{NUMBER}|gt: 5", "any $event1.{f} > 5", "all $event1.{f} <= 5"),
+        (f"{NUMBER}|gte: 5", "any $event1.{f} >= 5", "all $event1.{f} < 5"),
         # On an unsigned field this is "some value isn't 0", whose opposite can be written.
-        (f"{NUMBER}|gte: 0", "$event1.{f} != 0", "all $event1.{f} = 0"),
+        (f"{NUMBER}|gte: 0", "any $event1.{f} != 0", "all $event1.{f} = 0"),
         (f"{ONE_NUMBER}: 5", "$event1.{f} = 5", "$event1.{f} != 5"),
         (f"{ONE_NUMBER}: null", "$event1.{f} = 0", "$event1.{f} != 0"),
         (f"{ONE_NUMBER}|lt: 5", "($event1.{f} < 5 AND $event1.{f} != 0)", "($event1.{f} >= 5 OR $event1.{f} = 0)"),
-        (f"{BOOL}: true", "$event1.{f} = true", "all $event1.{f} = false"),
-        (f"{BOOL}: false", "$event1.{f} = false", "all $event1.{f} = true"),
-        (f"{BOOL}: null", "all $event1.{f} = false", "$event1.{f} = true"),
-        (f"{BOOL}: ''", "all $event1.{f} = false", "$event1.{f} = true"),
-        (f"{BOOL}|exists: true", "$event1.{f} = true", "all $event1.{f} = false"),
-        (f"{BOOL}|exists: false", "all $event1.{f} = false", "$event1.{f} = true"),
+        (f"{BOOL}: true", "any $event1.{f} = true", "all $event1.{f} = false"),
+        (f"{BOOL}: false", "any $event1.{f} = false", "all $event1.{f} = true"),
+        (f"{BOOL}: null", "all $event1.{f} = false", "any $event1.{f} = true"),
+        (f"{BOOL}: ''", "all $event1.{f} = false", "any $event1.{f} = true"),
+        (f"{BOOL}|exists: true", "any $event1.{f} = true", "all $event1.{f} = false"),
+        (f"{BOOL}|exists: false", "all $event1.{f} = false", "any $event1.{f} = true"),
         (f"{ONE_BOOL}: true", "$event1.{f} = true", "$event1.{f} = false"),
         (f"{ONE_BOOL}: null", "$event1.{f} = false", "$event1.{f} = true"),
     ],
@@ -204,7 +225,7 @@ def test_an_enum_a_number_and_a_bool_field(sel: str, positive: str, negated: str
         converted = _convert(sel, condition)
         assert converted == _rule_text(text.replace("{f}", field))
         assert rule_problems(converted) == []
-        default = text.replace("{f}", field).replace("$event1.", "").replace("all ", "")
+        default = text.replace("{f}", field).replace("$event1.", "").replace("all ", "").replace("any ", "")
         assert _convert(sel, condition, "default") == default
 
 
@@ -239,25 +260,25 @@ def _members(joined: str, template: str) -> str:
     [
         (
             "ip: 10.0.0.1",
-            _members(ANY_MEMBER, '{f} = "10.0.0.1" nocase'),
+            _members(ANY_MEMBER, '{y}{f} = "10.0.0.1" nocase'),
             _members(NO_MEMBER, '{a}{f} != "10.0.0.1" nocase'),
         ),
         (
             "ip|cidr: 10.0.0.0/8",
-            _members(ANY_MEMBER, 'net.ip_in_range_cidr({f}, "10.0.0.0/8")'),
+            _members(ANY_MEMBER, 'net.ip_in_range_cidr({y}{f}, "10.0.0.0/8")'),
             _members(NO_MEMBER, '(NOT net.ip_in_range_cidr({y}{f}, "10.0.0.0/8"))'),
         ),
-        ("ip: null", _members(EVERY_MEMBER, '{a}{f} = ""'), _members(SOME_MEMBER, '{f} != ""')),
-        ("ip|exists: true", _members(ANY_MEMBER, '{f} != ""'), _members(NO_MEMBER, '{a}{f} = ""')),
+        ("ip: null", _members(EVERY_MEMBER, '{a}{f} = ""'), _members(SOME_MEMBER, '{y}{f} != ""')),
+        ("ip|exists: true", _members(ANY_MEMBER, '{y}{f} != ""'), _members(NO_MEMBER, '{a}{f} = ""')),
         (
             "ip: ['1', '2']",
-            _members(ANY_MEMBER, "{f} = /^1$|^2$/ nocase"),
+            _members(ANY_MEMBER, "{y}{f} = /^1$|^2$/ nocase"),
             _members(NO_MEMBER, "({a}{f} != /^1$/ nocase AND {a}{f} != /^2$/ nocase)"),
         ),
         (
             "ip: ['', '2']",
-            f"""({_members(EVERY_MEMBER, '{a}{f} = "" nocase')} OR {_members(ANY_MEMBER, '{f} = "2" nocase')})""",
-            f"""{_members(SOME_MEMBER, '{f} != "" nocase')} AND {_members(NO_MEMBER, '{a}{f} != "2" nocase')}""",
+            f"""({_members(EVERY_MEMBER, '{a}{f} = "" nocase')} OR {_members(ANY_MEMBER, '{y}{f} = "2" nocase')})""",
+            f"""{_members(SOME_MEMBER, '{y}{f} != "" nocase')} AND {_members(NO_MEMBER, '{a}{f} != "2" nocase')}""",
         ),
     ],
 )
@@ -305,7 +326,7 @@ def test_a_negated_comparison_that_also_needs_not_0_is_refused(sel: str, conditi
 
 
 def test_a_comparison_that_also_needs_not_0_is_written_when_it_isnt_negated():
-    # Both comparisons are about the same value, so the text is right as it is, also under a double negation.
+    # One value has to meet both comparisons, so neither has "any", also under a double negation.
     f = f"$event1.{NUMBER}"
     for condition in ("sel", "not not sel"):
         assert _convert(f"{NUMBER}|lt: 5", condition) == _rule_text(f"({f} < 5 AND {f} != 0)")
@@ -325,7 +346,7 @@ def test_the_refusal_names_the_rule_file_and_is_collected(tmp_path: Path):
     assert str(error.value) == message
     backend = SecOpsBackend(secops_udm_pipeline(), collect_errors=True)
     assert backend.convert(SigmaCollection.load_ruleset([path, good]), "yara_l") == [
-        _rule_text(f"$event1.{NUMBER} = 5")
+        _rule_text(f"any $event1.{NUMBER} = 5")
     ]
     [(_, collected)] = backend.errors
     assert isinstance(collected, SigmaFeatureNotSupportedByBackendError)
@@ -351,14 +372,15 @@ def test_the_refusal_names_an_alias_and_not_its_member():
     assert str(error.value) == _refusal("namespace", "lt: 5")
 
 
-def test_a_schema_without_repeated_fields_gives_no_all():
+def test_a_schema_without_repeated_fields_gives_neither_word():
     class OldSchemaBackend(SecOpsBackend):
         udm_schema = {key: value for key, value in SecOpsBackend.udm_schema.items() if not key.startswith("Repeated")}
 
-    rules = SigmaCollection.from_yaml(RULE.format(sel=f"{REPEATED}: a", condition="not sel"))
-    assert OldSchemaBackend(secops_udm_pipeline()).convert(rules, "yara_l") == [
-        _rule_text(f'$event1.{REPEATED} != "a" nocase')
-    ]
+    for condition, operator in (("sel", "="), ("not sel", "!=")):
+        rules = SigmaCollection.from_yaml(RULE.format(sel=f"{REPEATED}: a", condition=condition))
+        assert OldSchemaBackend(secops_udm_pipeline()).convert(rules, "yara_l") == [
+            _rule_text(f'$event1.{REPEATED} {operator} "a" nocase')
+        ]
 
 
 def test_a_query_expression_stays_as_the_pipeline_writes_it():
@@ -371,6 +393,134 @@ def test_a_query_expression_stays_as_the_pipeline_writes_it():
     assert converted == _rule_text(f"$event1.{REPEATED} in %list").replace(
         f"$event1.{REPEATED} in %list", f"($event1.{REPEATED} in %list)"
     )
+
+
+# Different values can meet a rule's conditions (#179).
+
+TWO_ADDRESSES = """
+title: Repeated
+logsource: {product: windows, category: network_connection}
+detection:
+    a: {DestinationIp: 10.0.0.1}
+    b: {DestinationIp: 192.168.0.1}
+    condition: a and b
+"""
+TWO_ANSWERS = """
+title: Repeated
+logsource: {category: dns}
+detection:
+    sel: {'answers|contains|all': [a.example, b.example]}
+    condition: sel
+"""
+A_NAME_AND_A_TYPE = """
+title: Repeated
+logsource: {category: dns}
+detection:
+    sel: {QueryName: a.example, record_type: TXT}
+    condition: sel
+"""
+
+
+@pytest.mark.parametrize(
+    ("rule", "event_type", "query"),
+    [
+        (
+            TWO_ADDRESSES,
+            "NETWORK_CONNECTION",
+            'any $event1.target.ip = "10.0.0.1" nocase AND any $event1.target.ip = "192.168.0.1" nocase',
+        ),
+        (
+            TWO_ANSWERS,
+            "NETWORK_DNS",
+            r"any $event1.network.dns.answers.data = /a\.example/ nocase AND "
+            r"any $event1.network.dns.answers.data = /b\.example/ nocase",
+        ),
+        (
+            # Two fields of a DNS question, which may be met by two questions.
+            A_NAME_AND_A_TYPE,
+            "NETWORK_DNS",
+            'any $event1.network.dns.questions.name = "a.example" nocase AND '
+            "any $event1.network.dns.questions.type = 16",
+        ),
+    ],
+    ids=["two addresses", "two answers", "a name and a type"],
+)
+def test_two_conditions_on_a_list_each_have_any(rule: str, event_type: str, query: str):
+    assert SecOpsBackend(secops_udm_pipeline()).convert(SigmaCollection.from_yaml(rule), "yara_l") == [
+        'rule sigma_repeated {\n  meta:\n    rule_name = "Repeated"\n\n  events:\n'
+        f'    $event1.metadata.event_type = "{event_type}"\n    {query}\n\n  condition:\n    $event1\n}}'
+    ]
+
+
+SIGNED = "security_result.risk_score"  # a float, which can be negative
+COMPARISON = [f"$event1.{NUMBER}"] * 2
+# Every field in the sections below that can hold several values.
+SEVERAL_VALUES = {*REPEATED_FIELDS, *(name for name, several in IP_MEMBERS.items() if several), ENUM, BOOL}
+
+# For each value type, sel sections on fields that can hold several values, and the names each writes without "any" or
+# "all". Only a comparison that also needs field != 0 and a query expression have such names.
+EVERY_TYPE: dict[type, dict[str, list[str]]] = {
+    SigmaString: {
+        f"{REPEATED}: a": [],
+        f"{REPEATED}: 'a*'": [],
+        f"{REPEATED}: ''": [],
+        f"{REPEATED}: [a, b]": [],
+        f"{REPEATED}: ['', a]": [],
+        f"{ENUM}: block": [],
+        f"{ENUM}: allow*": [],
+        f"{NUMBER}: '5'": [],
+        f"{BOOL}: 'true'": [],
+        "ip: a": [],
+        "ip: [a, b]": [],
+        "Hashes: ['MD5=a', 'b']": [],
+    },
+    SigmaCasedString: {f"{REPEATED}|cased: a": [], f"{REPEATED}|cased: [a, b]": [], f"{ENUM}|cased: BLOCK": []},
+    SigmaNumber: {f"{REPEATED}: 5": [], f"{NUMBER}: 5": [], f"{NUMBER}: [5, 6]": []},
+    SigmaBool: {f"{BOOL}: true": [], f"{BOOL}: false": []},
+    SigmaRegularExpression: {f"{REPEATED}|re: a": [], f"{REPEATED}|re|i: a": [], f"{ENUM}|re: L": []},
+    SigmaCIDRExpression: {f"{REPEATED}|cidr: 10.0.0.0/8": [], "ip|cidr: 10.0.0.0/8": []},
+    SigmaCompareExpression: {
+        f"{NUMBER}|gt: 5": [],
+        f"{NUMBER}|gte: 5": [],
+        f"{NUMBER}|gte: 0": [],
+        f"{NUMBER}|lt: 5": COMPARISON,
+        f"{NUMBER}|lte: 5": COMPARISON,
+        f"{SIGNED}|gte: 0": [f"$event1.{SIGNED}"] * 2,
+    },
+    SigmaNull: {f"{field}: null": [] for field in (REPEATED, ENUM, NUMBER, BOOL, "ip")},
+    SigmaExists: {f"{field}|exists: true": [] for field in (REPEATED, ENUM, NUMBER, BOOL, "ip")},
+    SigmaExpansion: {f"{REPEATED}|windash: '-a'": [], "ip|windash: '-a'": []},
+    SigmaQueryExpression: {f"{REPEATED}|expand: '%list%'": [f"$event1.{REPEATED}"]},
+}
+# These are refused on such a field: tests/test_negation.py and tests/test_field_references.py have the errors.
+REFUSED_TYPES = [SigmaTimestampPart, SigmaFieldReference]
+_NAME = re.compile(r"(?P<word>\b(?:any|all) )?(?P<name>\$event1\.(?P<field>[a-z0-9_.]+))")
+
+
+def _value_types(root: type) -> set[type]:
+    return {found for sub in root.__subclasses__() for found in {sub, *_value_types(sub)}}
+
+
+def test_every_value_type_is_listed():
+    assert _value_types(SigmaType) == {*EVERY_TYPE, *REFUSED_TYPES}
+
+
+@pytest.mark.parametrize(
+    ("sel", "bare"), [(sel, bare) for shapes in EVERY_TYPE.values() for sel, bare in shapes.items()]
+)
+def test_only_the_documented_conditions_have_neither_word(sel: str, bare: list[str]):
+    pipeline = secops_udm_pipeline() + ProcessingPipeline(
+        [ProcessingItem(QueryExpressionPlaceholderTransformation(expression="{field} in %{id}"))]
+    )
+    # Those can't be negated.
+    for condition in ["sel", "other and sel", "sel or other"] + ([] if bare else ["not sel", "other and not sel"]):
+        rules = SigmaCollection.from_yaml(RULE.format(sel=sel, condition=condition))
+        [converted] = SecOpsBackend(pipeline).convert(rules, "yara_l")
+        names = [name for name in _NAME.finditer(converted) if name["field"] in SEVERAL_VALUES]
+        assert names
+        assert [name["name"] for name in names if not name["word"]] == bare
+        # A field that holds one value has neither word.
+        assert rule_problems(converted) == []
 
 
 # Correlation rules: the base rules' queries are written again for their event variables.
@@ -425,8 +575,8 @@ def test_the_query_of_an_absent_event_has_all_and_any():
     ]
 
 
-def test_the_line_that_leaves_out_events_without_the_counted_field_has_no_all():
-    # "Some value is set" is what the line has to say.
+def test_the_line_that_leaves_out_events_without_the_counted_field_has_neither_word():
+    # The line is about the value that is counted, one at a time.
     rules = collection(
         FIRST, correlation("value_count", "[first]", condition=f"{{field: {IN_A_REPEATED_MESSAGE}, gte: 10}}")
     )
@@ -436,6 +586,14 @@ def test_the_line_that_leaves_out_events_without_the_counted_field_has_no_all():
         "$event1 and $value_count >= 10",
         outcome=[f"$value_count = count_distinct($event1.{IN_A_REPEATED_MESSAGE})"],
     )
+
+
+def test_a_rule_grouped_by_the_field_it_has_a_condition_on():
+    # The condition is about the whole list. The group variable takes each value of the event, not only 10.0.0.1.
+    first = FIRST.replace("target.port: 1", "principal.ip: 10.0.0.1")
+    assert new_backend().convert(collection(first, correlation(rules="[first]")), "yara_l") == [
+        expected_rule(['any $event1.principal.ip = "10.0.0.1" nocase', GROUP.format(n=1)], "#event1 >= 10")
+    ]
 
 
 def test_the_refusal_in_a_base_rule():
@@ -520,10 +678,11 @@ def test_the_events_tell_all_from_a_plain_comparison():
     assert [found.event[REPEATED] for found in disagreements(tree, negated, events)] == wrong
 
 
-def test_which_conditions_depend_on_how_all_reads_a_field_that_isnt_set():
-    # Google's page doesn't say whether "all" looks at one zero value or at no value when the field isn't set. It makes
-    # a difference only for a negated condition that the zero value satisfies, where a rule with "all ... !=" is true if
-    # there is no value to look at. A condition with "not set" or with any other value means the same either way.
+def test_which_conditions_depend_on_how_any_and_all_read_a_field_that_isnt_set():
+    # Google's page doesn't say whether "any" and "all" look at one zero value or at no value when the field isn't set.
+    # It makes a difference only for a value that the zero value matches: if there is no value to look at, "any" doesn't
+    # hold and the negated condition, with "all", does. A condition with "not set" or with any other value means the
+    # same either way.
     differ: set[str] = set()
     for field, sel in MEANING_CASES:
         for condition in ("sel", "not sel"):
@@ -531,14 +690,28 @@ def test_which_conditions_depend_on_how_all_reads_a_field_that_isnt_set():
             event: Event = {field: [], "principal.hostname": "h"}
             if compile_query(line)(event) != compile_query(line, unset_is_empty=True)(event):
                 differ.add(f"{condition} {sel}")
-    assert differ == {
-        f"not sel {REPEATED}: '*'",
-        f"not sel {REPEATED}|re: '^(192.168.0.1)?$'",
-        f"not sel {ENUM}: UNKNOWN_ACTION",
-        f"not sel {ENUM}: '*'",
-        f"not sel {NUMBER}: 0",
-        f"not sel {BOOL}: false",
-    }
+    matched_by_the_zero_value = [
+        f"{REPEATED}: '*'",
+        f"{REPEATED}|re: '^(192.168.0.1)?$'",
+        f"{ENUM}: UNKNOWN_ACTION",
+        f"{ENUM}: '*'",
+        f"{NUMBER}: 0",
+        f"{BOOL}: false",
+    ]
+    assert differ == {f"{condition} {sel}" for sel in matched_by_the_zero_value for condition in ("sel", "not sel")}
+
+
+@pytest.mark.parametrize("unset_is_empty", [False, True])
+@pytest.mark.parametrize(("field", "sel"), MEANING_CASES)
+def test_a_negated_condition_is_the_opposite_of_the_condition(field: str, sel: str, unset_is_empty: bool):
+    # Whatever "any" and "all" look at when the field isn't set, each event meets exactly one of the two.
+    [positive, negated] = [
+        compile_query(_tree_and_line(sel, condition)[1], unset_is_empty=unset_is_empty)
+        for condition in ("sel", "not sel")
+    ]
+    events = _events(field)
+    assert any(event[field] == [] for event in events)
+    assert all(positive(event) is not negated(event) for event in events)
 
 
 @pytest.mark.parametrize("condition", ["sel", "not sel"])
@@ -556,46 +729,55 @@ def test_an_alias_means_what_the_rule_means(sel: str, condition: str):
     assert list(disagreements(tree, line, events, ALIASES)) == []
 
 
-def test_two_conditions_on_one_field_have_to_match_one_value():
-    # The known difference #179, which #75 doesn't change: a rule that wants two addresses in one event. When it is
-    # fixed, this test and the allowance for it in tests/random_rules.py go.
-    tree, line = _tree_and_line(f"{REPEATED}|endswith|all: ['.1', '.2']", "sel")
+def _found(sel: str, condition: str, field: str, *held: list[Scalar]) -> list[tuple[bool, bool]]:
+    """For each list of values, whether the rule matches an event with them and whether its query finds it."""
+    tree, line = _tree_and_line(sel, condition)
     query = compile_query(line)
-    assert query.conflicts == {REPEATED}
-    event: Event = {REPEATED: ["10.0.0.1", "10.0.0.2"], "principal.hostname": "h"}
-    [found] = disagreements(tree, line, [event])
-    assert found.rule_matches is True
-    # A condition with "all" isn't tied to the value another condition matches.
-    assert compile_query(_tree_and_line(f"{REPEATED}: a", "not sel and not other")[1]).conflicts == frozenset()
+    events: list[Event] = [{field: values, "principal.hostname": "h"} for values in held]
+    return [(sigma_matches(tree, event), query(event)) for event in events]
 
 
-def test_two_conditions_of_a_rule_arent_taken_for_one_comparison():
-    # The backend writes f < 5 AND f != 0 for one comparison of the rule, about one value. f = 0 AND f != 0 is two
-    # conditions of the rule, which is #179.
-    f, port = f"$event1.{NUMBER}", "$event1.target.port"
-    detection = {"a": {NUMBER: 0}, "b": {f"{NUMBER}|exists": True}, "condition": "a and b"}
-    rule = {"title": "t", "logsource": {"product": "nosuch"}, "detection": detection}
-    how, differences = compare_rule(rule, random.Random(1), "yara_l", 200)
-    assert how == "one value for two conditions" and differences > 0
-    assert compile_query(f"{f} = 0 AND {f} != 0").conflicts == {NUMBER}
-    assert compile_query(f"{f} > 5 AND {f} != 0").conflicts == {NUMBER}
-    assert compile_query(f"{f} < 5 AND {port} != 0").conflicts == frozenset()
-    for operator in ("<", "<=", ">="):
-        assert compile_query(f"({f} {operator} 5 AND {f} != 0)").conflicts == frozenset()
-    # One written comparison and a second condition.
-    assert compile_query(f"({f} < 5 AND {f} != 0) AND {f} != 0").conflicts == {NUMBER}
+def test_different_values_can_meet_two_conditions_on_one_field():
+    sel = f"{REPEATED}|endswith|all: ['.1', '.2']"
+    assert _found(sel, "sel", REPEATED, ["10.0.0.1", "10.0.0.2"], ["10.0.0.1"], ["10.0.0.2"], []) == [
+        (True, True),
+        (False, False),
+        (False, False),
+        (False, False),
+    ]
+    # Without "any" one value would have to end with both.
+    _, line = _tree_and_line(sel, "sel")
+    event: Event = {REPEATED: ["10.0.0.1", "10.0.0.2"]}
+    assert line.count("any ") == 2 and compile_query(line.replace("any ", ""))(event) is False
+
+
+def test_one_value_has_to_meet_a_comparison_that_also_needs_not_0():
+    # f < 5 AND f != 0 is one comparison of the rule. An event with 0 and 6 has no value that meets it, and "any" in
+    # front of both would find it.
+    found = _found(f"{NUMBER}|lt: 5", "sel", NUMBER, [0, 6], [4, 6], [0, 4])
+    assert found == [(False, False), (True, True), (True, True)]
+    f = f"$event1.{NUMBER}"
+    assert compile_query(f"(any {f} < 5 AND any {f} != 0)")({NUMBER: [0, 6]}) is True
+
+
+def test_one_value_has_to_meet_two_such_comparisons():
+    # The known limit (docs/limitations.md): -1 is below 5 and 6 is at least 0, and neither is both. A comparison
+    # without the extra != 0 isn't tied to the value that meets another one.
+    both = f"{SIGNED}|lt: 5\n        {SIGNED}|gte: 0"
+    assert _found(both, "sel", SIGNED, [-1, 6], [-1, 4]) == [(True, False), (True, True)]
+    one = f"{SIGNED}|lt: 5\n        {SIGNED}|gt: 5"
+    assert _found(one, "sel", SIGNED, [-1, 6], [-1, 4]) == [(True, True), (False, False)]
 
 
 @pytest.mark.parametrize("output_format", ["default", "yara_l"])
 def test_random_rules_mean_what_their_queries_mean(output_format: str):
     # A larger run: python -c 'from tests.random_rules import compare_many; print(compare_many(7, 50000, "yara_l"))'
-    counts, _ = compare_many(75, 1500, output_format)
-    assert sum(counts.values()) == 1500
+    counts = compare_many(75, 1500, output_format)
     if output_format == "default":
-        assert counts["same"] == 1500
+        assert counts == {"same": 1500}
     else:
-        # Most rules can be compared on every event, and each of the other outcomes happens.
-        assert counts["same"] > 900 and counts["refused"] > 10 and counts["one value for two conditions"] > 100
+        # compare_rule() raises for any difference. Only the negated comparison YARA-L can't express is left out.
+        assert set(counts) == {"same", "refused"} and counts["same"] > 1400
 
 
 @pytest.mark.parametrize(

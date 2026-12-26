@@ -582,7 +582,7 @@ YARA_L_NO_TYPE_TEMPLATE = (
             "yara_l",
             [
                 YARA_L_NO_TYPE_TEMPLATE.format(
-                    events='($event1.principal.hostname = "a" nocase OR $event1.principal.ip = "1.2.3.4" nocase)'
+                    events='($event1.principal.hostname = "a" nocase OR any $event1.principal.ip = "1.2.3.4" nocase)'
                 )
             ],
             id="or-yara_l",

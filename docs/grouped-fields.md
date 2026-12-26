@@ -85,11 +85,12 @@ it:
 - A grouped field can't be [compared with another field](usage.md#comparing-two-fields) (`|fieldref`), in either format,
   because it stands for several fields.
 - Some members can hold several values in one event, such as `principal.ip`, and others only one, such as
-  `principal.artifact.ip`. Under `not`, and for `null`, an empty string and `|exists: false`, YARA-L needs an extra word
-  for the first kind, so `ip: 10.0.0.1` under `not` has `all $event1.principal.ip != "10.0.0.1" nocase` and
-  `$event1.principal.artifact.ip != "10.0.0.1" nocase` among its conditions. See
+  `principal.artifact.ip`. In YARA-L the first kind has `any` or `all` in front of the field name, so `ip: 10.0.0.1` has
+  `any $event1.principal.ip = "10.0.0.1" nocase` and `$event1.principal.artifact.ip = "10.0.0.1" nocase` among its
+  conditions, and under `not` the first of them is `all $event1.principal.ip != "10.0.0.1" nocase`. See
   [Fields that can hold several values](usage.md#fields-that-can-hold-several-values)
-  ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)).
+  ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75),
+  [#179](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/179)).
 - A grouped field gets no line in `outcome:`; it stays in the `meta:` `fields` line (see [Usage](usage.md)).
 
 ### Hash values

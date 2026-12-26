@@ -245,27 +245,38 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `NotImplementedError` when negated (see "Errors" under "Python coding standards"). A negated value list goes
     through `convert_condition_as_in_not_expression`. A condition a pipeline removed (`None` in the tree) is left out,
     negated or not, as pySigma's base backend does.
-  - Repeated fields (#75): SecOps tests a condition in a YARA-L rule on one value of a repeated field at a time, so `!=`
-    also matches an event where only some values differ. A `_Comparison`, a `_BoolComparison` and an `_AnyOf` hold a
-    `_Field` (a `_FunctionCall` holds two finished calls): the name's text, and `repeated`, which `_is_repeated` sets
+  - Repeated fields (#75, #179): in a YARA-L rule, SecOps tests conditions with a bare field name on one value of a
+    repeated field at a time, and one value must meet all of them. So two conditions can't be met by two values, and
+    `!=` also matches an event where only some values differ. `any` and `all` in front of the name look at the whole
+    list. A `_Comparison`, a `_BoolComparison`, an `_AnyOf` and an `_AllOf` hold a `_Field` (a `_FunctionCall` holds the
+    finished call, and the list writers make a `_Field`): the name's text, and `repeated`, which `_is_repeated` sets
     only for a name that carries `$event1.` and whose UDM field `is_repeated()` finds in the schema. It is decided from
     the condition's field name, before `_field_text` puts another event number in, and never from finished text.
     `_Field.modified` is the only code that writes `all` or `any`, and only when `repeated` is true: SecOps rejects them
     on a field with one value, and UDM search rejects `all`.
+    - Positive: `any field = "A"`, also for each comparison of an `_AnyOf` and inside a `_FunctionCall`
+      (`net.ip_in_range_cidr(any field, "...")`), and for a value list `any field = /^a$|^b$/`. It is written also when
+      a rule has only one condition on the field.
     - Negated: `all field != "A"`, also for each comparison of an `_AnyOf` and of a value list. A bool flips its
-      literal, `all field = false`. A `_FunctionCall` is `(NOT net.ip_in_range_cidr(any field, "..."))`.
+      literal, `all field = false`. A `_FunctionCall` keeps its `any`:
+      `(NOT net.ip_in_range_cidr(any field, "..."))`.
     - `null`, an empty string and `|exists` ask only whether the field is set, which the writers record as `is_set` on
       the `_Comparison` or `_BoolComparison`. "Not set" is `all field = ""` (or 0, `false`, or the enum's first name)
-      and "set" is `field != ""`, whether or not the rule negates it. An explicit 0, `false` or first enum name isn't
-      `is_set`: it is a value like any other.
+      and "set" is `any field != ""`, whether or not the rule negates it. An explicit 0, `false` or first enum name
+      isn't `is_set`: it is a value like any other.
     - A negated `_AllOf` is refused by `_check_negatable`, because `all` applies to one comparison and not to an OR of
       two. A double negation isn't, because nothing is negated in the end.
     - Each member of a grouped alias decides for itself.
     - A negated condition that an empty value also matches (`'*'`, a `|re` that matches the empty string, an explicit
-      0, `false` or first enum name) is the exact opposite of the positive one, with no special case. What it does for
-      an event where the field isn't set is unverified (see "Sources of truth").
-    - Known limit: by Google's page, one value must meet both of two positive conditions joined with `and`
-      ([#179](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/179)).
+      0, `false` or first enum name) is the exact opposite of the positive one, with no special case. What either does
+      for an event where the field isn't set is unverified (see "Sources of truth").
+    - These write the bare name of a repeated field on purpose, so one value at a time is tested: an `_AllOf`
+      (`(field < 5 AND field != 0)`), whose two comparisons must be about the same value; the correlation lines in
+      `yara_l_sections.py` (the group variable, the counted field and its `!= ""` or `!= 0` line); an `outcome:` line;
+      and a query expression, which is the operator's text. A `_FieldComparison` refuses a repeated field.
+    - Known limit: two positive `_AllOf` conditions joined with `and`, on one field or on two fields of one repeated
+      message, must be met by the same value or entry, and an `_AllOf` on a correlation rule's group-by field limits the
+      groups to the values that meet it.
     - Tests: `tests/test_repeated_fields.py` has the written text of each form. It also runs random rules
       (`tests/random_rules.py`) through `tests/query_oracle.py`, whose events can hold lists, and compares what the
       query finds with what the rule means. `tests/repeated_fields.py` lists the repeated fields the tests use by hand,
@@ -756,8 +767,10 @@ third. Read the detail page, not only an overview, because overviews leave out e
     (Google's examples are `rule failed_logins_from_new_location {` on the meta section page and
     `rule DailyFailedLoginAttempts` on the getting-started page; whether SecOps requires exactly that is untested),
     whether `all $event1.field != value` matches an event where the repeated field isn't set when the value is one an
-    unset field equals (`!= 0`, or `!= /^/`; #75), what a UDM search condition on a repeated field means in any form but
-    `=` and `!=` with a value, such as `= false`, `<`, `>=`, `= ""`, `= 0` or `NOT net.ip_in_range_cidr(...)` (#75),
+    unset field equals (`!= 0`, or `!= /^/`; #75), whether `any $event1.field = value` matches such an event when the
+    value is one an unset field equals (`= 0`, or `= /^/`; #179), what a UDM search condition on a repeated field means
+    in any form but `=` and `!=` with a value, such as `= false`, `<`, `>=`, `= ""`, `= 0` or
+    `NOT net.ip_in_range_cidr(...)` (#75),
     whether UDM search's case-sensitivity toggle applies to a `/regex/` literal (#55), whether SecOps accepts the eight
     `meta:` keys added in #101 (`related`, `name`, `taxonomy`, `status`, `license`, `modified`, `fields`, `scope`),
     whether SecOps's
@@ -784,7 +797,13 @@ third. Read the detail page, not only an overview, because overviews leave out e
     `net.ip_in_range_cidr(any ...)` on `intermediary.ip`. `all` compiles with `=` and `!=` on two enum fields
     (`security_result.action` and `.category`), with `= ""` on `src.ip`, with `= 0`, `<`, `<=`, `>` and `>=` on
     `network.dns.questions.type`, and with `= true` and `= false` on the bool field
-    `security_result.verdict_info.pwn`.
+    `security_result.verdict_info.pwn`. `any` compiles in front of a repeated field with `=` and a string, a regular
+    expression, a number, an enum name and `true`, with `!= ""`, `>` and `nocase`, in
+    `net.ip_in_range_cidr(any ..., ...)`, twice on one field, inside an `or`, and next to a condition on the same field
+    without `any`. On an event whose `principal.ip` holds addresses A and B, a rule with
+    `any $event1.principal.ip = "A"` and `any $event1.principal.ip = "B"` finds the event, and the same two lines
+    without `any` find nothing. A UDM search with `principal.ip = "A" AND principal.ip = "B"` finds such an event
+    (2026-12-26, #179).
   - Settled on a SecOps tenant for grouped aliases (#55): UDM search accepts the bare aliases (`hash`, `hostname`,
     `user`, `ip`, `namespace`) with `=`, `!=`, a regular expression, `nocase`, `net.ip_in_range_cidr` and its `NOT`
     form, `= ""` and `!= ""` (U1); `hash = "<sha256>" nocase` finds the same events as an OR of the five sha256

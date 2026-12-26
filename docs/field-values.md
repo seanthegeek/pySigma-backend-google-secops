@@ -167,8 +167,9 @@ record type name into its number:
 **Quote `'NULL'`.** Without quotes, YAML reads `NULL` as "no value", so the rule asks for events whose record type
 isn't set, which is written `= 0`.
 
-In YARA-L, a condition on this field can also have `all` in front of the field name, because an event can have several
-DNS questions (see [Fields that can hold several values](usage.md#fields-that-can-hold-several-values)).
+In YARA-L, a condition on this field has `any` or `all` in front of the field name, except a comparison that adds
+`field != 0`, because an event can have several DNS questions (see
+[Fields that can hold several values](usage.md#fields-that-can-hold-several-values)).
 
 The names and numbers are those of IANA's
 [Resource Record (RR) TYPEs](https://www.iana.org/assignments/dns-parameters/dns-parameters.xhtml) registry, as last

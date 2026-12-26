@@ -7,7 +7,7 @@ SecOps tenant, a regular expression on one of them is rejected in UDM search and
 ([#33](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/33)). So on an enum field the backend
 doesn't write either. It compares the rule's value with the field's names in the schema and writes each name that
 matches as `field = "NAME"`, in the schema's order, in parentheses joined with `OR` when several match. In YARA-L, a
-condition on a [field that can hold several values](usage.md#fields-that-can-hold-several-values) can also have `all` in
+condition on a [field that can hold several values](usage.md#fields-that-can-hold-several-values) has `any` or `all` in
 front of the field name.
 
 | Rule | Query (`prepend_metadata=False`) |

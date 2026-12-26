@@ -308,14 +308,20 @@ class _Field:
     """The text of a field name in a condition, and whether the condition is about several values (#75).
 
     repeated is true only in YARA-L, on a field that can hold several values in one event (SecOpsBackend._is_repeated).
-    There, a condition is tested on one value at a time and holds when one value satisfies it. "all" in front of the
-    name makes it hold only when every value does, and "any", inside a function call, tests the values together
+    There, conditions with the bare name are tested on one value at a time, and one value has to satisfy all of them.
+    "any" in front of the name makes a condition hold when some value of the list satisfies it, and "all" when every
+    value does, whatever the other conditions are about
     (https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields). So:
 
+    - "some value is A" is any f = "A". Two such conditions joined with AND can be met by two values, as in Sigma
+      (#179);
     - "no value is A" is all f != "A". f != "A" and NOT f = "A" also match an event that has A and another value, as a
       test on a SecOps tenant showed (#55);
-    - "no value is set" is all f = "", because f = "" matches when any one value is empty. "Some value is set" is
-      f != "", without a modifier.
+    - "some value is set" is any f != "", and "no value is set" is all f = "", because f = "" matches when any one
+      value is empty.
+
+    The only condition that uses the bare name of a repeated field is an _AllOf, whose two comparisons must be about
+    the same value.
 
     modified() is the only code that writes "all" or "any". A field that holds one value never gets them: SecOps answers
     "cannot apply any/all on non-repeated fields" (#55). UDM search rejects "all", and doesn't need it for !=, which
@@ -350,7 +356,7 @@ class _Comparison:
     def text(self, negated: bool) -> str:
         operator = _OPPOSITE_OPERATOR[self.operator] if negated else self.operator
         every_value = operator == "=" if self.is_set else negated
-        field = self.field.modified("all") if every_value else self.field.name
+        field = self.field.modified("all" if every_value else "any")
         return f"{field} {operator} {self.value}" + (" nocase" if self.nocase else "")
 
 
@@ -372,7 +378,7 @@ class _BoolComparison:
     def text(self, negated: bool) -> str:
         value = self.value != negated
         every_value = not value if self.is_set else negated
-        field = self.field.modified("all") if every_value else self.field.name
+        field = self.field.modified("all" if every_value else "any")
         return f"{field} = {'true' if value else 'false'}"
 
 
@@ -381,11 +387,11 @@ class _AnyOf:
     """A field equal to any one of several values: (field = "A" OR field = "B").
 
     Positive, it is written in its own parentheses, so it stays one condition inside an AND. Negated,
-    it is field != "A" AND field != "B" without parentheses (on a repeated field in YARA-L, with "all" in front of
-    each field name, see _Field), like any other negated condition: the
+    it is field != "A" AND field != "B" without parentheses, like any other negated condition: the
     callers put a negated condition in parentheses where it is one part of an OR (see
     SecOpsBackend._grouped_in and _or_written), and an AND needs none. The values are query
-    text that has already been quoted.
+    text that has already been quoted. On a repeated field in YARA-L each field name has "any" in front, or "all" when
+    negated (see _Field).
     """
 
     field: _Field
@@ -394,7 +400,7 @@ class _AnyOf:
     def text(self, negated: bool) -> str:
         if negated:
             return " AND ".join(f"{self.field.modified('all')} != {value}" for value in self.values)
-        return "(" + " OR ".join(f"{self.field.name} = {value}" for value in self.values) + ")"
+        return "(" + " OR ".join(f"{self.field.modified('any')} = {value}" for value in self.values) + ")"
 
 
 @dataclass(frozen=True)
@@ -406,16 +412,25 @@ class _AllOf:
     wherever it is placed, inside an AND or an OR. Where a caller adds parentheses around a negated condition (as a
     part of an OR, see SecOpsBackend._grouped_in and _or_written), the text gets a second pair.
 
-    On a repeated field in YARA-L the positive text is right, because both comparisons are tested on the same value.
-    The negated one can't be written: it would have to say that each value is at least 1024 or 0, and "all" applies to
-    one comparison, not to an OR of two. SecOpsBackend._field_written refuses it before calling text().
+    On a repeated field in YARA-L one value has to satisfy both comparisons, so the field name is written bare, without
+    "any": (any f < 1024 AND any f != 0) would also match an event that has only the values 0 and 2000. As a result,
+    two such conditions joined with AND have to be met by the same value, a known limit (#179, docs/limitations.md).
+    The negated text can't be written there: it would have to say that each value is at least 1024 or 0, and "all"
+    applies to one comparison, not to an OR of two. SecOpsBackend._field_written refuses it before calling text().
+
+    comparisons has the operator and the number of each comparison.
     """
 
-    parts: tuple[_Comparison, _Comparison]
+    field: _Field
+    comparisons: tuple[tuple[str, str], tuple[str, str]]
 
     def text(self, negated: bool) -> str:
         joiner = " OR " if negated else " AND "
-        return "(" + joiner.join(part.text(negated) for part in self.parts) + ")"
+        texts = [
+            f"{self.field.name} {_OPPOSITE_OPERATOR[operator] if negated else operator} {number}"
+            for operator, number in self.comparisons
+        ]
+        return "(" + joiner.join(texts) + ")"
 
 
 def _described_type(value: object) -> str:
@@ -461,16 +476,15 @@ class _FunctionCall:
     (#55), where it applies only to the next comparison. The parentheses make the grouping explicit
     in both formats. not_token is the backend's NOT keyword.
 
-    any_call is the call to write after NOT. On a repeated field in YARA-L it has "any" in front of the field name, so
-    that NOT means that no value is in the range (see _Field); on any other field it is the same as call.
+    On a repeated field in YARA-L the call has "any" in front of the field name (see _Field), so it is true when some
+    value is in the range, and with NOT, when none is.
     """
 
     call: str
-    any_call: str
     not_token: str
 
     def text(self, negated: bool) -> str:
-        return f"({self.not_token} {self.any_call})" if negated else self.call
+        return f"({self.not_token} {self.call})" if negated else self.call
 
 
 @dataclass(frozen=True)
@@ -698,12 +712,13 @@ class SecOpsBackend(TextQueryBackend):
       as (NOT net.ip_in_range_cidr(...)), and a negated value list on a string field as one != regex per value,
       joined with AND (an OR of values written value by value, as on an enum, numeric or bool field, is an AND of
       its negated values instead). A condition with no opposite form can't be written.
-    - In YARA-L, a negated condition on a field that can hold several values in one event has "all" in front of the
-      field name (all $event1.target.ip != "A"), so that no value may match, and a negated |cidr value "any" inside
-      the call. null, an empty string and exists: false have "all" there too, because they mean that no value is set
-      (#75, see _Field and _is_repeated). A negated comparison that also needs field != 0 can't be written on such a
-      field and is refused. The default format has neither word: in UDM search != on such a field means that no value
-      matches (#55).
+    - In YARA-L, a condition on a field that can hold several values in one event has "any" in front of the field name
+      (any $event1.target.ip = "A"), so that different values can meet a rule's conditions (#179), and a negated one
+      "all" (all $event1.target.ip != "A"), so that no value may match. A |cidr value has "any" inside the call, negated
+      or not. null, an empty string and exists: false have "all" without a negation, because they mean that no value
+      is set (#75, see _Field and _is_repeated). A comparison that also needs field != 0 has neither word, because one
+      value must meet both parts, and a negated one can't be written on such a field and is refused. The default format
+      has neither word: in UDM search != on such a field means that no value matches (#55).
     - A field reference (|fieldref) is written as a comparison of the two fields, with conditions that keep a field
       that isn't set from counting as equal (#118, see _FieldComparison). Both must be text fields that hold one value,
       they must be two different UDM fields, and |contains, |startswith and |endswith are refused with it (see
@@ -1528,7 +1543,7 @@ class SecOpsBackend(TextQueryBackend):
         The error names the field as the rule's condition does, so a grouped alias and not its member.
         """
         parts = condition.parts if isinstance(condition, _AnyMember) else (condition,)
-        if any(isinstance(part, _AllOf) and part.parts[0].field.repeated for part in parts):
+        if any(isinstance(part, _AllOf) and part.field.repeated for part in parts):
             comparison = cast(SigmaCompareExpression, cond.value)
             raise SigmaFeatureNotSupportedByBackendError(
                 f"The comparison |{comparison.op.name.lower()}: {comparison.number} can't be negated in a YARA-L rule "
@@ -1539,7 +1554,7 @@ class SecOpsBackend(TextQueryBackend):
             )
 
     def _is_repeated(self, field: str) -> bool:
-        """Whether a condition on this field name needs "all" or "any" to be about all of its values (see _Field).
+        """Whether a condition on this field name needs "all" or "any" to be about its whole list (see _Field).
 
         True only for a name with the event variable $event1. in front, which the yara_l pipeline adds, whose UDM field
         can hold several values in one event (is_repeated in field_types.py). A name without it is written in a UDM
@@ -1691,9 +1706,7 @@ class SecOpsBackend(TextQueryBackend):
                 SigmaRegularExpressionFlag.IGNORECASE in value.flags,
             )
         if isinstance(value, SigmaCIDRExpression):
-            call = self.convert_condition_field_eq_val_cidr(cond, state)
-            any_call = self._cidr_call(field.modified("any"), value) if field.repeated else call
-            return _FunctionCall(call, any_call, self.not_token)
+            return _FunctionCall(self.convert_condition_field_eq_val_cidr(cond, state), self.not_token)
         if isinstance(value, SigmaCompareExpression):
             return _Comparison(field, self.compare_operators[value.op], str(value.number))
         if isinstance(value, SigmaNull):
@@ -2250,7 +2263,7 @@ class SecOpsBackend(TextQueryBackend):
             # |gte: 0 on an unsigned field: field >= 0 holds for every value the type can hold, so only != 0 is left.
             # On a signed field the lower limit is kept, so negative values don't match.
             return _Comparison(field, "!=", "0")
-        return _AllOf((_Comparison(field, operator, number), _Comparison(field, "!=", "0")))
+        return _AllOf(field, ((operator, number), ("!=", "0")))
 
     def _bool_condition(self, cond: ConditionFieldEqualsValueExpression, field_type: UDMFieldType) -> _BoolComparison:
         """Write a condition on a bool field as field = true or field = false: never quoted, !=, a regex or nocase.
@@ -2725,7 +2738,8 @@ class SecOpsBackend(TextQueryBackend):
         """Conversion of field matches CIDR (|cidr) value expressions.
 
         The same as pySigma 2.2.0's version for a backend with a cidr_expression template,
-        except that a network with an IPv6 scope ID is rejected. Python's ipaddress module
+        except that a repeated field in YARA-L has "any" in front of its name (see _Field) and a
+        network with an IPv6 scope ID is rejected. Python's ipaddress module
         accepts almost any text after the "%" of a scope ID and keeps it in str(network), so
         the scope ID could close the template's quotes. Other networks are written as digits,
         hex digits, ".", ":" and "/".
@@ -2740,11 +2754,8 @@ class SecOpsBackend(TextQueryBackend):
                 "write into a query",
                 source=source,
             )
-        return self._cidr_call(self._field_text(cond.field), cidr)
-
-    def _cidr_call(self, field_text: str, cidr: SigmaCIDRExpression) -> str:
-        """Write the function call for a network convert_condition_field_eq_val_cidr has checked."""
-        return self.cidr_expression.format(field=field_text, value=str(cidr.network))
+        field = _Field(self._field_text(cond.field), self._is_repeated(cond.field))
+        return self.cidr_expression.format(field=field.modified("any"), value=str(cidr.network))
 
     _KEYWORD_ERROR: ClassVar[str] = (
         "Keyword searches (values without a field name) aren't supported by the SecOps backend"
@@ -2806,7 +2817,8 @@ class SecOpsBackend(TextQueryBackend):
         Overridden since UDM doesn't support IN operator - we use eq_token with regex.
         The values are joined with "|" into one regex (see convert_value_for_in_expression). The regex is
         case-insensitive (nocase) unless the values are |cased; decide_convert_condition_as_in_expression makes sure
-        that all of them are or none is, so the first one tells (#29).
+        that all of them are or none is, so the first one tells (#29). On a repeated field in YARA-L the field name has
+        "any" in front (see _Field).
         """
 
         # Check here, before any value is written, with the source location the condition carries;
@@ -2819,7 +2831,7 @@ class SecOpsBackend(TextQueryBackend):
             else self.field_in_list_expression
         )
         return expression.format(
-            field=self.escape_and_quote_field(first_arg.field),
+            field=self._field_of(first_arg.field).modified("any"),
             op=self.or_in_operator if isinstance(cond, ConditionOR) else self.and_in_operator,
             list=_regex_literal(
                 self.list_separator.join(

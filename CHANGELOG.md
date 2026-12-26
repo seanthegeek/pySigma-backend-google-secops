@@ -259,15 +259,16 @@ by AttackIQ as `pysigma-backend-secops`.
   A condition that a pipeline removes (for example with pySigma's `DropDetectionItemTransformation`) is left out of
   the query whether or not it is negated, as pySigma's base backend does, and so is an `and` or `or` whose
   conditions were all removed. A SecOps tenant accepts `NOT` in front of `net.ip_in_range_cidr(...)` in UDM search
-  and YARA-L ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). On a field that holds
-  several values, such as `target.ip`, UDM search reads `!=` as "no value matches", as Sigma does, but a YARA-L rule
-  with `!=` also matches an event where only some of the values differ. So in YARA-L a negated condition on such a
-  field is written with `all` (`all $event1.target.ip != "10.0.0.1" nocase`), a negated `|cidr` value as
-  `(NOT net.ip_in_range_cidr(any $event1.target.ip, "..."))`, and `null`, an empty string and `|exists: false` as
-  `all $event1.target.ip = ""`. An empty string in a value list gets a condition of its own there. On a numeric
-  field of this kind, `not` with `|lt: 5` is an error in YARA-L, and so is `not` with any other comparison that also
-  adds `field != 0`, because YARA-L can't express it
-  ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75)).
+  and YARA-L ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). In YARA-L, a condition on
+  a field that can hold several values, such as `target.ip`, is written with `any`
+  (`any $event1.target.ip = "10.0.0.1" nocase`), so different values can meet the conditions of a rule, and a negated
+  one with `all` (`all $event1.target.ip != "10.0.0.1" nocase`), so no value may match. A `|cidr` value is
+  `net.ip_in_range_cidr(any $event1.target.ip, "...")`, with `NOT` in front when negated, and `null`, an empty string
+  and `|exists: false` are `all $event1.target.ip = ""`. An empty string in a value list gets a condition of its own
+  there. A comparison that also adds `field != 0`, such as `|lt: 5` on a numeric field, has neither word, and with
+  `not` it is an error on such a field, because YARA-L can't express it
+  ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75),
+  [#179](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/179)).
 - `|re` values no longer have every backslash doubled, so `\d+` is written as `/\d+/` instead of `/\\d+/`
   ([#27](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/27)). Each backslash pair is kept as
   written, and a backslash is added only before a `/` or `"` that isn't already escaped. A pattern with `\Q...\E`
