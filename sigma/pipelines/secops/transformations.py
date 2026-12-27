@@ -528,8 +528,9 @@ def _snapshot(value: object) -> object:
 class SetRuleEventSourceTransformation(PreprocessingTransformation):
     """Sets the rule's `event_types` custom attribute, and records its field groups for the field-mapping step.
 
-    `event_types` is the set of UDM event types written in front of the query as `metadata.event_type = ...`. An
-    empty set means no such filter is written.
+    `event_types` is a sorted list of the UDM event types written in front of the query as `metadata.event_type = ...`.
+    A rule with none has no `event_types` custom attribute (a rule's own `null` is removed too), and no such filter is
+    written. So `to_dict()` saves a list or nothing, never an empty value, which converting the saved rule would reject.
 
     A rule can set its own `event_types` at the top level of the rule file. The value can be a string or a list of
     strings, and each one must be a name in the UDM `metadata.event_type` enum (`udm_schema["Enums"]`). Anything else
@@ -601,9 +602,11 @@ class SetRuleEventSourceTransformation(PreprocessingTransformation):
                 source = resolve_event_source(rule) if isinstance(rule, SigmaRule) else EventSource(frozenset(), ())
                 setattr(rule, _EVENT_SOURCE_ATTRIBUTE, source)
             event_types = self._validated_event_types(source.event_types) if source.event_types else set()
-        rule.custom_attributes["event_types"] = event_types
         if event_types:
+            rule.custom_attributes["event_types"] = sorted(event_types)
             self.processing_item_applied(rule)
+        else:
+            rule.custom_attributes.pop("event_types", None)
 
 
 class EventTypeFieldMappingTransformation(FieldMappingTransformation):

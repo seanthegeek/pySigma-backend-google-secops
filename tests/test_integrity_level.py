@@ -454,7 +454,7 @@ def test_nothing_is_kept_in_the_rules_custom_attributes() -> None:
     assert isinstance(rule, SigmaRule)
     before = set(rule.custom_attributes)
     SecOpsBackend(secops_udm_pipeline()).convert(collection)
-    # Only `event_types`, which the event source step has always set.
+    # Only `event_types`, which the event source step sets for a rule that has event types.
     assert set(rule.custom_attributes) - before == {"event_types"}
 
 
