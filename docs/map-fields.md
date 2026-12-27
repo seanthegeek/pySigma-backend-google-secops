@@ -65,7 +65,8 @@ A map field with a key is a text field that holds one value, so every modifier w
 - **YARA-L never gets `any` or `all` in front of a map field.** Google's
   [expressions page](https://docs.cloud.google.com/chronicle/docs/yara-l/expressions) lists that as unsupported.
 - In a [correlation rule](correlation-rules.md), a map field can be a `group-by` field, the field of an alias or the
-  condition's `field`.
+  `field` of a `value_count` condition. The types that calculate with a field's values, such as `value_sum`, need a
+  field that holds numbers.
 
 ## Limits
 
