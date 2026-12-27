@@ -10,7 +10,8 @@ by AttackIQ as `pysigma-backend-secops`.
 ### Changed
 
 - A backend option the backend doesn't know, or a value `prepend_metadata` can't be, is an error. 1.0.0 accepted
-  every option and ignored it, so a command with a misspelled `-O` option now fails
+  every option, so a misspelled `-O` option went unnoticed. A pipeline of your own that read such an option as
+  `pipeline.vars.backend_<name>` needs its value under `vars:` in the pipeline file instead
   ([#117](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/117)).
 - The event types the pipeline stores on a converted rule (`rule.custom_attributes["event_types"]`) are a sorted
   list, and the attribute is missing when there are none. 1.0.0 stored a Python `set`, also an empty one, so Python
