@@ -87,7 +87,7 @@ SHAPES: dict[str, tuple[str, list, str, list[str]]] = {
         [r"^a\+b$", r"^\(c\)$", r"^d\|e$", r"^x\{2\}$", r"^\[f\]$", r"^\^g\$$", r"^h\/i$"],
     ),
     "empty string": ("Image", ["", "a.exe"], IMG, ["^$", r"^a\.exe$"]),
-    "all wildcards": ("Image", ["*", "a.exe"], IMG, ["^", r"^a\.exe$"]),
+    "any text": ("Image", ["?*", "a.exe"], IMG, ["^.", r"^a\.exe$"]),
     "numbers": ("EventID", [4624, 4625], EVENT_ID, ["^4624$", "^4625$"]),
 }
 
@@ -206,10 +206,9 @@ def test_a_list_matches_the_events_its_values_match_one_by_one(shape: str, negat
     singles = [compile_query(_convert(key, [value], "sel")) for value in values]
     mismatches = [event for event in EVENTS if list_matches(event) != (any(q(event) for q in singles) != negated)]
     assert mismatches == []
-    # The events tell the values apart: each value matches some event and misses another, except "*", which matches
-    # every value.
-    for value, single in zip(values, singles, strict=True):
-        assert {single(event) for event in EVENTS} == ({True} if value == "*" else {True, False})
+    # The events tell the values apart: each value matches some event and misses another.
+    for single in singles:
+        assert {single(event) for event in EVENTS} == {True, False}
 
 
 def _convert_after_removing_pre(values: list, condition: str, output_format: str = "default") -> str:
@@ -221,7 +220,7 @@ def _convert_after_removing_pre(values: list, condition: str, output_format: str
 # The values as written in the rule, and the patterns of the same values once "pre" is removed: an empty text part
 # beside a "*" (at the start, at the end, or in the middle) is no text.
 EMPTY_PART_CASES = {
-    "leading": (["pre*", "x"], ["^", "^x$"]),
+    "leading": (["pre*b", "x"], ["b$", "^x$"]),
     "trailing": (["a*pre", "x"], ["^a", "^x$"]),
     "middle": (["a*pre*b", "x"], ["^a.*.*b$", "^x$"]),
 }
@@ -229,9 +228,9 @@ EMPTY_PART_CASES = {
 
 @pytest.mark.parametrize("case", EMPTY_PART_CASES)
 def test_an_empty_text_part_beside_a_wildcard_is_no_text_in_a_list(case: str):
-    # "pre*" with "pre" removed is "*", which matches anything ("^"), not the empty string only ("^$").
+    # "pre*b" with "pre" removed is "*b", which has no "^" in front.
     values, patterns = EMPTY_PART_CASES[case]
-    assert SigmaString("pre*").map_str_parts(lambda text: text.replace("pre", "")).s[0] == ""
+    assert SigmaString("pre*b").map_str_parts(lambda text: text.replace("pre", "")).s[0] == ""
     positive = f"{IMG} = /{'|'.join(patterns)}/ nocase"
     negated = "(" + " AND ".join(f"{IMG} != /{pattern}/ nocase" for pattern in patterns) + ")"
     for output_format in ("default", "yara_l"):

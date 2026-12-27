@@ -201,39 +201,31 @@ def test_a_list_with_an_empty_string_is_written_value_by_value(condition: str):
 IMPORT_BB = (f"{IMPORT_HASH} = /bb/ nocase", f"{IMPORT_HASH} != /bb/ nocase")
 
 
-def _lists(patterns: dict[str, list[str]]) -> tuple[str, str]:
-    """The positive and negated text of one list per member, from the patterns each algorithm's members hold."""
-
-    def values(member: str) -> list[str]:
-        return patterns[member.rsplit(".", 1)[-1]]
-
-    positive = " OR ".join(f"$event1.{m} = /{'|'.join(values(m))}/ nocase" for m in HASH_MEMBERS)
-    negated = " AND ".join(
-        "(" + " AND ".join(f"$event1.{m} != /{v}/ nocase" for v in values(m)) + ")" for m in HASH_MEMBERS
-    )
-    return any_value(positive), every_value(negated)
-
-
-_STAR_ABC = _lists({"md5": ["^", "^abc$"], "sha1": ["^"], "sha256": ["^"]})
-_CONTAINS_ABC = _lists({"md5": ["^", "abc"], "sha1": ["^"], "sha256": ["^"]})
-_AA_STAR = _lists({"md5": ["aa", "^"], "sha1": ["^"], "sha256": ["^"]})
+SET = (_any(None, '!= ""'), _none(None, '= ""'))
+MD5_ABC = (_any("md5", '= "abc" nocase'), _none("md5", '!= "abc" nocase'))
+MD5_CONTAINS_ABC = (_any("md5", "= /abc/ nocase"), _none("md5", "!= /abc/ nocase"))
+MD5_CONTAINS_AA = (_any("md5", "= /aa/ nocase"), _none("md5", "!= /aa/ nocase"))
 
 
 @pytest.mark.parametrize(
     ("sel", "positive", "negated"),
     [
-        ("hash: ['*', 'MD5=abc']", f"({_STAR_ABC[0]})", _STAR_ABC[1]),
-        ("hash|contains: ['', 'MD5=abc']", f"({_CONTAINS_ABC[0]})", _CONTAINS_ABC[1]),
+        ("hash: ['*', 'MD5=abc']", f"({SET[0]} OR {MD5_ABC[0]})", f"{SET[1]} AND {MD5_ABC[1]}"),
+        (
+            "hash|contains: ['', 'MD5=abc']",
+            f"({SET[0]} OR {MD5_CONTAINS_ABC[0]})",
+            f"{SET[1]} AND {MD5_CONTAINS_ABC[1]}",
+        ),
         (
             "Hashes|contains: ['MD5=aa', 'IMPHASH=bb', '']",
-            f"(({_AA_STAR[0]}) OR {IMPORT_BB[0]})",
-            f"{_AA_STAR[1]} AND {IMPORT_BB[1]}",
+            f"(({MD5_CONTAINS_AA[0]} OR {SET[0]}) OR {IMPORT_BB[0]})",
+            f"{MD5_CONTAINS_AA[1]} AND {SET[1]} AND {IMPORT_BB[1]}",
         ),
     ],
 )
-def test_a_value_made_only_of_wildcards_gives_every_member_a_pattern(sel: str, positive: str, negated: str):
-    # '*' and |contains: '' are "^" in a list. Routing sends 'MD5=abc' to the MD5 members only, so the other members
-    # hold just "^": never an empty regular expression. The lists match the same events as the rule.
+def test_a_star_in_a_list_means_that_some_member_is_set(sel: str, positive: str, negated: str):
+    # '*' and |contains: '' mean that the field is set (#187), which is asked of every member. Routing sends 'MD5=abc'
+    # to the MD5 members only. The query finds the same events as the rule.
     members = (*HASH_MEMBERS, IMPORT_HASH.removeprefix("$event1."))
     empty: Event = dict.fromkeys(members, "")
     events: list[Event] = [

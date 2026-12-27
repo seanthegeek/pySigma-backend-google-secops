@@ -15,6 +15,9 @@ their members (`aliases`); events hold the members' values. On the Sigma side a 
 holds for any member, except null, an empty string and exists: false, which hold when they hold for every member:
 the meaning UDM search gives an alias on a SecOps tenant (#55, U2, U3 and M2).
 
+On the Sigma side a string made only of "*" means the same as exists: true (#187). A converted rule already has exists
+in its place, so only a tree parsed from an unconverted rule tests that.
+
 An event may hold a list of values for a field, for a repeated field and for a field inside a repeated message (#75).
 An empty list is a field that isn't set, and so is one whose values are all zero values, such as "" (the entries of a
 repeated message that don't have the field). On the Sigma side a condition matches when it matches any value, except
@@ -192,8 +195,16 @@ Aliases = dict[str, tuple[str, ...]]
 EVENT_VARIABLE = "$event1."
 
 
+def _is_only_stars(value: object) -> bool:
+    if not isinstance(value, SigmaString):
+        return False
+    return len(value.s) > 0 and all(part == SpecialChars.WILDCARD_MULTI for part in value.s)
+
+
 def _leaf_matches(cond: ConditionFieldEqualsValueExpression, event: Event, aliases: Aliases) -> bool:
     field, value = cond.field.removeprefix(EVENT_VARIABLE), cond.value
+    if _is_only_stars(value):
+        value = SigmaExists(True)
     if isinstance(value, SigmaExpansion):
         return any(_leaf_matches(ConditionFieldEqualsValueExpression(field, v), event, aliases) for v in value.values)
     if isinstance(value, SigmaFieldReference):

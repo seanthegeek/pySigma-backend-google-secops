@@ -25,7 +25,7 @@ from sigma.processing.transformations import QueryExpressionPlaceholderTransform
 from sigma.rule import SigmaRule
 from sigma.types import Placeholder, SigmaString, SpecialChars
 from tests.pipeline_helpers import RemoveText
-from tests.query_oracle import Event, compile_query, disagreements, has_or_outside_parentheses, query_line
+from tests.query_oracle import Event, disagreements, has_or_outside_parentheses, query_line
 from tests.repeated_fields import any_value, every_value
 
 RULE = """
@@ -287,8 +287,9 @@ def test_a_query_expression_is_written_for_each_member_and_cant_be_negated():
 
 # Each value by itself, positive and negated (the single-value forms in SHAPES).
 EMPTY = (_every('{m} = "" nocase'), _some('{m} != "" nocase'))
-ANYTHING = (_any("{m} = /^/ nocase"), _none("{m} != /^/ nocase"))
+SET = (_any('{m} != ""'), _none('{m} = ""'))
 EXACT_ABC = (_any('{m} = "abc" nocase'), _none('{m} != "abc" nocase'))
+CONTAINS_BC = (_any("{m} = /bc/ nocase"), _none("{m} != /bc/ nocase"))
 
 
 @pytest.mark.parametrize(
@@ -296,6 +297,11 @@ EXACT_ABC = (_any('{m} = "abc" nocase'), _none('{m} != "abc" nocase'))
     [
         ("namespace: ['', abc]", [EMPTY, EXACT_ABC]),
         ("namespace: [abc, '']", [EXACT_ABC, EMPTY]),
+        # "*" alone means that the field is set: some member is (#187).
+        ("namespace: ['*', abc]", [SET, EXACT_ABC]),
+        ("namespace: ['**', abc]", [SET, EXACT_ABC]),
+        ("namespace: [abc, '*']", [EXACT_ABC, SET]),
+        ("namespace|contains: ['', bc]", [SET, CONTAINS_BC]),
         # A |re list is never a value list (pySigma builds them only from strings and numbers), so a pattern that
         # matches the empty string stays one pattern per value.
         (
@@ -304,43 +310,13 @@ EXACT_ABC = (_any('{m} = "abc" nocase'), _none('{m} != "abc" nocase'))
         ),
     ],
 )
-def test_a_list_with_an_empty_value_is_written_value_by_value(sel: str, parts: list[tuple[str, str]]):
+def test_a_list_with_a_value_that_isnt_a_part_of_a_pattern_is_written_value_by_value(
+    sel: str, parts: list[tuple[str, str]]
+):
     # On an alias, '' means that no member is set, which "^$" on each member doesn't say, so each value is written
     # by itself, in its own form.
     assert _yara_l(sel) == _rule_text("(" + " OR ".join(positive for positive, _ in parts) + ")")
     assert _yara_l(sel, "not sel") == _rule_text(" AND ".join(negated for _, negated in parts))
-
-
-@pytest.mark.parametrize(
-    ("sel", "patterns"),
-    [
-        ("namespace: ['*', abc]", ["^", "^abc$"]),
-        ("namespace: ['**', abc]", ["^", "^abc$"]),
-        ("namespace|contains: ['*', bc]", ["^", "bc"]),
-        ("namespace: [abc, '*']", ["^abc$", "^"]),
-        ("namespace|contains: ['', bc]", ["^", "bc"]),
-    ],
-)
-def test_a_list_with_an_only_wildcard_value_stays_one_list_per_member(sel: str, patterns: list[str]):
-    # A value made only of '*' is "^" in the list: it matches every value, which is what the value alone does.
-    # It isn't the empty string, which keeps a list on an alias off the list writers.
-    assert _yara_l(sel) == _rule_text(_any("{m} = /" + "|".join(patterns) + "/ nocase"))
-    assert _yara_l(sel, "not sel") == _rule_text(_negated_lists(patterns))
-
-
-def _events_line(rule_text: str) -> str:
-    return rule_text.split("\n  events:\n    ")[1].split("\n\n  condition:")[0]
-
-
-def test_a_list_with_a_star_matches_the_events_value_by_value_does():
-    # The list form and the form with one condition per value (the output before the list kept the '*') match the
-    # same events, positive and negated, because OR distributes over the members.
-    by_value = "(" + " OR ".join(_any(text) for text in ("{m} = /^/ nocase", '{m} = "abc" nocase')) + ")"
-    by_value_negated = " AND ".join(_none(text) for text in ("{m} != /^/ nocase", '{m} != "abc" nocase'))
-    for condition, other in (("sel", by_value), ("not sel", by_value_negated)):
-        line = _events_line(_yara_l("namespace: ['*', abc]", condition))
-        assert line != other
-        assert [compile_query(line)(event) for event in EVENTS] == [compile_query(other)(event) for event in EVENTS]
 
 
 # The regular expression characters a value without wildcards can hold (#28). Each is escaped, so a value that
@@ -397,7 +373,8 @@ def test_a_list_whose_values_cant_match_an_empty_string_stays_one_list():
 
 def test_an_empty_text_part_beside_a_wildcard_is_not_text():
     # A hand-built value whose parts are an empty string and "*" (pySigma's own concatenation drops the empty part).
-    # The empty part is no text, so the value is only a wildcard ("^") and stays in the list, as '*' does.
+    # The empty part is no text, so the value is only a wildcard, which the list writer writes as "^" when it is
+    # called directly. In a conversion a pipeline step replaces such a value (#187).
     value = SigmaString("")
     value.s = ["", SpecialChars.WILDCARD_MULTI]
     assert SecOpsBackend._is_empty_string(value) is False
@@ -423,23 +400,16 @@ def test_an_empty_text_part_beside_a_wildcard_is_not_text():
     assert SecOpsBackend._is_empty_string(value) is False
 
 
-def test_a_pipeline_that_empties_a_text_part_beside_a_wildcard_leaves_a_wildcard_in_the_list():
-    # "pre*" with "pre" removed has the parts "" and "*", which mean "*": "^" on each member, not "^$" (an empty value).
+def test_a_pipeline_that_empties_a_text_part_beside_a_wildcard_leaves_a_star():
+    # "pre*" with "pre" removed has the parts "" and "*", which mean "*": the field is set (#187).
     pipeline = secops_udm_pipeline() + ProcessingPipeline([ProcessingItem(RemoveText())])
     for sel, positive, negated in (
-        ("namespace: ['pre*', abc]", _any("{m} = /^|^abc$/ nocase"), _each("{m} != /^/ nocase")),
-        ("namespace: 'pre*'", _any("{m} = /^/ nocase"), _each("{m} != /^/ nocase")),
+        ("namespace: ['pre*', abc]", f"({SET[0]} OR {EXACT_ABC[0]})", f"{SET[1]} AND {EXACT_ABC[1]}"),
+        ("namespace: 'pre*'", *SET),
     ):
-        collection = SigmaCollection.from_yaml(RULE.format(sel=sel, condition="sel"))
-        [text] = SecOpsBackend(pipeline).convert(collection, "yara_l")
-        assert text == _rule_text(positive)
-        collection = SigmaCollection.from_yaml(RULE.format(sel=sel, condition="not sel"))
-        [text] = SecOpsBackend(pipeline).convert(collection, "yara_l")
-        if "abc" in sel:
-            expected = " AND ".join(f"({m} != /^/ nocase AND {m} != /^abc$/ nocase)" for m in MEMBERS)
-        else:
-            expected = " AND ".join(negated)
-        assert text == _rule_text(expected)
+        for condition, text in (("sel", positive), ("not sel", negated)):
+            collection = SigmaCollection.from_yaml(RULE.format(sel=sel, condition=condition))
+            assert SecOpsBackend(pipeline).convert(collection, "yara_l") == [_rule_text(text)]
 
 
 USER_MEMBERS = tuple(f"$event1.{member}" for member in SecOpsBackend.udm_schema["GroupedFields"]["user"])

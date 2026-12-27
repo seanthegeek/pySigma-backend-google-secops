@@ -1,13 +1,20 @@
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline, QueryPostprocessingItem
 
 from .postprocessing import YaraLPostprocessingTransformation
-from .transformations import DropEmptyTextTransformation, PrependEventVariableTransformation
+from .transformations import DropEmptyTextTransformation, PrependEventVariableTransformation, StarToExistsTransformation
 
 
 def _drop_empty_text_item() -> ProcessingItem:
     return ProcessingItem(
         identifier="yara_l_drop_empty_text",
         transformation=DropEmptyTextTransformation(),
+    )
+
+
+def _star_to_exists_item() -> ProcessingItem:
+    return ProcessingItem(
+        identifier="yara_l_star_to_exists",
+        transformation=StarToExistsTransformation(),
     )
 
 
@@ -33,7 +40,7 @@ def yara_l_pipeline() -> ProcessingPipeline:
     return ProcessingPipeline(
         name="Google SecOps YARA-L 2.0 Output Format Pipeline",
         priority=60,
-        items=[_drop_empty_text_item(), _prepend_event_variable_item()],
+        items=[_drop_empty_text_item(), _star_to_exists_item(), _prepend_event_variable_item()],
         postprocessing_items=[_output_format_postprocessing_item()],
         allowed_backends=["secops"],
     )

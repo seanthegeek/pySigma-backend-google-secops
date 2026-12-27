@@ -92,6 +92,9 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
     "empty string": (f"{B}: ''", FALSE),
     "exists false": (f"{B}|exists: false", FALSE),
     "exists true": (f"{B}|exists: true", TRUE),
+    # "*" alone means that the field is set (#187).
+    "star": (f"{B}: '*'", TRUE),
+    "contains empty string": (f"{B}|contains: ''", TRUE),
     # A list is one comparison per value, joined with OR (AND once negated).
     "list": (f"{B}: [true, 'false']", (f"({B} = true OR {B} = false)", f"{B} = false AND {B} = true")),
     "list of one spelling": (f"{B}: ['true', 'TRUE']", (f"({B} = true OR {B} = true)", f"{B} = false AND {B} = false")),
@@ -180,7 +183,7 @@ REJECTED: dict[str, tuple[str, str]] = {
     "padded": (f"{B}: ' true'", _rejected("Value ' true'")),
     "trailing newline": (f'{B}: "true\\n"', _rejected("Value 'true\\n'")),
     "wildcard": (f"{B}: 'tr*'", _rejected("Value 'tr*'")),
-    "any": (f"{B}: '*'", _rejected("Value '*'")),
+    "any text": (f"{B}: '?*'", _rejected("Value '?*'")),
     "single character wildcard": (f"{B}: 'tru?'", _rejected("Value 'tru?'")),
     "contains": (f"{B}|contains: 'true'", _rejected("Value '*true*'")),
     "startswith": (f"{B}|startswith: 'true'", _rejected("Value 'true*'")),

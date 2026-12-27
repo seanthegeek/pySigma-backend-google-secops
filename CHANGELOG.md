@@ -154,14 +154,19 @@ by AttackIQ as `pysigma-backend-secops`.
   one in a value list or in the text of a YARA-L rule's `meta:` section.
 - Each value of a list of values on a string field is anchored and escaped as it is alone
   ([#18](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/18),
-  [#28](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/28)). SecOps has no `IN` operator, so
-  the list is one regular expression with its values joined by `|`, and each value in it is anchored and escaped as a
-  single value with wildcards is: `^` in front unless the value starts with `*`, `$` at the end unless it ends with
-  `*`, and every regular expression character escaped. So `Image|endswith: ['\a.exe', '\b.exe']` is
+  [#28](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/28)). SecOps has no `IN` operator, so the
+  list is one regular expression with its values joined by `|`, and each value in it is anchored and escaped as a single
+  value with wildcards is: `^` in front unless the value starts with `*`, `$` at the end unless it ends with `*`, and
+  every regular expression character escaped. So `Image|endswith: ['\a.exe', '\b.exe']` is
   `/\\a\.exe$|\\b\.exe$/ nocase`, which doesn't match `C:\a.exe.bak`; `Image: ['a.exe', 'b.exe']` is
   `/^a\.exe$|^b\.exe$/ nocase`, in which `.` is only a dot; and `EventID: [4624, 4625]` is `/^4624$|^4625$/ nocase`,
-  which doesn't match `14624`. An empty string in a list is `^$` and a value of only `*` wildcards is `^`. A negated
-  list is one `!=` per value, each written the same way.
+  which doesn't match `14624`. An empty string in a list is `^$`. A negated list is one `!=` per value, each written the
+  same way.
+- A value of only `*` (`'*'`, `'**'`, `|contains: ''`) means that the field is set, on every field a condition can use
+  and in both output formats ([#187](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/187)). It is
+  written like `|exists: true`, for example `principal.hostname != ""` or `target.port != 0`, and under `not` as
+  `principal.hostname = ""` or `target.port = 0`. In a list it is a condition of its own. 1.0.0 wrote a single `*` as
+  the regular expression `/^/`. A `|re` pattern keeps its meaning.
 - A list of `|cased` values is case-sensitive
   ([#29](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/29)). 1.0.0 wrote it with `nocase`:
   `CommandLine|cased: ['Abc', 'Def']` gave `/Abc|Def/ nocase`, and is now `/^Abc$|^Def$/`, or one `!=` per value without
@@ -289,9 +294,9 @@ by AttackIQ as `pysigma-backend-secops`.
   - a value is written as `field = "NAME"` in the schema's spelling, so `Protocol: tcp` is written
     `network.ip_protocol = "TCP"` where it was `"tcp"`
     ([#77](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/77));
-  - a list of values, a wildcard value (`contains`, `startswith`, `endswith`, `*`, `?`) and a `|re` pattern are
-    written as `(field = "A" OR field = "B")` for the names they match, or as `field != "A" AND field != "B"` when
-    negated, instead of one regular expression such as `/A|B/ nocase`;
+  - a list of values, a wildcard value (`contains`, `startswith`, `endswith`, `*`, `?`; not a value of only `*`, #187)
+    and a `|re` pattern are written as `(field = "A" OR field = "B")` for the names they match, or as
+    `field != "A" AND field != "B"` when negated, instead of one regular expression such as `/A|B/ nocase`;
   - no `nocase` is written on an enum field. 1.0.0 left `nocase` out only of a quoted value without wildcards, and
     only when the field's name was the name of one of the schema's enumerated types, which missed enum fields whose
     type has a different name, such as `security_result.severity`; its regular expressions, `contains`,
@@ -302,8 +307,8 @@ by AttackIQ as `pysigma-backend-secops`.
     ([yara-l-best-practices](https://docs.cloud.google.com/chronicle/docs/detection/yara-l-best-practices)) and
     that an enumerated type's zero value is "the value in position `0`"
     ([match-syntax](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax)). So `null`, an empty string
-    and `|exists` compare with the field's first name in the schema, and a wildcard or `|re` pattern that also matches
-    the empty string matches that first name too. Only `network.ip_protocol` was checked on a tenant; the backend
+    and `|exists` compare with the field's first name in the schema, and a `|re` pattern that also matches the empty
+    string matches that first name too. Only `network.ip_protocol` was checked on a tenant; the backend
     uses each enum field's first name the same way;
   - a value that matches none of the field's names, a plain or wildcard value with a non-ASCII character that isn't
     `|cased` (a `|re` pattern follows RE2's matching instead), and a number, comparison, boolean, `|cidr` or field
@@ -364,8 +369,8 @@ by AttackIQ as `pysigma-backend-secops`.
     decimal point and no fraction, such as `12345678901234567890.0`, reaches the backend as pySigma's whole number
     (12345678901234567168) and isn't rejected; the documentation says to quote an equality value. A comparison
     threshold written this way can't be quoted, so it must be a number a floating-point number holds exactly;
-  - a wildcard (including `contains`, `startswith` and `endswith`), `|re`, `|cidr`, boolean or field reference value
-    on a numeric field raises `SigmaFeatureNotSupportedByBackendError`.
+  - a wildcard (including `contains`, `startswith` and `endswith`, but not a value of only `*`, #187), `|re`, `|cidr`,
+    boolean or field reference value on a numeric field raises `SigmaFeatureNotSupportedByBackendError`.
 
   On SigmaHQ's `rules/` directory at commit 9688134, 72 conversions change (36 rules, in both output formats). In 10
   rules a list of ports on `target.port` is written as `=` or `!=` comparisons instead of regular expressions. 26 rules
@@ -408,8 +413,8 @@ by AttackIQ as `pysigma-backend-secops`.
     it is true (#55); other boolean fields weren't checked. `|exists: true` doesn't match a field set to `false`;
   - a list of values is written as `=` conditions joined with OR (AND under `not`);
   - any other value raises `SigmaFeatureNotSupportedByBackendError`: a number (including `0` and `1`), another
-    string, a wildcard, `|re`, `|cidr`, a comparison, a field reference, or a spelling of `true` or `false` that
-    isn't plain ASCII.
+    string, a wildcard (but not a value of only `*`, #187), `|re`, `|cidr`, a comparison, a field reference, or a
+    spelling of `true` or `false` that isn't plain ASCII.
 
   No rule in SigmaHQ's `rules/` directory at commit 9688134 reaches a boolean field, so no conversion there changes.
 - The `default` output format wrote `() AND (query)`, which isn't valid UDM search, for a rule with no event type, such
@@ -497,7 +502,7 @@ by AttackIQ as `pysigma-backend-secops`.
     ([#35](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/35));
   - several values were written as the empty regular expression `//`, which starts a comment in UDM search and
     YARA-L: a value of two or more `*` wildcards, an empty `|re` pattern, and an empty string or a value of only `*`
-    wildcards in a negated list. Now a value of only `*` wildcards is written as `/^/`, as a single `*` already was;
+    wildcards in a negated list. Now a value of only `*` wildcards means that the field is set (#187);
     an empty `|re` pattern raises `SigmaFeatureNotSupportedByBackendError` (with a flag, `|re|i: ''` is written as
     `/(?i)/` and still converts); and an empty string in a negated list is
     written as `/^$/`. Five SigmaHQ rules with an empty string in a negated list are affected

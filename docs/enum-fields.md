@@ -22,7 +22,8 @@ front of the field name.
 - A value is compared with the names ignoring case, so `tcp` is written as `"TCP"`. With the `cased` modifier it must
   equal a name exactly. Without `cased`, a value that contains a character outside ASCII is an error: case is
   ignored only for ASCII text, so look-alikes such as the Kelvin sign (which lower-cases to `k`) match no name.
-- Wildcards and `contains`, `startswith` and `endswith` match every name the pattern matches, in the same way.
+- Wildcards and `contains`, `startswith` and `endswith` match every name the pattern matches, in the same way. A
+  value of only `*` means that [the field is set](usage.md#testing-whether-a-field-is-set).
 - A `|re` pattern matches every name it finds a match in anywhere in the name, case-sensitively unless it has the `i`
   flag. The pattern runs on pySigma's RE2 engine, the same one pySigma uses to check rule patterns by default, and its
   flags mean what they mean in RE2: `i` follows RE2's Unicode case folding, so the ASCII-only rule above doesn't apply.
@@ -37,8 +38,8 @@ front of the field name.
   checked on a tenant; the backend uses each enum field's first name in the bundled schema the same way. So:
   - `null` and an empty string write `field = "FIRST"`, and `|exists: true` writes `field != "FIRST"` (`false` writes
     `field = "FIRST"`), where `FIRST` is the field's first name;
-  - a wildcard or `|re` pattern that also matches the empty string (such as `*`, `|contains: ''`, `.*` or `^$`)
-    matches the first name too, so `*` writes every name once, and `^$` writes only `field = "FIRST"`.
+  - a `|re` pattern that also matches the empty string matches the first name too, so `.*` writes every name once,
+    and `^$` writes only `field = "FIRST"`.
 - These are errors (`SigmaFeatureNotSupportedByBackendError`): a value that
   matches none of the field's names, and a number, comparison (`|lt`, `|gt` and so on), boolean, `|cidr` or field
   reference value. The one exception is a boolean on `network.direction`, which Sysmon's `Initiated` field maps to

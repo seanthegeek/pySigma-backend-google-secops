@@ -207,6 +207,10 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
     "empty string": ("DestinationPort: ''", _is(INT32, "0")),
     "exists false": ("DestinationPort|exists: false", _is(INT32, "0")),
     "exists true": ("DestinationPort|exists: true", (f"{INT32} != 0", f"{INT32} = 0")),
+    # "*" alone means that the field is set (#187).
+    "star": ("DestinationPort: '*'", (f"{INT32} != 0", f"{INT32} = 0")),
+    "contains empty string": ("DestinationPort|contains: ''", (f"{INT32} != 0", f"{INT32} = 0")),
+    "star on a float field": (f"{FLOAT}: '*'", (f"{ANY}{FLOAT} != 0", f"{ALL}{FLOAT} = 0")),
     "null on a float field": ("security_result.risk_score: null", (f"{ALL}{FLOAT} = 0", f"{ANY}{FLOAT} != 0")),
     # An expansion is written value by value; |windash leaves a value without a dash as it is.
     "windash": ("DestinationPort|windash: '443'", _is(INT32, "443")),
@@ -542,6 +546,7 @@ REJECTED: dict[str, tuple[str, str]] = {
     ),
     # Wildcards, including contains, startswith and endswith.
     "wildcard": ("DestinationPort: '44*'", _wildcards("44*")),
+    "any text": ("DestinationPort: '?*'", _wildcards("?*")),
     "single-character wildcard": ("DestinationPort: '44?'", _wildcards("44?")),
     "contains": ("DestinationPort|contains: '44'", _wildcards("*44*")),
     "startswith": ("DestinationPort|startswith: '44'", _wildcards("44*")),

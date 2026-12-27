@@ -267,8 +267,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     - A negated `_AllOf` is refused by `_check_negatable`, because `all` applies to one comparison and not to an OR of
       two. A double negation isn't, because nothing is negated in the end.
     - Each member of a grouped alias decides for itself.
-    - A negated condition that an empty value also matches (`'*'`, a `|re` that matches the empty string, an explicit
-      0, `false` or first enum name) is written like any other negated condition, with no special case. "Sources of
+    - A negated condition that an empty value also matches (a `|re` that matches the empty string, an explicit 0,
+      `false` or first enum name) is written like any other negated condition, with no special case. "Sources of
       truth" says what is known about these conditions on an event where the field isn't set.
     - These write the bare name of a repeated field on purpose, so one value at a time is tested: an `_AllOf`
       (`(field < 5 AND field != 0)`), whose two comparisons must be about the same value; the correlation lines in
@@ -280,18 +280,18 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       (`tests/random_rules.py`) through `tests/query_oracle.py`, whose events can hold lists, and compares what the
       query finds with what the rule means. `tests/repeated_fields.py` lists the repeated fields the tests use by hand,
       so the tests don't take them from the schema.
-  - Enum fields: `_field_condition` sends a condition on a field whose type in the UDM schema is an enum (looked up
-    with `value_type`) to `_enum_condition`, which never writes a regular expression or `nocase`. It matches the
-    rule's value against the field's enum names and writes each matching name as `field = "NAME"`, in the schema's
-    order, in parentheses joined with OR when there are several. A value list on an enum field is kept off the list
-    writers by the `decide_convert_condition_as_in_expression` override, so each value comes back through
-    `_enum_condition`. An expansion (`|windash`, `|base64offset`) isn't sent there itself: `_field_written` writes it as
-    an OR of its values, and each value comes back through `_enum_condition`. A query expression keeps pySigma's writer.
-    `""` is never written on an enum field: `null`, an empty string and `|exists` compare with the field's first name
-    in the schema, and a pattern that also matches the empty string matches that first name too, because the backend
-    treats an unset enum field as holding its first name. That rests on a tenant check of `network.ip_protocol` only
-    (#55: `= ""` doesn't compile, and `= "UNKNOWN_IP_PROTOCOL"` finds events with no protocol) and on Google's pages,
-    quoted in `_enum_condition`'s docstring.
+  - Enum fields: `_field_condition` sends a condition on a field whose type in the UDM schema is an enum (looked up with
+    `value_type`) to `_enum_condition`, which never writes a regular expression or `nocase`. It matches the rule's value
+    against the field's enum names and writes each matching name as `field = "NAME"`, in the schema's order, in
+    parentheses joined with OR when there are several. A value list on an enum field is kept off the list writers by the
+    `decide_convert_condition_as_in_expression` override, so each value comes back through `_enum_condition`. An
+    expansion (`|windash`, `|base64offset`) isn't sent there itself: `_field_written` writes it as an OR of its values,
+    and each value comes back through `_enum_condition`. A query expression keeps pySigma's writer. `""` is never
+    written on an enum field: `null`, an empty string and `|exists` compare with the field's first name in the schema,
+    and a `|re` pattern that also matches the empty string matches that first name too, because the backend treats an
+    unset enum field as holding its first name. That rests on a tenant check of `network.ip_protocol` only (#55: `= ""`
+    doesn't compile, and `= "UNKNOWN_IP_PROTOCOL"` finds events with no protocol) and on Google's pages, quoted in
+    `_enum_condition`'s docstring.
   - Numeric fields: `_field_condition` sends a condition on a field whose type in the UDM schema is `int32`,
     `int64`, `uint32`, `uint64`, `float` or `double` to `_number_condition`, which writes
     `field <operator> <number>` in plain decimal digits, never quoted, a regular expression or `nocase`: SecOps
@@ -336,8 +336,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     - pySigma's own method, which it asks first, says no (its text is the same in 2.4.1 and 2.5.0). With this backend's
       settings that is an AND, such as `|all` gives (`convert_and_as_in` is false); parts that aren't all conditions on
       one and the same field; or a value that isn't a string or a number, such as `null`, a `|re` pattern, a `|cidr`
-      value, `|exists`, an expansion or a query expression. Strings with wildcards are allowed
-      (`in_expressions_allow_wildcards`);
+      value, `|exists` (which `*` alone is by then, see `output_format_processing_pipeline` below), an expansion or a
+      query expression. Strings with other wildcards are allowed (`in_expressions_allow_wildcards`);
     - a value is a timestamp part, which is then rejected;
     - some values are `|cased` and some aren't, a number counting as not cased (#29). One regular expression has one
       case rule, so each value keeps its own by itself. Inline `(?i:...)` groups aren't used, because no tenant check
@@ -392,8 +392,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `((t1) OR (t2))` and still can't be negated. `_list_written` is the one place a value list is written: on an
     alias in YARA-L each member gets its own list, joined with OR, and negated each member's negated list joined with
     AND. "Value lists" above says which lists are written value by value instead; in those, each value has the
-    form it has alone on the alias. A value made only of `*` stays in the list as `^`, which gives the same matches
-    as the value alone because OR distributes over the members. None of these texts has an OR outside parentheses.
+    form it has alone on the alias. None of these texts has an OR outside parentheses.
     A negated every-form inside an OR gets a second pair of parentheses from `_or_written`, as a negated `_AllOf` does.
   - Hash routing (#110): on the alias `hash`, `_member_fields` sends a value only to the members for its algorithm
     (`_hash_value_algorithm`): the one the pipeline recorded (`hash_algorithm` in `hashes.py`), or for a string of
@@ -408,11 +407,19 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     value lists (Google's reference list syntax page documents `in %data_table_name.column_name`, and
     `in regex %table.column` for regular expressions); the backend doesn't write such a lookup (#155). The default
     format has no check.
-  - `output_format_processing_pipeline` has a pipeline for each format. Each starts with `DropEmptyTextTransformation`,
-    so in these pipelines that step runs after every step of the backend's and the caller's pipelines; `yara_l` adds the
-    YARA-L pipeline's own steps after it. An empty part left by a step added after it in an output format pipeline isn't
-    covered, a pipeline put in the table in place of one of these has the drop step only if it includes it, and a value
-    built in Python and given to a writer method without a pipeline isn't covered either.
+  - `output_format_processing_pipeline` has a pipeline for each format. Each starts with `DropEmptyTextTransformation`
+    and then `StarToExistsTransformation`, so in these pipelines both run after every step of the backend's and the
+    caller's pipelines; `yara_l` adds the YARA-L pipeline's own steps after them. An empty part or a `*` left by a step
+    added after them in an output format pipeline isn't covered, a pipeline put in the table in place of one of these
+    has the two steps only if it includes them, and a value built in Python and given to a writer method without a
+    pipeline isn't covered either.
+    - `StarToExistsTransformation` (#187) is the only place that gives `*` alone (a string of only `*`: `'*'`, `'**'`,
+      `|contains: ''`, `|cased` or not) its meaning: it replaces the value with `|exists: true`, also inside an
+      expansion. So the writers never see `*` alone from a rule. It leaves keywords and `|re` patterns alone. Steps
+      before it see the `*`: Sysmon's registry `EventType` and `Hashes: 'MD5=*'` stay errors. `to_dict()` still gives
+      the `*`: the step leaves `original_value` alone, and the new value (`_ExistsFromStar`, a `SigmaExists`) is itself
+      saved as the text it replaced, because another step may copy the item's values into `original_value`, for example
+      one that changes another value of the item when the rule is converted again.
     The class attribute is a plain table, read whenever a pipeline is built: at each `convert()`, and in
     `convert_rule()` and `convert_correlation_rule()` when there is no pipeline yet, when the kept one is for another
     format, and at each call from a conversion callback. So a step appended to one of its pipelines, a pipeline assigned
@@ -485,8 +492,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      the six integrity level names and seven `S-1-16-` SIDs into the number UDM stores, ignoring case
      (`ConvertIntegrityLevelTransformation`, using `integrity_level_rids` in `mappings.py`), and writes names, SIDs,
      numbers and strings of plain digits that stand for the same number once (an exact whole number only; a float
-     is never merged). `''`, `null`, `|exists` and comparisons go on to the numeric writer and are never merged; any
-     other string is an error;
+     is never merged). `''`, `*` alone, `null`, `|exists` and comparisons are passed on and are never merged; any other
+     string is an error;
   9. on `network.dns.questions.type` only (`record_type`, or the UDM field written directly), turns DNS record type
      names from IANA's registry into their numbers, ignoring case (`ConvertDnsRecordTypeTransformation`, using
      `dns_record_types` in `mappings.py`, #98). It handles other values as step 8 does, because both are subclasses of
@@ -526,7 +533,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
 - `sigma/pipelines/secops/`:
   - `transformations.py`: the pipeline's transformations, among them `DropEmptyTextTransformation`, which removes
     empty text parts from string values (also inside `|windash` and `|base64offset` expansions) and keeps the value's
-    type and recorded hash algorithm;
+    type and recorded hash algorithm, and `StarToExistsTransformation`, which replaces `*` alone with `|exists: true`;
   - `postprocessing.py`: the `metadata.event_type` prefix and the YARA-L rule: the rule name built by `_rule_name`,
     the `meta:` block, each line written by `_meta_line`, and the sections after it, laid out by `yara_l_sections.py`.
     `_grouped_predicates` splits the event-type condition from the query, rejecting a third part or a first part that
@@ -723,20 +730,18 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `AND` or `OR`; in UDM search `NOT` binds tighter than `AND` and `OR` (it applies only to the next comparison
     unless that group is in parentheses), as the YARA-L expressions page says for `not`; and `!=` with an unquoted
     number (`target.port != 80`) works in both formats. The backend still puts the negated call in parentheses.
-- **A value list on a string field is one regular expression whose values are each anchored and escaped as they
-  are alone:** `convert_value_for_in_expression` writes each value through `_regex_body` and `_anchored`, so
-  `EventID: [4624, 4625]` on `metadata.product_event_type` becomes `/^4624$|^4625$/ nocase`, which doesn't match
-  14624, and an endswith list keeps its `$`
-  ([#28](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/28),
-  [#18](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/18)). An empty string is `^$` and a value
-  of only `*` is `^`. A list of `|cased` values has no `nocase`. Some lists are written value by value instead, such as
-  one that mixes `|cased` and other values, or one with an empty string on a grouped alias or, in YARA-L, on a field
-  that can hold several values
-  ([#29](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/29),
+- **A value list on a string field is one regular expression whose values are each anchored and escaped as they are
+  alone:** `convert_value_for_in_expression` writes each value through `_regex_body` and `_anchored`, so
+  `EventID: [4624, 4625]` on `metadata.product_event_type` becomes `/^4624$|^4625$/ nocase`, which doesn't match 14624,
+  and an endswith list keeps its `$` ([#28](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/28),
+  [#18](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/18)). An empty string is `^$`. A list of
+  `|cased` values has no `nocase`. Some lists are written value by value instead, such as one that mixes `|cased` and
+  other values, one with `*` alone, or one with an empty string on a grouped alias or, in YARA-L, on a field that can
+  hold several values ([#29](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/29),
   [#161](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/161); see "Value lists" under
-  Architecture). `tests/test_value_lists.py` checks each list shape against the OR of its values on sample
-  events, and `tests/test_value_list_values.py` the `|cased`, empty and rejected values. On a numeric field a list is
-  written as one `=` comparison per value instead (see "Numeric fields" under Architecture), which fixed
+  Architecture). `tests/test_value_lists.py` checks each list shape against the OR of its values on sample events, and
+  `tests/test_value_list_values.py` the `|cased`, empty and rejected values. On a numeric field a list is written as one
+  `=` comparison per value instead (see "Numeric fields" under Architecture), which fixed
   [AttackIQ#10](https://github.com/AttackIQ/pySigma-backend-secops/issues/10).
 - **YARA-L's section keyword is `condition:`** (singular), per Google's YARA-L 2.0 syntax documentation.
 
@@ -1069,8 +1074,9 @@ These rules come from bugs that reviews found in this package.
   every other value type (it raises `NotImplementedError`, which `convert()` reports as a
   `SigmaFeatureNotSupportedByBackendError`); it once rejected only expansions, and keywords with `|lt`,
   `|fieldref` or `null` reached sigma-cli as a bare `TypeError`. `tests/test_negation.py` builds a keyword of every
-  `SigmaType` subclass the installed pySigma has, and `test_every_value_type_has_a_keyword_case` fails for a type
-  that has no case yet, so a new type is noticed but someone still has to add its case.
+  `SigmaType` subclass that the installed pySigma and this package have, and
+  `test_every_value_type_has_a_keyword_case` fails for a type that has no case yet, so a new type is noticed but
+  someone still has to add its case.
 - **Before writing that a code path puts no rule text into the output, trace the value through the parser that
   made it.** CIDR values looked like they wrote no text from the rule, but Python's `ipaddress` keeps an IPv6 scope
   ID (`%...`) of almost any characters in `str(network)` (#38).

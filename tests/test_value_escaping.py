@@ -160,22 +160,22 @@ CASES = [
         r'target.process.command_line != "a*b?\\" nocase',
         id="literal-wildcard-characters",
     ),
-    # #36: an all-wildcard value was written as the comment "//".
+    # #36: an all-wildcard value was written as the comment "//". It means that the field is set (#187).
     pytest.param(
         {"sel": {"CommandLine": "**"}},
-        "target.process.command_line = /^/ nocase",
-        "target.process.command_line != /^/ nocase",
+        'target.process.command_line != ""',
+        'target.process.command_line = ""',
         id="36-all-wildcards",
     ),
     pytest.param(
         {"sel": {"CommandLine": "*"}},
-        "target.process.command_line = /^/ nocase",
-        "target.process.command_line != /^/ nocase",
+        'target.process.command_line != ""',
+        'target.process.command_line = ""',
         id="36-one-wildcard",
     ),
     # #36: in a negated list each value gets its own regex, so an empty string or a value of
-    # only "*" wildcards was written as "//". An empty string is "^$" and a value of only "*"
-    # wildcards is "^", in the positive list too (#18, #28).
+    # only "*" wildcards was written as "//". An empty string is "^$", in the positive list too (#18, #28), and a
+    # value of only "*" wildcards gets a condition of its own (#187).
     pytest.param(
         {"sel": {"CommandLine": ["-", ""]}},
         "target.process.command_line = /^-$|^$/ nocase",
@@ -184,8 +184,8 @@ CASES = [
     ),
     pytest.param(
         {"sel": {"CommandLine": ["*", "x"]}},
-        "target.process.command_line = /^|^x$/ nocase",
-        "(target.process.command_line != /^/ nocase AND target.process.command_line != /^x$/ nocase)",
+        '(target.process.command_line != "" OR target.process.command_line = "x" nocase)',
+        'target.process.command_line = "" AND target.process.command_line != "x" nocase',
         id="36-all-wildcard-in-list",
     ),
     # #27: |re values keep their backslashes. A / or " is escaped only when no backslash already escapes it.

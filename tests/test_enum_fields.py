@@ -115,6 +115,8 @@ ALL_PROTOCOLS = (
     "VRRP",
 )
 
+SET = (f'{PROTOCOL} != "UNKNOWN_IP_PROTOCOL"', f'{PROTOCOL} = "UNKNOWN_IP_PROTOCOL"')
+
 # The sel section, and the text written for sel and for not sel.
 WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
     # A plain value matches the name that equals it ignoring case (#77).
@@ -130,13 +132,15 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
     "contains": ("Protocol|contains: p", _one_of(PROTOCOL, *(name for name in ALL_PROTOCOLS if name != "GRE"))),
     "single-character wildcard": ("Protocol: 'icmp?'", _one_of(PROTOCOL, "ICMP6")),
     "cased wildcard": ("Protocol|cased|startswith: IC", _one_of(PROTOCOL, "ICMP", "ICMP6")),
-    # A pattern that matches every name is accepted (decision D3). The backend never writes "" on an enum field: it
+    # A |re pattern that matches every name is accepted (decision D3). The backend never writes "" on an enum field: it
     # treats an unset enum field as holding its first name (only network.ip_protocol was checked on a tenant, #55),
     # so a pattern that matches the empty string matches the first name too, in the schema's order and only once.
-    "wildcard matching everything": ("Protocol: '*'", _one_of(PROTOCOL, *ALL_PROTOCOLS)),
-    "contains empty string": ("Protocol|contains: ''", _one_of(PROTOCOL, *ALL_PROTOCOLS)),
     "re matching everything": ("Protocol|re: '.*'", _one_of(PROTOCOL, *ALL_PROTOCOLS)),
-    "cased wildcard matching everything": ("Protocol|cased: '*'", _one_of(PROTOCOL, *ALL_PROTOCOLS)),
+    # "*" alone means that the field is set (#187). A wildcard value that needs a character matches every name.
+    "star": ("Protocol: '*'", SET),
+    "contains empty string": ("Protocol|contains: ''", SET),
+    "cased star": ("Protocol|cased: '*'", SET),
+    "wildcard matching every name": ("Protocol: '?*'", _one_of(PROTOCOL, *ALL_PROTOCOLS)),
     # A pattern that matches only the empty string writes the first name alone.
     "re matching only the empty string": ("Protocol|re: '^$'", _one_of(PROTOCOL, "UNKNOWN_IP_PROTOCOL")),
     # The first name comes first, in the schema's order, though the pattern names TCP first.
@@ -197,7 +201,7 @@ WRITTEN: dict[str, tuple[str, tuple[str, str]]] = {
     "cased empty string": ("Protocol|cased: ''", _one_of(PROTOCOL, "UNKNOWN_IP_PROTOCOL")),
     "exists true": (
         "Protocol|exists: true",
-        (f'{PROTOCOL} != "UNKNOWN_IP_PROTOCOL"', f'{PROTOCOL} = "UNKNOWN_IP_PROTOCOL"'),
+        SET,
     ),
     "exists false": ("Protocol|exists: false", _one_of(PROTOCOL, "UNKNOWN_IP_PROTOCOL")),
     "null on another enum field": ("Initiated: null", _one_of(DIRECTION, "UNKNOWN_DIRECTION")),

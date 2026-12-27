@@ -78,10 +78,10 @@ def _item(rng: random.Random) -> tuple[str, Any]:
     ]
     choices: list[tuple[str, Callable[[], Any]]]
     if field in ("network.is_proxy", "security_result.verdict_info.pwn"):
-        choices = [("", lambda: rng.choice([True, False, "true", "false"]))]
+        choices = [("", lambda: rng.choice([True, False, "true", "false", "*"]))]
     elif field in ("target.port", "network.dns.questions.type"):
         choices = [
-            ("", lambda: rng.choice([0, 1, 5, "5", 6])),
+            ("", lambda: rng.choice([0, 1, 5, "5", 6, "*"])),
             ("|lt", lambda: rng.choice([5, 6])),
             ("|lte", lambda: rng.choice([1, 5])),
             ("|gt", lambda: rng.choice([0, 1, 5])),
@@ -95,7 +95,7 @@ def _item(rng: random.Random) -> tuple[str, Any]:
     elif field in ("user", "namespace") or field not in ALIASES and {**ONE_VALUE, **SEVERAL_VALUES}[field] is TEXTS:
         choices = [
             ("", lambda: rng.choice(["a", "ab", "x", "a*", "*b", "?a", "*", 5])),
-            ("|cased", lambda: rng.choice(["a", "A", "a*", ""])),
+            ("|cased", lambda: rng.choice(["a", "A", "a*", "", "**"])),
             ("|contains", lambda: rng.choice(["a", "b", ""])),
             ("|startswith", lambda: "a"),
             ("|windash", lambda: "-a"),
@@ -200,7 +200,8 @@ def compare_rule(rule: dict[str, Any], rng: random.Random, output_format: str, e
         return "refused"
     line = _line(converted, output_format)
     query = compile_query(line)
-    [parsed] = collection.rules
+    # A tree of the rule as it is written: the pipelines change the values of the one that was converted.
+    [parsed] = SigmaCollection.from_dicts([rule]).rules
     assert isinstance(parsed, SigmaRule)
     tree = parsed.detection.parsed_condition[0].parsed
     if output_format == "yara_l":

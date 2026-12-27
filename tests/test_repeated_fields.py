@@ -24,6 +24,7 @@ from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 from sigma.pipelines.secops import secops_udm_pipeline
+from sigma.pipelines.secops.transformations import _ExistsFromStar
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import QueryExpressionPlaceholderTransformation
 from sigma.rule import SigmaRule
@@ -88,7 +89,7 @@ TEXT_SHAPES: dict[str, tuple[str, str, str]] = {
     "string": ("{f}: abc", '{y}{f} = "abc" nocase', '{a}{f} != "abc" nocase'),
     "cased": ("{f}|cased: Abc", '{y}{f} = "Abc"', '{a}{f} != "Abc"'),
     "wildcard": ("{f}|contains: abc", "{y}{f} = /abc/ nocase", "{a}{f} != /abc/ nocase"),
-    "only a wildcard": ("{f}: '*'", "{y}{f} = /^/ nocase", "{a}{f} != /^/ nocase"),
+    "only a wildcard": ("{f}: '*'", '{y}{f} != ""', '{a}{f} = ""'),
     "re": ("{f}|re: 'a.c'", "{y}{f} = /a.c/", "{a}{f} != /a.c/"),
     "number": ("{f}: 5", '{y}{f} = "5" nocase', '{a}{f} != "5" nocase'),
     "neq": ("{f}|neq: abc", '{a}{f} != "abc" nocase', '{y}{f} = "abc" nocase'),
@@ -489,6 +490,7 @@ EVERY_TYPE: dict[type, dict[str, list[str]]] = {
     },
     SigmaNull: {f"{field}: null": [] for field in (REPEATED, ENUM, NUMBER, BOOL, "ip")},
     SigmaExists: {f"{field}|exists: true": [] for field in (REPEATED, ENUM, NUMBER, BOOL, "ip")},
+    _ExistsFromStar: {f"{field}: '*'": [] for field in (REPEATED, ENUM, NUMBER, BOOL, "ip")},
     SigmaExpansion: {f"{REPEATED}|windash: '-a'": [], "ip|windash: '-a'": []},
     SigmaQueryExpression: {f"{REPEATED}|expand: '%list%'": [f"$event1.{REPEATED}"]},
 }
@@ -625,6 +627,7 @@ MEANING: dict[str, tuple[list[str], list[Scalar]]] = {
             "{f}|exists: false",
             "{f}: '*'",
             "{f}: [10.0.0.1, 192.168.0.1]",
+            "{f}: ['*', 10.0.0.1]",
             "{f}: ['', 10.0.0.1]",
             "{f}: [null, 10.0.0.1]",
             "{f}|re: '^(192.168.0.1)?$'",
@@ -636,10 +639,10 @@ MEANING: dict[str, tuple[list[str], list[Scalar]]] = {
         ["UNKNOWN_ACTION", "ALLOW", "ALLOW_WITH_MODIFICATION", "BLOCK"],
     ),
     NUMBER: (
-        ["{f}: 5", "{f}: 0", "{f}: null", "{f}|exists: true", "{f}|gt: 5", "{f}|gte: 0", "{f}: [5, 6]"],
+        ["{f}: 5", "{f}: 0", "{f}: null", "{f}|exists: true", "{f}: '*'", "{f}|gt: 5", "{f}|gte: 0", "{f}: [5, 6]"],
         [0, 4, 5, 6],
     ),
-    BOOL: (["{f}: true", "{f}: false", "{f}: null", "{f}|exists: true"], [False, True]),
+    BOOL: (["{f}: true", "{f}: false", "{f}: null", "{f}|exists: true", "{f}: '*'"], [False, True]),
 }
 MEANING_CASES = [(field, sel.replace("{f}", field)) for field, (sels, _) in MEANING.items() for sel in sels]
 CONDITIONS = ["sel", "not sel", "not not sel", "other and not sel", "other or not sel", "not (sel or other)"]
@@ -648,7 +651,8 @@ CONDITIONS = ["sel", "not sel", "not not sel", "other and not sel", "other or no
 def _tree_and_line(sel: str, condition: str) -> tuple[Any, str]:
     rules = SigmaCollection.from_yaml(RULE.format(sel=sel, condition=condition))
     [converted] = SecOpsBackend(secops_udm_pipeline()).convert(rules, "yara_l")
-    rule = rules.rules[0]
+    # A tree of the rule as it is written: the pipelines change the values of the one that was converted.
+    rule = SigmaCollection.from_yaml(RULE.format(sel=sel, condition=condition)).rules[0]
     assert isinstance(rule, SigmaRule)
     line = converted.split("\n  events:\n    ")[1].split("\n\n  condition:")[0]
     return rule.detection.parsed_condition[0].parsed, line
@@ -691,10 +695,8 @@ def test_which_conditions_depend_on_how_any_and_all_read_a_field_that_isnt_set()
             if compile_query(line)(event) != compile_query(line, unset_is_empty=True)(event):
                 differ.add(f"{condition} {sel}")
     matched_by_the_zero_value = [
-        f"{REPEATED}: '*'",
         f"{REPEATED}|re: '^(192.168.0.1)?$'",
         f"{ENUM}: UNKNOWN_ACTION",
-        f"{ENUM}: '*'",
         f"{NUMBER}: 0",
         f"{BOOL}: false",
     ]

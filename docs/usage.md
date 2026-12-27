@@ -223,6 +223,27 @@ The SecOps backend supports the following output formats. Choose one with sigma-
 - `default`: Google SecOps UDM search queries. This is what you get without `-f` or `output_format`.
 - `yara_l`: YARA-L 2.0 rules (in beta).
 
+## Testing whether a field is set
+
+A value that is only `*` means that the field is set, on every field a condition can use and in both output formats
+([#187](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/187)). It gives the same query as
+`|exists: true`, and under `not` the same query as `|exists: true` under `not`:
+
+| Rule | Query (`prepend_metadata=False`) | The same under `not` |
+| --- | --- | --- |
+| `principal.hostname: '*'` | `principal.hostname != ""` | `principal.hostname = ""` |
+| `network.direction: '*'` | `network.direction != "UNKNOWN_DIRECTION"` | `network.direction = "UNKNOWN_DIRECTION"` |
+| `target.port: '*'` | `target.port != 0` | `target.port = 0` |
+| `network.is_proxy: '*'` | `network.is_proxy = true` | `network.is_proxy = false` |
+
+- `'**'`, `|contains: ''` and a `|cased` value of only `*` mean the same. In a list, such a value is a condition of
+  its own.
+- A query can't tell a field that isn't set from one that holds an empty string, 0, `false` or the first name of an
+  enum's list, so `'*'` doesn't find events with those values.
+- A `|re` pattern that matches any text, such as `.*`, is still written as a pattern. To find events where a field
+  isn't set, use `null`.
+- On Sysmon's registry field [`EventType`](field-values.md#sysmon-eventtype-values), any wildcard is an error.
+
 ## Fields that can hold several values
 
 Some UDM fields can hold several values in one event, such as `target.ip`, or `network.dns.questions.name`, because an
@@ -245,7 +266,7 @@ conditions with these words look at the whole list
 | `\|cidr: 10.0.0.0/8` | `net.ip_in_range_cidr(any $event1.target.ip, "10.0.0.0/8")` |
 | `\|cidr: 10.0.0.0/8` under `not` | `(NOT net.ip_in_range_cidr(any $event1.target.ip, "10.0.0.0/8"))` |
 | `null` | `all $event1.target.ip = ""` |
-| `null` under `not`, or `\|exists: true` | `any $event1.target.ip != ""` |
+| `null` under `not`, `\|exists: true` or `*` | `any $event1.target.ip != ""` |
 
 - Different values can meet the conditions of a rule. That includes conditions on two fields of one list entry, such as
   the name and the type of a DNS question: a rule with both also finds an event in which one question has the name and
