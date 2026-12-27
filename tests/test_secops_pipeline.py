@@ -104,7 +104,7 @@ def test_add_metadata_postprocessing(secops_pipeline):
 
     # Check if metadata is added to the rule
     assert "event_types" in rule.custom_attributes
-    assert rule.custom_attributes["event_types"] == {"PROCESS_LAUNCH"}
+    assert rule.custom_attributes["event_types"] == ["PROCESS_LAUNCH"]
 
 
 def test_convert_enum_values(secops_pipeline):
@@ -220,7 +220,7 @@ def test_set_event_type_from_event_id_transformation(secops_pipeline):
 
     secops_pipeline.apply(rule)
 
-    assert rule.custom_attributes["event_types"] == {"PROCESS_LAUNCH"}
+    assert rule.custom_attributes["event_types"] == ["PROCESS_LAUNCH"]
 
 
 def test_set_event_type_already_set(secops_pipeline):
@@ -241,7 +241,7 @@ def test_set_event_type_already_set(secops_pipeline):
 
     secops_pipeline.apply(rule)
 
-    assert rule.custom_attributes["event_types"] == {"PROCESS_UNCATEGORIZED"}
+    assert rule.custom_attributes["event_types"] == ["PROCESS_UNCATEGORIZED"]
 
 
 def test_hash_field_common_field_mappings(secops_pipeline):

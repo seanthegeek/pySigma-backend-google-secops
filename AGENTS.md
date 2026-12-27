@@ -473,7 +473,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      (`SetRuleEventSourceTransformation`, using `resolve_event_types` and `resolve_field_groups` in
      `event_types.py`). A registry rename rule gets the `registry_rename` group in front, which maps
      `TargetObject`, the old name, to `src.registry.registry_key` (`add_registry_rename_group`, #68, #69). Which rules
-     those are is under [Registry renames](docs/field-mappings.md#registry-renames);
+     those are is under [Registry renames](docs/field-mappings.md#registry-renames). The step stores the types in the
+     rule's `event_types` custom attribute as a sorted list, and removes it when there are none (#189). `to_dict()`
+     saves it, and converting the saved rule reads it as the rule's own value: a filter that came from event IDs
+     would otherwise be lost, because the field mappings have renamed `EventID` by then;
   4. for a rule with the `registry` field group, replaces the values of Sysmon's `EventType` field (`SetValue`,
      `CreateKey` and so on) with UDM event types, because the registry field mappings map `EventType` to
      `metadata.event_type` (`ConvertSysmonRegistryEventTypeTransformation`, using `sysmon_registry_event_types` in

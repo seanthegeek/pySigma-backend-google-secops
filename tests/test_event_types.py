@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
@@ -19,6 +20,7 @@ from sigma.pipelines.secops.postprocessing import PrependMetadataPostprocessingT
 from sigma.pipelines.secops.secops import udm_schema
 from sigma.processing.pipeline import ProcessingPipeline
 from sigma.rule import SigmaRule
+from tests.correlation_helpers import LOGIN, collection, correlation, correlation_of
 
 RULE = """
 title: t
@@ -403,9 +405,10 @@ def test_event_types_frozenset_value_is_checked():
     )
 
 
-def test_event_types_empty_set_is_rejected():
+@pytest.mark.parametrize("empty", [set(), []])
+def test_event_types_empty_value_is_rejected(empty):
     rule = SigmaRule.from_yaml(RULE.format(event_types="PROCESS_LAUNCH"))
-    rule.custom_attributes["event_types"] = set()
+    rule.custom_attributes["event_types"] = empty
     with pytest.raises(SigmaTransformationError) as excinfo:
         SecOpsBackend(secops_udm_pipeline()).convert_rule(rule)
     assert str(excinfo.value) == "event_types must not be empty"
@@ -459,13 +462,22 @@ def test_internal_copy_is_not_in_to_dict_or_custom_attributes():
     assert "_secops_own_event_types" not in rule.custom_attributes
     assert "_secops_own_event_types" not in after
     assert "secops_rule_own_event_types" not in after
-    # to_dict() now shows the pipeline's derived set (as before this change) and nothing else.
+    # to_dict() shows the event types the pipeline stored and nothing else new.
     assert {k: v for k, v in after.items() if k != "event_types"} == {
         k: v for k, v in before.items() if k != "event_types"
     }
 
 
 SOURCES = {
+    "none": """
+title: t
+status: test
+logsource: {category: unknown_category}
+detection:
+    sel:
+        principal.hostname: x
+    condition: sel
+""",
     "own": RULE.format(event_types="[PROCESS_LAUNCH, NETWORK_CONNECTION]"),
     "logsource": """
 title: t
@@ -639,3 +651,98 @@ def test_a_typed_rule_still_gets_its_prefix(output_format):
         ],
     }[output_format]
     assert _convert("PROCESS_LAUNCH", output_format) == expected
+
+
+# A converted rule is saved with `to_dict()` and converted again (#189). Each case is the rule's log source, an
+# `event_types` line of its own or none, its detection item, the saved `event_types` (None for no key), the saved
+# detection item and the query. The Windows Security event IDs are renamed by the field mappings, so a saved rule
+# keeps their filter only because it saves the types.
+SECURITY = "{product: windows, service: security}"
+PROCESS_CREATION = "{category: process_creation, product: windows}"
+UNKNOWN = "{category: unknown_category}"
+HOST = "principal.hostname: x"
+HOST_QUERY = 'principal.hostname = "x" nocase'
+SAVED_CASES = {
+    "none": (UNKNOWN, "", HOST, None, {"principal.hostname": "x"}, HOST_QUERY),
+    "null": (UNKNOWN, "event_types: null", HOST, None, {"principal.hostname": "x"}, HOST_QUERY),
+    "logsource": (
+        PROCESS_CREATION,
+        "",
+        HOST,
+        ["PROCESS_LAUNCH"],
+        {"principal.hostname": "x"},
+        'metadata.event_type = "PROCESS_LAUNCH" AND ' + HOST_QUERY,
+    ),
+    "one type from an event ID": (
+        SECURITY,
+        "",
+        "EventID: 4692",
+        ["STATUS_UPDATE"],
+        {"metadata.product_event_type": 4692},
+        'metadata.event_type = "STATUS_UPDATE" AND metadata.product_event_type = "4692" nocase',
+    ),
+    "several types from an event ID": (
+        SECURITY,
+        "",
+        "EventID: 4663",
+        ["FILE_OPEN", "PROCESS_OPEN", "REGISTRY_UNCATEGORIZED", "USER_RESOURCE_ACCESS"],
+        {"metadata.product_event_type": 4663},
+        EXPECTED_ORDER_OUTPUT,
+    ),
+    "own name": (
+        PROCESS_CREATION,
+        "event_types: NETWORK_CONNECTION",
+        HOST,
+        ["NETWORK_CONNECTION"],
+        {"principal.hostname": "x"},
+        'metadata.event_type = "NETWORK_CONNECTION" AND ' + HOST_QUERY,
+    ),
+    "own list": (
+        PROCESS_CREATION,
+        "event_types: [PROCESS_LAUNCH, NETWORK_CONNECTION, PROCESS_LAUNCH]",
+        HOST,
+        ["NETWORK_CONNECTION", "PROCESS_LAUNCH"],
+        {"principal.hostname": "x"},
+        '(metadata.event_type = "NETWORK_CONNECTION" OR metadata.event_type = "PROCESS_LAUNCH") AND ' + HOST_QUERY,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(SAVED_CASES))
+def test_a_converted_rule_can_be_saved_and_converted_again(name):
+    logsource, own, item, event_types, saved_item, query = SAVED_CASES[name]
+    rule = SigmaRule.from_yaml(
+        f"title: t\nstatus: test\n{own}\nlogsource: {logsource}\ndetection:\n  sel:\n    {item}\n  condition: sel\n"
+    )
+    assert SecOpsBackend(secops_udm_pipeline()).convert_rule(rule) == [query]
+
+    saved = rule.to_dict()
+    expected = {
+        "title": "t",
+        "status": "test",
+        "logsource": yaml.safe_load(logsource),
+        "detection": {"sel": saved_item, "condition": "sel"},
+    }
+    if event_types is not None:
+        expected["event_types"] = event_types
+    assert saved == expected
+
+    for loaded in (json.loads(json.dumps(saved)), yaml.safe_load(yaml.safe_dump(saved))):
+        assert loaded == expected
+        assert SecOpsBackend(secops_udm_pipeline()).convert_rule(SigmaRule.from_dict(loaded)) == [query]
+
+
+def test_a_converted_correlation_rule_is_saved_without_event_types():
+    rules = collection(LOGIN, correlation())
+    SecOpsBackend(secops_udm_pipeline()).convert(rules, "yara_l")
+    assert correlation_of(rules).to_dict() == {
+        "title": "Correlated",
+        "correlation": {
+            "type": "event_count",
+            "rules": ["login"],
+            "timespan": "5m",
+            "group-by": ["$event1.principal.ip"],
+            "aliases": {},
+            "condition": {"gte": 10},
+        },
+    }

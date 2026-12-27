@@ -9,6 +9,11 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Changed
 
+- The event types the pipeline stores on a converted rule (`rule.custom_attributes["event_types"]`) are a sorted
+  list, and the attribute is missing when there are none. 1.0.0 stored a Python `set`, also an empty one, so Python
+  code that expects a set needs updating. `to_dict()` saves a list or nothing, and a rule saved after a conversion
+  to the default format isn't refused for its saved `event_types` when it is converted again
+  ([#189](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/189)).
 - The README is an overview. Installation, usage, event types, field mappings, field values, enum fields, numeric
   and boolean fields, and limitations are pages under `docs/`.
 - The package is published as `pysigma-backend-google-secops`. The Python modules (`sigma.backends.secops`,
