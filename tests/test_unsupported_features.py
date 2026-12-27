@@ -16,12 +16,15 @@ import pytest
 
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
+from sigma.conditions import ConditionItem, ConditionNOT
+from sigma.conversion.state import ConversionState
 from sigma.exceptions import SigmaError, SigmaFeatureNotSupportedByBackendError
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline, QueryPostprocessingItem
 from sigma.processing.postprocessing import QueryPostprocessingTransformation
 from sigma.processing.transformations import PreprocessingTransformation, QueryExpressionPlaceholderTransformation
-from sigma.rule import SigmaRule
+from sigma.rule import SigmaDetectionItem, SigmaRule
+from sigma.types import SigmaType
 
 FORMATS = pytest.mark.parametrize("output_format", ["default", "yara_l"])
 
@@ -326,8 +329,9 @@ def test_another_exception_from_a_step_passes_through_as_pysigma_leaves_it(
     assert backend.errors == []
 
 
-# A Sigma filter kept in its own file is merged into the rule it names. When the mistake is in the filter, the error
-# names the filter's file, because the package gives the error the location of the value it rejects.
+# A Sigma filter kept in its own file is merged into the rule it names. The pipeline's checks on a detection item give
+# the error the item's location. That is the filter's file as long as no earlier step has parsed the condition, which
+# gives every item the rule file's location. No step parses it for this rule.
 FILTERED_RULE = """
 title: filtered
 id: 5013198d-c4e5-4ed5-8d0b-3f7f7e2b6f1a
@@ -378,3 +382,53 @@ def test_an_error_caused_by_a_filter_in_its_own_file_names_that_file(
     with pytest.raises(SigmaError) as excinfo:
         _backend().convert(SigmaCollection.load_ruleset([tmp_path]), output_format)
     assert str(excinfo.value) == f"{message} in {tmp_path / 'filter.yml'}"
+
+
+class UnknownValue(SigmaType):
+    """A value type that neither pySigma nor this package has."""
+
+
+@dataclass
+class PutUnknownValue(PreprocessingTransformation):
+    """A pipeline transformation that replaces the rule's value with an UnknownValue."""
+
+    def apply(self, rule: Any) -> None:
+        item = rule.detection.detections["sel"].detection_items[0]
+        assert isinstance(item, SigmaDetectionItem)
+        item.value = [UnknownValue(None)]
+
+
+@FORMATS
+@pytest.mark.parametrize("collect_errors", [False, True], ids=["raising", "collecting"])
+def test_a_value_type_the_backend_does_not_have_is_unsupported(
+    tmp_path: Path, collect_errors: bool, output_format: str
+):
+    _write(tmp_path, {"rule.yml": GOOD})
+    backend = _backend(ProcessingPipeline([ProcessingItem(PutUnknownValue())]), collect_errors=collect_errors)
+    collection = SigmaCollection.load_ruleset([tmp_path])
+    field = {"default": "target.process.command_line", "yara_l": "$event1.target.process.command_line"}[output_format]
+    expected = (
+        f"A UnknownValue value isn't supported by the SecOps backend (field {field!r}) in {tmp_path / 'rule.yml'}"
+    )
+    if collect_errors:
+        assert backend.convert(collection, output_format) == []
+        assert [(type(error), str(error)) for _, error in backend.errors] == [
+            (SigmaFeatureNotSupportedByBackendError, expected)
+        ]
+    else:
+        with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
+            backend.convert(collection, output_format)
+        assert str(excinfo.value) == expected
+        assert backend.errors == []
+
+
+class UnknownCondition(ConditionItem):
+    """A kind of condition that neither pySigma nor this package has."""
+
+
+def test_a_negated_condition_type_the_backend_does_not_have_is_unsupported():
+    # The condition tree is parsed from the rule's text during conversion, so a pipeline step has no ordinary way to put
+    # this type into it. The public writer is called directly, which doesn't use the output format or collect_errors.
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
+        _backend().convert_condition(ConditionNOT([UnknownCondition([])]), ConversionState())
+    assert str(excinfo.value) == "A negated UnknownCondition condition isn't supported by the SecOps backend"

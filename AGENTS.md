@@ -1021,8 +1021,11 @@ These apply to all Python code in the repository, including tests and `utils/`.
   - **Unsupported Sigma features:** backend and pipeline code raise `SigmaFeatureNotSupportedByBackendError` for
     what can't be expressed, never a plain `NotImplementedError`. pySigma's `collect_errors` (and so sigma-cli's
     `-s`) collects only `SigmaError`. pySigma's `convert_rule` and `convert_correlation_rule` fill in the rule's file
-    and collect the error, so the backend's overrides don't catch it and the file is named once. An error about one
-    value passes that value's location as `source=`, so a mistake in a filter kept in its own file names that file.
+    and collect the error, so the backend's overrides don't catch it and the file is named once. The pipeline's checks
+    on a detection item pass the item's location as `source=`. For a mistake in a filter kept in its own file, that
+    names the filter's file only while no earlier step has parsed the condition, because parsing gives every item the
+    rule file's location. Windows channel rules with `EventID` and registry rules with `EventType` are parsed by then.
+    The backend's own errors name the rule's file.
     A plain `NotImplementedError` from someone else's pipeline step isn't translated: it propagates, like any other
     exception.
 - **Don't catch `Exception` broadly.** Catch only the exception types there is a recovery path for. Where a broad

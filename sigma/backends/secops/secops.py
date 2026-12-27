@@ -2722,8 +2722,8 @@ class SecOpsBackend(TextQueryBackend):
         own convert_condition_query_expr. Every other value type is rejected as a keyword, because the backend has
         no way to search every field for a value. Checking for the one type the backend writes, rather than
         listing the types it rejects, means a value type that a later pySigma adds is rejected too, with the same
-        message. pySigma 2.4.1's version would instead write an expansion (such as a keyword with |windash) value by
-        value, and reject a comparison, a field reference, exists, null and other types with messages of its own.
+        message. pySigma 2.4.1's version, with this backend's settings, would refuse these keywords too, but with
+        several different messages.
         """
         if not isinstance(cond.value, SigmaQueryExpression):
             raise SigmaFeatureNotSupportedByBackendError(self._KEYWORD_ERROR)

@@ -504,7 +504,9 @@ def _value_types(root: type) -> set[type]:
 
 
 def test_every_value_type_is_listed():
-    assert _value_types(SigmaType) == {*EVERY_TYPE, *REFUSED_TYPES}
+    # Not the types that other tests define.
+    ours = {value_type for value_type in _value_types(SigmaType) if value_type.__module__.startswith("sigma.")}
+    assert ours == {*EVERY_TYPE, *REFUSED_TYPES}
 
 
 @pytest.mark.parametrize(

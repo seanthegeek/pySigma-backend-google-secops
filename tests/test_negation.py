@@ -890,6 +890,11 @@ def _all_subclasses(root: type) -> list[type]:
     return found
 
 
+def _value_types() -> list[type]:
+    """The subclasses of SigmaType that pySigma and this package define, not those that other tests define."""
+    return [t for t in _all_subclasses(SigmaType) if t.__module__.startswith("sigma.")]
+
+
 # How each Sigma value type is handled when negated: a shape in SHAPES that is written with the opposite meaning,
 # or an expected error.
 NEGATED_BY_SHAPE: dict[type, str] = {
@@ -934,7 +939,7 @@ def test_the_walker_reports_a_type_nobody_handles():
 
 def test_every_value_type_is_negated_or_rejected():
     handled = [*NEGATED_BY_SHAPE, *REJECTED, REJECTED_WHEN_NEGATED]
-    assert _not_covered(_all_subclasses(SigmaType), handled) == []
+    assert _not_covered(_value_types(), handled) == []
 
 
 @pytest.mark.parametrize("value_type", NEGATED_BY_SHAPE, ids=lambda t: t.__name__)
@@ -959,9 +964,9 @@ def test_a_value_type_without_a_negated_form_is_rejected(value_type: type, outpu
 # A keyword (a value without a field) is rejected with the backend's own message, negated or not, for every value
 # type except a query expression, which test_negated_plain_text_condition_is_rejected covers. The backend checks for
 # the one type it writes rather than listing the types it rejects. The cases below are built for every subclass of
-# SigmaType the walker finds, so a type that a later pySigma adds fails test_every_value_type_has_a_keyword_case
-# until it is given one. pySigma 2.4.1's own convert_condition_val would write an expansion (|windash) value by
-# value, and reject a comparison, a field reference, exists or null with other messages.
+# SigmaType that pySigma or this package defines, so a type that a later pySigma adds fails
+# test_every_value_type_has_a_keyword_case until it is given one. pySigma 2.4.1's own convert_condition_val, with this
+# backend's settings, would refuse every one of these keywords too, but with several different messages.
 KEYWORD_ERROR = "Keyword searches (values without a field name) aren't supported by the SecOps backend"
 # The body of the "sel" section for a keyword of each type.
 KEYWORD_SELS: dict[type, str] = {
@@ -983,7 +988,7 @@ KEYWORD_VALUES: dict[type, SigmaType] = {
     SigmaExists: SigmaExists(True),
     _ExistsFromStar: _ExistsFromStar(True, "*"),
 }
-KEYWORD_TYPES = _not_covered(_all_subclasses(SigmaType), [REJECTED_WHEN_NEGATED])
+KEYWORD_TYPES = _not_covered(_value_types(), [REJECTED_WHEN_NEGATED])
 
 
 def _keyword_rule(value_type: type, condition: str) -> SigmaCollection:
