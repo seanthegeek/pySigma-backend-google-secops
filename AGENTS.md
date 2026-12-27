@@ -415,9 +415,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     pipeline isn't covered either.
     - `StarToExistsTransformation` (#187) is the only place that gives `*` alone (a string of only `*`: `'*'`, `'**'`,
       `|contains: ''`, `|cased` or not) its meaning: it replaces the value with `|exists: true`, also inside an
-      expansion. So the writers never see `*` alone from a rule. It leaves keywords and `|re` patterns alone, and
-      `original_value`, so `to_dict()` still gives the rule's own text. Steps before it see the `*`: Sysmon's registry
-      `EventType` and `Hashes: 'MD5=*'` stay errors.
+      expansion. So the writers never see `*` alone from a rule. It leaves keywords and `|re` patterns alone. Steps
+      before it see the `*`: Sysmon's registry `EventType` and `Hashes: 'MD5=*'` stay errors. `to_dict()` still gives
+      the `*`: the step leaves `original_value` alone, and the new value (`_ExistsFromStar`, a `SigmaExists`) is itself
+      saved as the text it replaced, because another step may copy the item's values into `original_value`, for example
+      one that changes another value of the item when the rule is converted again.
     The class attribute is a plain table, read whenever a pipeline is built: at each `convert()`, and in
     `convert_rule()` and `convert_correlation_rule()` when there is no pipeline yet, when the kept one is for another
     format, and at each call from a conversion callback. So a step appended to one of its pipelines, a pipeline assigned
@@ -1072,8 +1074,9 @@ These rules come from bugs that reviews found in this package.
   every other value type (it raises `NotImplementedError`, which `convert()` reports as a
   `SigmaFeatureNotSupportedByBackendError`); it once rejected only expansions, and keywords with `|lt`,
   `|fieldref` or `null` reached sigma-cli as a bare `TypeError`. `tests/test_negation.py` builds a keyword of every
-  `SigmaType` subclass the installed pySigma has, and `test_every_value_type_has_a_keyword_case` fails for a type
-  that has no case yet, so a new type is noticed but someone still has to add its case.
+  `SigmaType` subclass that the installed pySigma and this package have, and
+  `test_every_value_type_has_a_keyword_case` fails for a type that has no case yet, so a new type is noticed but
+  someone still has to add its case.
 - **Before writing that a code path puts no rule text into the output, trace the value through the parser that
   made it.** CIDR values looked like they wrote no text from the rule, but Python's `ipaddress` keeps an IPv6 scope
   ID (`%...`) of almost any characters in `str(network)` (#38).

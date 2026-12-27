@@ -30,6 +30,7 @@ from sigma.conditions import (
 from sigma.conversion.state import ConversionState
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 from sigma.pipelines.secops import secops_udm_pipeline
+from sigma.pipelines.secops.transformations import _ExistsFromStar
 from sigma.processing.conditions import IncludeFieldCondition
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import DropDetectionItemTransformation, QueryExpressionPlaceholderTransformation
@@ -899,6 +900,7 @@ NEGATED_BY_SHAPE: dict[type, str] = {
     SigmaCompareExpression: "lt",
     SigmaNull: "null",
     SigmaExists: "exists true",
+    _ExistsFromStar: "enum any",  # the type of "*" alone, from this package
     SigmaCIDRExpression: "cidr",
     SigmaExpansion: "windash",
     SigmaFieldReference: "field reference",
@@ -976,8 +978,11 @@ KEYWORD_SELS: dict[type, str] = {
     SigmaExpansion: "'|windash': '-a'",
 }
 # pySigma refuses "|exists" without a field when it parses the rule (SigmaValueError), but a pipeline could still
-# leave an exists value without a field, so this one is put in place of the keyword after parsing.
-KEYWORD_VALUES: dict[type, SigmaType] = {SigmaExists: SigmaExists(True)}
+# leave an exists value without a field, so these are put in place of the keyword after parsing.
+KEYWORD_VALUES: dict[type, SigmaType] = {
+    SigmaExists: SigmaExists(True),
+    _ExistsFromStar: _ExistsFromStar(True, "*"),
+}
 KEYWORD_TYPES = _not_covered(_all_subclasses(SigmaType), [REJECTED_WHEN_NEGATED])
 
 

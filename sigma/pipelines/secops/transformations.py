@@ -4,6 +4,7 @@ import re
 from abc import abstractmethod
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from typing import TypeGuard
 
 from sigma.conditions import ConditionAND, ConditionFieldEqualsValueExpression, ConditionNOT, ConditionOR
 from sigma.correlations import SigmaCorrelationRule
@@ -290,7 +291,7 @@ class DropEmptyTextTransformation(DetectionItemTransformation):
         return None
 
 
-def _is_only_stars(value: SigmaType) -> bool:
+def _is_only_stars(value: SigmaType) -> TypeGuard[SigmaString]:
     """Whether a value is "*" alone: a string made only of "*" wildcards, such as '*', '**' and |contains: ''.
 
     The empty string has no wildcard, so it isn't one.
@@ -302,10 +303,28 @@ def _is_only_stars(value: SigmaType) -> bool:
     )
 
 
+@dataclass(eq=False)
+class _ExistsFromStar(SigmaExists):
+    """|exists: true in place of a value that was "*" alone. It is saved as that value's text, not as true.
+
+    When a rule is converted again, a step that changes another value of the same item copies the item's values into
+    original_value, which the item's to_plain() reads. This keeps the text, so it doesn't matter which step does that.
+    """
+
+    text: str  # what pySigma's SigmaDetectionItem.to_plain() writes for the value
+
+    def __eq__(self, other: object) -> bool:
+        # Equal to |exists: true, because it is the same condition. The text matters only when the rule is saved.
+        return isinstance(other, SigmaExists) and self.exists == other.exists
+
+    def to_plain(self) -> str:
+        return self.text
+
+
 def _with_stars_as_exists(value: SigmaType) -> SigmaType:
     """|exists: true for a value that is "*" alone, also inside an expansion; any other value stays the same object."""
     if _is_only_stars(value):
-        return SigmaExists(True)
+        return _ExistsFromStar(True, value.to_plain(escape_backslash=True))
     if isinstance(value, SigmaExpansion):
         values = [_with_stars_as_exists(inner) for inner in value.values]
         if all(new is old for new, old in zip(values, value.values, strict=True)):
@@ -325,8 +344,11 @@ class StarToExistsTransformation(DetectionItemTransformation):
 
     Each of this package's output format pipelines has this step right after DropEmptyTextTransformation, which can
     leave a value with only "*". There it runs after every step of the backend's and the caller's pipelines, so it also
-    covers a "*" that one of those made, for example from a placeholder. original_value, which to_plain() reads, isn't
-    changed, so a converted rule is still saved with the text the rule had.
+    covers a "*" that one of those made, for example from a placeholder.
+
+    A converted rule is still saved with its "*". This step doesn't change original_value, which to_plain() reads, and
+    the new value is itself saved as the text it replaced (_ExistsFromStar), because another step may copy the
+    item's values into original_value, for example when the rule is converted again.
     """
 
     def apply_detection_item(self, detection_item: SigmaDetectionItem) -> SigmaDetection | None:

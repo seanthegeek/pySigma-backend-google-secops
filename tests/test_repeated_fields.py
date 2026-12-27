@@ -24,6 +24,7 @@ from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 from sigma.pipelines.secops import secops_udm_pipeline
+from sigma.pipelines.secops.transformations import _ExistsFromStar
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import QueryExpressionPlaceholderTransformation
 from sigma.rule import SigmaRule
@@ -489,6 +490,7 @@ EVERY_TYPE: dict[type, dict[str, list[str]]] = {
     },
     SigmaNull: {f"{field}: null": [] for field in (REPEATED, ENUM, NUMBER, BOOL, "ip")},
     SigmaExists: {f"{field}|exists: true": [] for field in (REPEATED, ENUM, NUMBER, BOOL, "ip")},
+    _ExistsFromStar: {f"{field}: '*'": [] for field in (REPEATED, ENUM, NUMBER, BOOL, "ip")},
     SigmaExpansion: {f"{REPEATED}|windash: '-a'": [], "ip|windash: '-a'": []},
     SigmaQueryExpression: {f"{REPEATED}|expand: '%list%'": [f"$event1.{REPEATED}"]},
 }

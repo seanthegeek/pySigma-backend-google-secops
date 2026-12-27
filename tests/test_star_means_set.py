@@ -15,7 +15,12 @@ from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaTransf
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.pipelines.secops.transformations import StarToExistsTransformation
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
-from sigma.processing.transformations import WildcardPlaceholderTransformation
+from sigma.processing.transformations import (
+    CaseTransformation,
+    PreprocessingTransformation,
+    ReplaceStringTransformation,
+    WildcardPlaceholderTransformation,
+)
 from sigma.rule import SigmaDetectionItem, SigmaRule
 from sigma.types import SigmaExists, SigmaExpansion, SigmaNumber, SigmaString
 from tests.correlation_helpers import collection, correlation, expected_rule, new_backend
@@ -244,6 +249,69 @@ def test_a_converted_rule_keeps_the_star_and_converts_again() -> None:
         assert rule.to_dict()["detection"]["sel"] == {f"$event1.{key}": value for key, value in sel.items()}
 
 
+def _secops_udm(*steps: PreprocessingTransformation) -> ProcessingPipeline:
+    """The steps and then secops_udm, without the event types."""
+    return ProcessingPipeline([ProcessingItem(step) for step in steps]) + secops_udm_pipeline(prepend_metadata=False)
+
+
+DNS_QUERY = {"category": "dns_query", "product": "windows"}
+DNS_TYPE = "network.dns.questions.type"
+IMPORT_HASH = "target.process.file.file_metadata.pe.import_hash"
+
+# A selection, its log source, the pipelines it is converted with, the selection saved after that, and the query the
+# saved selection gives. In the last conversion a step changes the second value of the list, and so writes the list's
+# values into the text the rule is saved with.
+SAVED: dict[str, tuple[dict[str, Any], dict[str, str] | None, list[ProcessingPipeline], object, str]] = {
+    "case": (
+        {"principal.hostname": ["*", "AB"]},
+        None,
+        [_secops_udm(CaseTransformation("lower")), _secops_udm(CaseTransformation("lower"))],
+        {"principal.hostname": ["*", "ab"]},
+        '(principal.hostname != "" OR principal.hostname = "ab" nocase)',
+    ),
+    "replaced text, two stars": (
+        {"principal.hostname": ["**", "ab"]},
+        None,
+        [_secops_udm(), _secops_udm(ReplaceStringTransformation("a", "x"))],
+        {"principal.hostname": ["**", "xb"]},
+        '(principal.hostname != "" OR principal.hostname = "xb" nocase)',
+    ),
+    "DNS record type": (
+        {"record_type": ["*", "TXT"]},
+        DNS_QUERY,
+        [ProcessingPipeline(), _secops_udm()],
+        {DNS_TYPE: ["*", 16]},
+        f"({DNS_TYPE} != 0 OR {DNS_TYPE} = 16)",
+    ),
+    "hash prefix": (
+        {"Hashes": ["*", "MD5=abc"]},
+        None,
+        [ProcessingPipeline(), _secops_udm()],
+        {"hash": ["*", "abc"]},
+        '(hash != "" OR hash = "abc" nocase)',
+    ),
+    "import hash": (
+        {"Hashes": ["*", "IMPHASH=abc"]},
+        None,
+        [ProcessingPipeline(), _secops_udm()],
+        [{"hash": "*"}, {IMPORT_HASH: "abc"}],
+        f'(hash != "" OR {IMPORT_HASH} = "abc" nocase)',
+    ),
+}
+
+
+@pytest.mark.parametrize("row", SAVED)
+def test_a_rule_converted_again_is_saved_with_the_star(row: str) -> None:
+    sel, logsource, pipelines, saved, query = SAVED[row]
+    rules = _rules(sel, "sel", logsource)
+    for pipeline in pipelines:
+        SecOpsBackend(pipeline).convert(rules)
+    [rule] = rules.rules
+    assert isinstance(rule, SigmaRule)
+    assert rule.to_dict()["detection"] == {"sel": saved, "condition": "sel"}
+    assert SecOpsBackend(_secops_udm()).convert(_rules(saved, "sel", logsource)) == [query]
+
+
 def test_a_base_rule_of_a_correlation_rule() -> None:
     login = "title: Login\nname: login\nlogsource: {product: nosuch}\ndetection:\n"
     login += "  sel: {src.ip: '*'}\n  filter: {target.port: '*'}\n  condition: sel and not filter\n"
@@ -273,7 +341,8 @@ def test_only_a_star_is_replaced() -> None:
     rule, item = _item({"src.ip": ["*", "a*", "", 5]})
     before = list(item.value)
     StarToExistsTransformation().apply(rule)
-    assert item.value[0] == SigmaExists(True)
+    assert item.value[0] == SigmaExists(True) and SigmaExists(True) == item.value[0]
+    assert item.value[0] != SigmaExists(False)
     assert all(new is old for new, old in zip(item.value[1:], before[1:], strict=True))
     assert item.original_value == before
 

@@ -256,8 +256,9 @@ def _anchored(pattern: str, leading: bool, trailing: bool) -> str:
     """Anchor a pattern from _regex_body so it matches the whole value, as the Sigma value does.
 
     "^" is added unless the value started with a "*" wildcard, and "$" unless it ended with
-    one. A value made only of "*" wildcards becomes "^", never an empty pattern. Only a direct
-    call has one: the output format pipelines turn it into exists: true (#187).
+    one. A value made only of "*" wildcards becomes "^", never an empty pattern. The output
+    format pipelines turn one into exists: true (StarToExistsTransformation, #187), so it gets here
+    only from a step added after that one, from a pipeline without it, or in a direct call.
     """
     if not pattern:
         return "^"
@@ -2888,9 +2889,8 @@ class SecOpsBackend(TextQueryBackend):
         it ends with one ('cmd' is ^cmd$, |endswith: 'cmd' is cmd$, |contains: 'cmd' is cmd). "|"
         binds less tightly than anything else in RE2, so each anchor belongs to its own alternative.
         An empty string is "^$", which matches only an empty value, and a value made only of "*"
-        wildcards, which only a direct call has (see _anchored), is "^"; neither is ever an empty
-        pattern. A number is
-        written as the text str() gives it, escaped and anchored the same way; on a string field,
+        wildcards, which rarely gets here (see _anchored), is "^"; neither is ever an empty pattern.
+        A number is written as the text str() gives it, escaped and anchored the same way; on a string field,
         decide_convert_condition_as_in_expression has already checked it as a single number is checked (#162).
         Whether the regex ignores case is decided by the callers (nocase, left out for |cased values, #29).
         """
