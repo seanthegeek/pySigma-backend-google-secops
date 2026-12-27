@@ -976,9 +976,8 @@ def test_field_name_error_names_the_rule_file(tmp_path, detection, condition, ou
 @pytest.mark.parametrize("collect_errors", [False, True], ids=["raising", "collecting"])
 @pytest.mark.parametrize("output_format", ["default", "yara_l"])
 def test_fieldref_name_error_names_the_rule_file_once(tmp_path, output_format, collect_errors):
-    """A `|fieldref` to an unsafe field name raises an error with the condition's location. The backend's convert_rule
-    must let that error through unchanged; translating it again as a NotImplementedError would name the file twice
-    (pySigma 2.4.1 and later)."""
+    """A `|fieldref` to an unsafe field name gives one error, raised or, with collect_errors on, collected. It names the
+    rule file once and has no cause."""
     rule_file = tmp_path / "rule.yml"
     rule_file.write_text(
         "title: Test\nstatus: test\nlogsource:\n  category: process_creation\n  product: windows\n"
@@ -1059,10 +1058,7 @@ def rule_directory(tmp_path):
     ],
 )
 def test_an_unmapped_field_is_collected_and_the_next_rule_converts(rule_directory, output_format, expected):
-    backend = SecOpsBackend(secops_udm_pipeline())
-    # Set after construction: pySigma annotates TextQueryBackend.__new__(cls, *args, **kwargs: dict[str, Any])
-    # (base.py:1469), so pyright rejects the keyword. At runtime the two are equivalent.
-    backend.collect_errors = True
+    backend = SecOpsBackend(secops_udm_pipeline(), collect_errors=True)
     output = backend.convert(SigmaCollection.load_ruleset([rule_directory]), output_format)
     assert output == expected
     assert len(backend.errors) == 1

@@ -682,8 +682,8 @@ class ConvertSysmonRegistryEventTypeTransformation(PreprocessingTransformation):
     The translation is many to one (`SetValue` and `RenameKey` both become `REGISTRY_MODIFICATION`), so a test that
     matches the UDM name matches the other Sysmon words too. That is acceptable only where the rule needs the events
     to match. It is not where the rule needs them not to, so a negated `EventType` (`|neq`, `not`, or a section that a
-    `not` in the condition excludes) raises `NotImplementedError`: excluding `REGISTRY_MODIFICATION` would also exclude
-    `RenameKey` events that the rule never excluded.
+    `not` in the condition excludes) raises `SigmaFeatureNotSupportedByBackendError`: excluding `REGISTRY_MODIFICATION`
+    would also exclude `RenameKey` events that the rule never excluded.
 
     Any value that isn't one of the six names raises `SigmaTransformationError`: another name, a wildcard, a regular
     expression, a `|cased` string, a placeholder, a number, a non-ASCII spelling or an empty
@@ -707,7 +707,7 @@ class ConvertSysmonRegistryEventTypeTransformation(PreprocessingTransformation):
         if not items:
             return
         if any(_under_not(condition.parse()) for condition in rule.detection.parsed_condition):
-            raise NotImplementedError(
+            raise SigmaFeatureNotSupportedByBackendError(
                 "A negated EventType can't be converted: Sysmon's CreateKey and CreateValue, DeleteKey and "
                 "DeleteValue, and SetValue and RenameKey each give one UDM event type, so excluding one would "
                 "also exclude the other"
@@ -805,7 +805,7 @@ class _ConvertNamesToNumbersTransformation(DetectionItemTransformation):
     def _number_of(value: SigmaType) -> int | None:
         """The whole number a passed-on value stands for, or None when it isn't one that can be merged."""
         if isinstance(value, SigmaNumber):
-            # pySigma 2.2.0 keeps an int whenever the value is exact (SigmaNumber in sigma/types.py: 12288.0 arrives as
+            # pySigma 2.4.1 keeps an int whenever the value is exact (SigmaNumber in sigma/types.py: 12288.0 arrives as
             # the int 12288). A float is a fraction, or a whole number above 2^53 that lost its last digits, and the
             # backend must see that one to give its error, so a float is never merged.
             return value.number if isinstance(value.number, int) else None
@@ -864,8 +864,8 @@ class _ConvertNamesToNumbersTransformation(DetectionItemTransformation):
             return None
         # A converted item is saved with numbers, so it may only keep modifiers pySigma accepts on a number when the
         # saved rule is read back: `all` and `neq`. `expand` is dropped: the value was converted, so it had no
-        # placeholders and `expand` changed nothing, but pySigma rejects it on a number. pySigma 2.2.0 lets no other
-        # modifier leave a plain string to convert; any that a later version might is refused rather than saved.
+        # placeholders and `expand` changed nothing, but pySigma rejects it on a number. Another modifier can also
+        # leave a plain string to convert (`|base64`, in pySigma 2.4.1), so any other modifier is refused.
         modifiers = [modifier for modifier in detection_item.modifiers if modifier is not SigmaExpandModifier]
         unexpected = [m.__name__ for m in modifiers if m not in (SigmaAllModifier, SigmaNegateModifier)]
         if unexpected:
@@ -875,7 +875,7 @@ class _ConvertNamesToNumbersTransformation(DetectionItemTransformation):
             )
         detection_item.modifiers = modifiers
         detection_item.value = results
-        # Change the item in place rather than returning it: pySigma 2.2.0's `apply_detection` turns off
+        # Change the item in place rather than returning it: pySigma 2.4.1's `apply_detection` turns off
         # `to_plain()` for a returned item, so `rule.detection.to_dict()` would raise. Keep `original_value`, which
         # `to_plain()` reads, in step with `value`, as the Sysmon `EventType` conversion above does.
         detection_item.original_value = results.copy()

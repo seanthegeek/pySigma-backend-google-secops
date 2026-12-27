@@ -890,6 +890,11 @@ def _all_subclasses(root: type) -> list[type]:
     return found
 
 
+def _value_types() -> list[type]:
+    """The subclasses of SigmaType that pySigma and this package define, not those that other tests define."""
+    return [t for t in _all_subclasses(SigmaType) if t.__module__.startswith("sigma.")]
+
+
 # How each Sigma value type is handled when negated: a shape in SHAPES that is written with the opposite meaning,
 # or an expected error.
 NEGATED_BY_SHAPE: dict[type, str] = {
@@ -906,7 +911,7 @@ NEGATED_BY_SHAPE: dict[type, str] = {
     SigmaFieldReference: "field reference",
 }
 # Since pySigma 2.4.1, its writer raises SigmaFeatureNotSupportedByBackendError for booleans.
-# The backend rejects timestamp parts before writing a number (#64). None of these go through _unsupported.
+# The backend rejects timestamp parts before writing a number (#64).
 # Check each writer's full message and the error type sigma-cli needs to skip the rule with -s.
 REJECTED: dict[type, tuple[str, str]] = {
     # A boolean on an enum field is rejected with that writer's own message, or on network.direction turned into a
@@ -934,7 +939,7 @@ def test_the_walker_reports_a_type_nobody_handles():
 
 def test_every_value_type_is_negated_or_rejected():
     handled = [*NEGATED_BY_SHAPE, *REJECTED, REJECTED_WHEN_NEGATED]
-    assert _not_covered(_all_subclasses(SigmaType), handled) == []
+    assert _not_covered(_value_types(), handled) == []
 
 
 @pytest.mark.parametrize("value_type", NEGATED_BY_SHAPE, ids=lambda t: t.__name__)
@@ -959,9 +964,9 @@ def test_a_value_type_without_a_negated_form_is_rejected(value_type: type, outpu
 # A keyword (a value without a field) is rejected with the backend's own message, negated or not, for every value
 # type except a query expression, which test_negated_plain_text_condition_is_rejected covers. The backend checks for
 # the one type it writes rather than listing the types it rejects. The cases below are built for every subclass of
-# SigmaType the walker finds, so a type that a later pySigma adds fails test_every_value_type_has_a_keyword_case
-# until it is given one. pySigma 2.2.0's convert_condition_val has no case for an expansion (|windash), a
-# comparison, a field reference, exists or null and raises TypeError for them, which sigma-cli shows as a traceback.
+# SigmaType that pySigma or this package defines, so a type that a later pySigma adds fails
+# test_every_value_type_has_a_keyword_case until it is given one. pySigma 2.4.1's own convert_condition_val, with this
+# backend's settings, would refuse every one of these keywords too, but with several different messages.
 KEYWORD_ERROR = "Keyword searches (values without a field name) aren't supported by the SecOps backend"
 # The body of the "sel" section for a keyword of each type.
 KEYWORD_SELS: dict[type, str] = {
@@ -983,7 +988,7 @@ KEYWORD_VALUES: dict[type, SigmaType] = {
     SigmaExists: SigmaExists(True),
     _ExistsFromStar: _ExistsFromStar(True, "*"),
 }
-KEYWORD_TYPES = _not_covered(_all_subclasses(SigmaType), [REJECTED_WHEN_NEGATED])
+KEYWORD_TYPES = _not_covered(_value_types(), [REJECTED_WHEN_NEGATED])
 
 
 def _keyword_rule(value_type: type, condition: str) -> SigmaCollection:
@@ -1034,8 +1039,7 @@ def test_a_rejected_keyword_is_collected_when_errors_are_collected(
     value_type: type, condition: str, output_format: str
 ):
     # sigma-cli's -s option skips a rule only when the error is a SigmaError that pySigma collects (#136).
-    backend = SecOpsBackend(secops_udm_pipeline())
-    backend.collect_errors = True
+    backend = SecOpsBackend(secops_udm_pipeline(), collect_errors=True)
     assert backend.convert(_keyword_rule(value_type, condition), output_format) == []
     assert [(type(error), str(error)) for _, error in backend.errors] == [
         (SigmaFeatureNotSupportedByBackendError, KEYWORD_ERROR)
@@ -1048,8 +1052,7 @@ def test_a_value_type_without_a_negated_form_is_collected_when_errors_are_collec
     value_type: type, output_format: str
 ):
     sel, message = REJECTED[value_type]
-    backend = SecOpsBackend(secops_udm_pipeline())
-    backend.collect_errors = True
+    backend = SecOpsBackend(secops_udm_pipeline(), collect_errors=True)
     assert backend.convert(SigmaCollection.from_yaml(_rule(sel, "sel")), output_format) == []
     assert [(type(error), str(error)) for _, error in backend.errors] == [
         (SigmaFeatureNotSupportedByBackendError, message)
@@ -1064,7 +1067,7 @@ def test_a_keyword_with_windash_is_rejected_as_a_keyword(condition: str, output_
     assert str(excinfo.value) == KEYWORD_ERROR
 
 
-# A pipeline can remove a detection item with DropDetectionItemTransformation. pySigma 2.2.0 leaves a removed item
+# A pipeline can remove a detection item with DropDetectionItemTransformation. pySigma 2.4.1 leaves a removed item
 # out of the query whether or not it is negated (its convert_condition_not returns None for it), and the backend
 # does the same, so removing "sel" from "other and not sel" leaves "other", as removing it from "other and sel"
 # does. Here the target.port conditions are removed.
@@ -1136,7 +1139,7 @@ def test_a_removed_item_empties_a_condition_and_or(condition: str, query: str | 
 
 # The public convert_condition_* methods are pySigma's hooks for each kind of condition. The backend's own
 # convert_condition writes the whole tree without calling them, so a caller or subclass that calls one directly gets
-# the same text: pySigma 2.2.0's own convert_condition_not, for example, would write NOT in front of a group.
+# the same text: pySigma 2.4.1's own convert_condition_not, for example, would write NOT in front of a group.
 PUBLIC_WRITERS_RULE = """
 title: t
 status: test

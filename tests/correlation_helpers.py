@@ -96,9 +96,7 @@ def new_backend(*extra: ProcessingPipeline, collect_errors: bool = False, prepen
     pipeline = secops_udm_pipeline(prepend_metadata=prepend_metadata)
     for item in extra:
         pipeline += item
-    backend = CheckedBackend(pipeline)
-    backend.collect_errors = collect_errors
-    return backend
+    return CheckedBackend(pipeline, collect_errors=collect_errors)
 
 
 def convert(*rules: str) -> list[str]:

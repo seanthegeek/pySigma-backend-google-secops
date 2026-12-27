@@ -39,6 +39,8 @@ kept as a record. Don't open new PRs on AttackIQ's repository unless AttackIQ be
   that declares Python 3.15 (its classifiers), and the first in which `SigmaFeatureNotSupportedByBackendError` is also
   a `NotImplementedError` and pySigma raises, locates and collects it itself. sigma-cli 4.2.0 requires
   `pysigma>=2.4.0`, so the floor is stricter than sigma-cli's.
+- CI runs the tests on the locked pySigma, on the newest 2.x and on 2.4.1
+  (`.github/workflows/test.yml`; change that version together with the requirement in `pyproject.toml`).
 
 ## Commands
 
@@ -80,11 +82,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - It builds the query text: quoting, escaping, regular expressions and negation.
   - Unsupported features: `convert_rule` calls pySigma's and lets any `SigmaError` pass through unchanged, because
     pySigma has already filled in the rule's file and, under `collect_errors`, collected it (so a file is named once).
-    It turns a plain `NotImplementedError` into a `SigmaFeatureNotSupportedByBackendError` through `_unsupported`,
-    which drops the one "(while ... rule ...)" suffix pySigma added and, under `collect_errors`, collects the error and
-    returns no queries. `convert_correlation_rule` does the same for a correlation rule. Both also locate and collect
-    the pySigma errors raised before they call pySigma's method. Nothing else is caught (see "Errors" under "Python
-    coding standards").
+    Both also locate and collect the pySigma errors raised before they call pySigma's method. Nothing else is caught
+    (see "Errors" under "Python coding standards").
   - Correlation rules (#97), in YARA-L only: every type but `value_percentile`. For `event_count`, `value_count`,
     `value_sum`, `value_avg` and `value_median`, all the rules a correlation rule refers to share the event variable
     `$event1`. For the temporal types (`TEMPORAL_TYPES`), each group of rules the condition needs an event of has its
@@ -242,7 +241,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     negated as `(field >= N OR field = 0)`, a `_FieldComparison` (`|fieldref`, see "Field references" below), or a
     `_FunctionCall` (`|cidr`), written as `(NOT ...)`. In YARA-L these texts differ on a field that can hold several
     values (see "Repeated fields" below). A value whose writer returns plain text (a query expression) raises
-    `NotImplementedError` when negated (see "Errors" under "Python coding standards"). A negated value list goes
+    `SigmaFeatureNotSupportedByBackendError` when negated. A negated value list goes
     through `convert_condition_as_in_not_expression`. A condition a pipeline removed (`None` in the tree) is left out,
     negated or not, as pySigma's base backend does.
   - Repeated fields (#75, #179): in a YARA-L rule, SecOps tests conditions with a bare field name on one value of a
@@ -445,7 +444,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   parser, for example a future `secops_sysmon`. Users add such a pipeline with sigma-cli's `-p` only for the products
   they ingest, as pySigma's Splunk backend does (`splunk_windows`, `splunk_cim`). No Sigma field maps to a list of
   UDM fields by default, because pySigma turns a list into an OR of the alternatives in every rule that uses the
-  field (`FieldMappingTransformationBase.apply_detection_item` in pySigma 2.2.0's
+  field (`FieldMappingTransformationBase.apply_detection_item` in pySigma 2.4.1's
   `sigma/processing/transformations/base.py` builds a `SigmaDetection` with `item_linking=ConditionOR`). A parser's
   pipeline is also where that parser's `metadata.log_type` filter belongs
   ([#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)). One exception, also the
@@ -862,7 +861,7 @@ third. Read the detail page, not only an overview, because overviews leave out e
   [Rules](https://sigmahq.io/docs/basics/rules.html). Where they omit something or disagree with the specification,
   the specification wins. The rules page doesn't mention `name`, `related`, `taxonomy`, `fields` or `scope`; it says
   the `author` field holds "the singular author", where the specification allows several, separated by commas; and it
-  shows `references` as a single string (as well as a list), where pySigma 2.2.0 requires a list
+  shows `references` as a single string (as well as a list), where pySigma 2.4.1 requires a list
   (`sigma/rule/base.py`: "Sigma rule references must be a list").
 - **pySigma and sigma-cli** (the libraries this backend builds on): read the source of the versions actually
   installed, because behaviour changes between releases (pySigma 2.0, for example, changed the default regex engine).
@@ -1019,19 +1018,16 @@ These apply to all Python code in the repository, including tests and `utils/`.
   `RuntimeError`: sigma-cli catches only `SigmaError` and `NotImplementedError` and turns them into a clean message,
   and anything else reaches the user as a traceback. Raising an error is better than writing a query that means
   something different from the rule.
-  - **Unsupported Sigma features:** backend code may raise `NotImplementedError` for a feature it cannot express, and
-    pySigma's base classes raise it too. Users never see a plain `NotImplementedError` from `convert()`:
-    `SecOpsBackend.convert_rule` (or `convert_correlation_rule`) turns it into a
-    `SigmaFeatureNotSupportedByBackendError` with the same message, because pySigma's `collect_errors` (and so
-    sigma-cli's `-s`) collects only `SigmaError`, and an uncollected exception isn't skipped and ends the run
-    ([#136](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/136)). pySigma's own base classes
-    raise `SigmaFeatureNotSupportedByBackendError` themselves, and pySigma's `convert_rule` and
-    `convert_correlation_rule` fill in the rule's file and collect it, so the backend's overrides pass any `SigmaError`
-    from them through unchanged and the file is named once
-    ([#151](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/151)). Only a plain
-    `NotImplementedError` is translated; any other exception is still a bug and propagates. New code should raise
-    `SigmaFeatureNotSupportedByBackendError` (or another pySigma error) directly; the translation exists for the plain
-    `NotImplementedError` raises in this backend's older code.
+  - **Unsupported Sigma features:** backend and pipeline code raise `SigmaFeatureNotSupportedByBackendError` for
+    what can't be expressed, never a plain `NotImplementedError`. pySigma's `collect_errors` (and so sigma-cli's
+    `-s`) collects only `SigmaError`. pySigma's `convert_rule` and `convert_correlation_rule` fill in the rule's file
+    and collect the error, so the backend's overrides don't catch it and the file is named once. The pipeline's checks
+    on a detection item pass the item's location as `source=`. For a mistake in a filter kept in its own file, that
+    names the filter's file only while no earlier step has parsed the condition, because parsing gives every item the
+    rule file's location. Windows channel rules with `EventID` and registry rules with `EventType` are parsed by then.
+    The backend's own errors name the rule's file.
+    A plain `NotImplementedError` from someone else's pipeline step isn't translated: it propagates, like any other
+    exception.
 - **Don't catch `Exception` broadly.** Catch only the exception types there is a recovery path for. Where a broad
   catch is deliberate, mark it with `# noqa: BLE001` and a reason (see `utils/compare_conversions.py`). Ruff doesn't
   enforce `BLE` rules today, so the marker documents intent.
@@ -1074,10 +1070,9 @@ These rules come from bugs that reviews found in this package.
   type, check for the types it writes and reject everything else, so a type nobody listed (or one a later pySigma
   adds) gets a clean error rather than a `TypeError` that sigma-cli shows as a traceback.
   `SecOpsBackend.convert_condition_val` writes a keyword only when it is a query expression and rejects
-  every other value type (it raises `NotImplementedError`, which `convert()` reports as a
-  `SigmaFeatureNotSupportedByBackendError`); it once rejected only expansions, and keywords with `|lt`,
-  `|fieldref` or `null` reached sigma-cli as a bare `TypeError`. `tests/test_negation.py` builds a keyword of every
-  `SigmaType` subclass that the installed pySigma and this package have, and
+  every other value type with `SigmaFeatureNotSupportedByBackendError`; it once rejected only expansions, and
+  keywords with `|lt`, `|fieldref` or `null` reached sigma-cli as a bare `TypeError`. `tests/test_negation.py` builds a
+  keyword of every `SigmaType` subclass that the installed pySigma and this package have, and
   `test_every_value_type_has_a_keyword_case` fails for a type that has no case yet, so a new type is noticed but
   someone still has to add its case.
 - **Before writing that a code path puts no rule text into the output, trace the value through the parser that
@@ -1274,9 +1269,8 @@ These rules come from bugs that reviews found in this package.
   characters SecOps treats as the end of a line. The same check (`_check_value_text` in `quoting.py`) rejects a lone
   surrogate (U+D800 to U+DFFF), which can't be encoded as UTF-8
   ([#90](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/90)).
-  Keywords (values without a field) are rejected (the backend raises `NotImplementedError`, which `convert()` reports
-  as a `SigmaFeatureNotSupportedByBackendError`), whatever their value type, except a query expression (see "Handling
-  rule input safely").
+  Keywords (values without a field) are rejected (the backend raises `SigmaFeatureNotSupportedByBackendError`),
+  whatever their value type, except a query expression (see "Handling rule input safely").
   Google doesn't document how to write `/` inside a regex; the backend writes `\/`, which a test on a SecOps tenant
   confirmed is read as a plain `/` ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)).
 - **Field names:** the backend writes field names into the query without quoting or escaping, because Google's
@@ -1292,7 +1286,7 @@ These rules come from bugs that reviews found in this package.
     `SigmaFeatureNotSupportedByBackendError` unless the whole name matches `FIELD_NAME_PATTERN`: dot-separated parts
     of ASCII letters, digits and underscores, each starting with a letter or underscore, optionally after one `$name.`
     event variable (the yara_l pipeline adds `$event1.`). It runs whatever pipeline is used, from six places:
-    - the `escape_and_quote_field` override, which the value writers (the backend's and pySigma 2.2.0's) call for
+    - the `escape_and_quote_field` override, which the value writers (the backend's and pySigma 2.4.1's) call for
       every condition type except CIDR (field references included);
     - `_field_comparison`, for the field a `|fieldref` value refers to, before asking the schema about it;
     - `_field_written`, before any value writer runs, because pySigma's `convert_condition_field_eq_val_cidr` writes

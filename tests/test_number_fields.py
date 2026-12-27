@@ -589,7 +589,7 @@ def test_number_value_is_rejected_with_a_clean_error(row: str, condition: str, o
     ],
 )
 def test_a_quoted_threshold_is_rejected_by_pysigma(sel: str, message: str) -> None:
-    # pySigma 2.2.0's SigmaCompareModifier accepts only a number, so a comparison can't be quoted. This is why the
+    # pySigma 2.4.1's SigmaCompareModifier accepts only a number, so a comparison can't be quoted. This is why the
     # comparison messages offer no remedy.
     with pytest.raises(SigmaTypeError) as error:
         SigmaCollection.from_yaml(RULE.format(sel=sel, condition="sel"))
