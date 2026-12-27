@@ -58,7 +58,7 @@ _TOKEN = re.compile(
     r"""(?P<string>"(?:[^"\\]|\\.)*")
     |(?P<comment>//|/\*)
     |(?P<regex>/(?:[^/\\]|\\.)*/)
-    |(?P<variable>[$\#][A-Za-z_][A-Za-z0-9_]*)(?P<path>(?:\.[A-Za-z_][A-Za-z0-9_]*)*)
+    |(?P<variable>[$\#][A-Za-z_][A-Za-z0-9_]*)(?P<path>(?:\.[A-Za-z_][A-Za-z0-9_]*)*(?:\["(?:[^"\\]|\\.)+"\])?)
     |(?P<window>[0-9]+[mhd]\b)
     |(?P<number>[0-9]+(?:\.[0-9]+)?\b)
     |(?P<list>%[A-Za-z0-9_.]+)

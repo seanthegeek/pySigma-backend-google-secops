@@ -161,7 +161,8 @@ correlation rule, the lines of `outcome:` are:
    `$field_<name> = array_distinct($event1.<UDM field>)`. The UDM field is the field name after the pipeline's field
    mapping, as in the `meta:` `fields` line. `<name>` is that UDM field in lower case, with each run of characters
    other than ASCII letters, digits and `_` replaced by one `_` (`target.user.userid` gives `field_target_user_userid`).
-   No two fields that can be written give the same name in the bundled schema, so no name needs telling apart.
+   Two keys of a [map field](map-fields.md) can give the same name, such as `additional.fields["a.b"]` and
+   `additional.fields["a b"]`. Then the second one ends in `_2`. No other two fields in the bundled schema do.
    `array_distinct` lists the field's distinct values; it is used for every field because a field that holds several
    values needs it, and the backend doesn't look up which fields do here. Google's page says the list is cut to 25
    values chosen at random in a rule.

@@ -39,16 +39,11 @@ from sigma.correlations import SigmaCorrelationConditionOperator, SigmaCorrelati
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaTransformationError
 from sigma.rule import SigmaLevel
 
+from .field_types import FIELD_NAME_RULE, is_field_name
 from .quoting import LINE_BREAK_CHARS
 
 # An event variable as event_variable() writes it.
 _EVENT_VARIABLE = re.compile(r"\$event[1-9][0-9]*")
-
-# A UDM field name as event_field() accepts it: dot-separated parts of ASCII letters, digits and underscores, each
-# starting with a letter or underscore. This is the backend's FIELD_NAME_PATTERN without the optional event variable,
-# repeated here because this module imports nothing from the backend. [A-Za-z0-9_], not \w, which also matches
-# letters and digits of other scripts.
-_FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 
 # An outcome variable name as variable_name() writes it. Google's outcome page says only that "the variable names
 # themselves are arbitrary" (https://docs.cloud.google.com/chronicle/docs/yara-l/outcome-syntax), so names are kept
@@ -252,15 +247,12 @@ def sections_text(
 def event_field(n: int, name: str) -> str:
     """Write a field of the n-th event outside the query, $event<n>.<name>.
 
-    name must fully match _FIELD_NAME: Google's YARA-L documentation describes no way to quote a field name, so a
-    name with any other character could add rule syntax of its own.
+    name must be one is_field_name() (field_types.py) accepts, the check the backend makes too: Google's YARA-L
+    documentation describes no way to quote a field name, so any other name could add rule syntax of its own.
     """
     variable = event_variable(n)
-    if not _FIELD_NAME.fullmatch(name):
-        raise SigmaTransformationError(
-            f"Field name {name!r} can't be written into a YARA-L rule: field names may contain only ASCII letters, "
-            "digits and underscores, in dot-separated parts that don't start with a digit"
-        )
+    if not is_field_name(name):
+        raise SigmaTransformationError(f"Field name {name!r} can't be written into a YARA-L rule: {FIELD_NAME_RULE}")
     return f"{variable}.{name}"
 
 

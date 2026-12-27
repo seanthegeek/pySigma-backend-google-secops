@@ -277,8 +277,8 @@ def _writable_schema_fields() -> list[str]:
 
 
 def test_no_two_writable_schema_fields_share_a_variable_name():
-    """docs/usage.md says no two fields that can be written give the same name in the bundled schema, so no "_2"
-    suffix is ever needed for it."""
+    """docs/usage.md says that apart from two keys of a map field, no two fields that can be written give the same name
+    in the bundled schema, so none of these needs a "_2" suffix."""
     fields = _writable_schema_fields()
     assert len(fields) > 10_000  # the walk reached the nested fields, not just the top levels
     assert "principal.process.parent_process.command_line" in fields
@@ -468,7 +468,8 @@ def test_event_field_rejects_a_name_that_isnt_plain_ascii_parts(name: str):
         event_field(1, name)
     assert str(excinfo.value) == (
         f"Field name {name!r} can't be written into a YARA-L rule: field names may contain only ASCII letters, "
-        "digits and underscores, in dot-separated parts that don't start with a digit"
+        "digits and underscores, in dot-separated parts that don't start with a digit, and one quoted key in brackets "
+        'at the end for a map field, such as additional.fields["key"]'
     )
 
 
@@ -503,7 +504,8 @@ def test_variable_name_adds_a_number_until_the_name_is_unused():
 
 
 def test_two_fields_with_the_same_variable_name_get_different_names():
-    """No two UDM fields in the bundled schema give the same name, so this is shown with names the writer accepts."""
+    """Only two keys of a map field do this in a real rule (test_map_fields.py). Here it is shown with other names the
+    writer accepts."""
     taken: set[str] = set()
     assert [field_values_line(1, field, taken) for field in ("a.b_c", "a_b.c", "a.b.c")] == [
         "$field_a_b_c = array_distinct($event1.a.b_c)",

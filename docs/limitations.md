@@ -50,10 +50,13 @@ can't work around them.
     [UDM search page](https://docs.cloud.google.com/chronicle/docs/investigation/udm-search) shows
     `metadata.id = "..."` but doesn't say how to write the value, so the backend rejects it in both formats;
   - the backend can't write a condition on the other such types either: `google.protobuf.struct`,
-    `google.type.latlng`, `google.type.interval`, `id`, `id.namespace` and `entity_risk`.
+    `google.type.latlng`, `google.type.interval`, `id`, `id.namespace` and `entity_risk`. One value of a
+    `google.protobuf.struct` field can be used with its key (see [Map fields](map-fields.md)).
 
   This applies to every value, including `null` and `|exists`. A query expression from your own processing pipeline is
   still written.
+- **A map field gives one text value for a key.** When an event has several values for the key, SecOps looks only at the
+  first, and in some map fields it finds only text (see [Map fields](map-fields.md#limits)).
 - **Only text fields that hold one value can be compared with each other.** The backend refuses
   [`|fieldref`](usage.md#comparing-two-fields) when either field:
   - doesn't hold text, such as a number, an enum, a boolean or a time;

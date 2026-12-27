@@ -47,8 +47,9 @@ def quoted_string(text: str, source: SigmaRuleLocation | None = None, label: str
     """Write text as a double-quoted string.
 
     Query values without wildcards (the backend's _string_literal) and YARA-L meta values
-    (_meta_line in postprocessing.py) are written by this function. Two other places write text
-    derived from a rule between double quotes, each with its own guard:
+    (_meta_line in postprocessing.py) are written by this function. A map key in a field name, such as
+    additional.fields["key"], is accepted only when it is written exactly as this function writes it (split_map_key in
+    field_types.py). Two other places write text derived from a rule between double quotes, each with its own guard:
     - the backend's CIDR template, net.ip_in_range_cidr(field, "..."), in
       convert_condition_field_eq_val_cidr, which writes str() of the parsed network and rejects
       a line break, a lone surrogate and an IPv6 scope ID, the only part of a network that can hold arbitrary text;

@@ -196,7 +196,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       number into a field name in a query. Both paths that write a field name go through it: `escape_and_quote_field`
       and the `|cidr` template. In an ordinary conversion it returns the name unchanged. A query expression from the
       operator's pipeline is text that `_field_text` can't change, so `_checked_expression` refuses one that names any
-      variable but the event being written.
+      variable but the event being written. It also looks inside the key of a map field, so an expression on
+      `additional.fields["$name"]` is refused in a correlation rule (a known limit, #111).
     - `convert_correlation_rule_from_template`, which all of pySigma's methods for the types call, lays out the
       sections (`_correlation_sections`) and records the text on the rule. `YaraLPostprocessingTransformation` writes
       only that exact text, so a callback or postprocessing step that changes it is an error.
@@ -266,6 +267,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     - A negated `_AllOf` is refused by `_check_negatable`, because `all` applies to one comparison and not to an OR of
       two. A double negation isn't, because nothing is negated in the end.
     - Each member of a grouped alias decides for itself.
+    - A map field with a key (#111) is never repeated, also under a repeated field such as `security_result`: Google's
+      expressions page says that a map gives the first value, and that `any` and `all` can't be used with one.
     - A negated condition that an empty value also matches (a `|re` that matches the empty string, an explicit 0,
       `false` or first enum name) is written like any other negated condition, with no special case. "Sources of
       truth" says what is known about these conditions on an event where the field isn't set.
@@ -624,6 +627,13 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `value_kind()` give a grouped name its members' shared type, and the backend uses them to find enum, numeric,
     bool and string fields, and the fields it refuses (#94). `INTEGER_MAXIMUMS` and `FLOAT_MAXIMUMS` give each numeric
     type's largest value.
+    `split_map_key()` is the only code that reads a map field with its key, such as `additional.fields["key"]` (#111).
+    It accepts a key only when it is written exactly as `quoted_string` writes it. The schema walk behind
+    `udm_field_type()` and `is_repeated()` asks it, and gives such a name the type string when `_takes_map_key()` finds
+    from the schema that the field is a map: a Label field, or `fields` after a Struct field. An event field that the
+    schema lists without fields (`additional`, `extracted`) counts as a Struct, because the schema has no type for event
+    fields. `is_field_name()` checks only the text of a name, for `SecOpsBackend._check_field_name` and `event_field`.
+    Code that needs to know about map fields asks these functions; don't look for brackets anywhere else.
     `_top_level_key()` is the only code that chooses the entry of `TopLevelFields` for a name's first part (#146), and
     `top_level_fields_of()` returns that entry: the shared noun fields for a name in `Nouns`, the entry for any other
     event field, and `None` for anything else, including `noun`. `noun` is the schema's internal key for the fields the
@@ -844,6 +854,19 @@ third. Read the detail page, not only an overview, because overviews leave out e
     are set and differ (checked with `metadata.vendor_name` and `metadata.product_name`), and `= ""` finds events where
     a text field isn't set (checked with `target.url`). In UDM search and in a rule, `a != b nocase` also finds events
     where only `a` is set (checked with `metadata.vendor_name` and `target.url`).
+  - Settled on a SecOps tenant for map fields (#55, K1 to K5, #111, 2026-12-27): a rule with a string and `nocase`,
+    regular expressions, `!=` and `= ""` compiles on `additional.fields["key"]`, `target.labels["key"]`,
+    `target.resource.attribute.labels["key"]` and `security_result.detection_fields["key"]`, without the `udm.` that
+    Google's expressions page puts in front of `additional`. For labels SecOps adds the warning "labels field is
+    deprecated and might not populate as expected." (K1). `net.ip_in_range_cidr` on a map field, and a key with an
+    escaped quote and backslash (`["a\"b\\c"]`), compile in a rule and are accepted in UDM search (K2). An event without
+    the key reads as an empty string: in UDM search `= ""` and `!= "x" nocase` find the same events and `!= ""` finds
+    none, and a rule with both `= ""` and `!= "x" nocase` gives detections; `!= ""` wasn't run in a rule (K3).
+    `extracted.fields["key"]` and `target.url_metadata.last_http_response_headers.fields["key"]` compile in a rule; the
+    key directly after a Struct field's name wasn't tested, so the backend refuses it (K4). A rule that compares
+    `additional.fields["a"]` with `target.hostname`, and uses map fields for a group variable, in `count_distinct` and
+    in `array_distinct`, compiles, and UDM search accepts the comparison; the keys were made up, so nothing was found
+    (K5).
   - Settled on a SecOps tenant for bytes fields (#55, F1 to F3): in a rule, `metadata.id` compared with a quoted
     string, with or without `nocase`, or with a regular expression doesn't compile. Google's YARA-L
     [functions page](https://docs.cloud.google.com/chronicle/docs/yara-l/functions) documents `bytes.to_base64` and
@@ -1024,7 +1047,12 @@ These apply to all Python code in the repository, including tests and `utils/`.
     and collect the error, so the backend's overrides don't catch it and the file is named once. The pipeline's checks
     on a detection item pass the item's location as `source=`. For a mistake in a filter kept in its own file, that
     names the filter's file only while no earlier step has parsed the condition, because parsing gives every item the
-    rule file's location. Windows channel rules with `EventID` and registry rules with `EventType` are parsed by then.
+    rule file's location. These rules are parsed by then:
+    - a `product: windows` rule with `service: sysmon` or a channel in `CHANNEL_PROVIDERS`, whatever fields it tests,
+      unless it has a category the event-type tables know or its own `event_types`;
+    - a rule with the `registry` field mappings that tests `EventID` or `EventType` (in the category
+      `registry_rename`, only one that tests `EventType`).
+
     The backend's own errors name the rule's file.
     A plain `NotImplementedError` from someone else's pipeline step isn't translated: it propagates, like any other
     exception.
@@ -1200,9 +1228,10 @@ These rules come from bugs that reviews found in this package.
   pattern is matched against the schema's enum names (and the empty string) with pySigma's `RE2RegexEngine`, not
   Python's `re`. A pattern that engine can't compile, or that can't be encoded as UTF-8 (a lone surrogate), raises
   `SigmaFeatureNotSupportedByBackendError`. Elsewhere the package's own regexes have fixed patterns:
-  `FIELD_NAME_PATTERN` and `_VARIABLE` in `sigma/backends/secops/secops.py`, `_EVENT_TYPE_NAME`,
+  `_LEADING_VARIABLE` and `_VARIABLE` in `sigma/backends/secops/secops.py`, `_PLAIN_FIELD_NAME` and `_ESCAPED_CHAR` in
+  `sigma/pipelines/secops/field_types.py`, `_EVENT_TYPE_NAME`,
   `_RULE_NAME_OTHER_CHARS` and `_ATTACK_TECHNIQUE` in `sigma/pipelines/secops/postprocessing.py`, `_EVENT_VARIABLE`,
-  `_FIELD_NAME`, `_VARIABLE_NAME`, `_VARIABLE_NAME_OTHER_CHARS`, `_TIMESPAN`, the match window that `match_line`
+  `_VARIABLE_NAME`, `_VARIABLE_NAME_OTHER_CHARS`, `_TIMESPAN`, the match window that `match_line`
   checks and the event-type condition that `is_event_type_condition` builds from an event variable in
   `sigma/pipelines/secops/yara_l_sections.py`, `_PLAIN_NUMBER`, `_HASH_PREFIX` and `_SHA512_DIGITS` in
   `sigma/pipelines/secops/transformations.py`, and `_INTEGER_TEXT` and `_DECIMAL_TEXT` in
@@ -1244,7 +1273,7 @@ These rules come from bugs that reviews found in this package.
     from `RISK_SCORES`; `field_values_line` writes a field name from `rule.fields` only after
     `outcome_field_lines` (`postprocessing.py`) found it in the UDM schema (outcome field kinds: written for string,
     number and enum fields; left out for bool, message, grouped, other and unmapped fields), and `event_field` checks it
-    again against `_FIELD_NAME` (the backend's `FIELD_NAME_PATTERN` without the event variable); the variable name
+    again with `is_field_name` (`field_types.py`), as the backend does (see "Field names" below); the variable name
     comes from `variable_name`, which keeps only `[a-z0-9_]` and checks the result against `[a-z][a-z0-9_]*`, the
     64-character limit and the names SecOps reads in a special way. `sections_text` rejects any section line with a
     character in `LINE_BREAK_CHARS`;
@@ -1273,19 +1302,23 @@ These rules come from bugs that reviews found in this package.
   whatever their value type, except a query expression (see "Handling rule input safely").
   Google doesn't document how to write `/` inside a regex; the backend writes `\/`, which a test on a SecOps tenant
   confirmed is read as a plain `/` ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)).
-- **Field names:** the backend writes field names into the query without quoting or escaping, because Google's
-  UDM search and YARA-L documentation describe no way to quote one. Two checks keep a field name from adding query
+- **Field names:** the backend writes field names into the query without quoting or escaping, because Google's UDM
+  search and YARA-L documentation describe no way to quote one. The one part that is quoted is the key of a map field,
+  such as `additional.fields["key"]` (#111), and it must already be written as `quoted_string` writes it
+  (`split_map_key` in `field_types.py`), or the name is refused. Two checks keep a field name from adding query
   structure:
-  - **Pipeline:** `EnsureValidUDMFieldsTransformation` (`transformations.py`) checks every field name, those
-    `|fieldref` values refer to included, with `is_valid_udm_field` (`validators.py`), which requires each
-    dot-separated part to name a field at its level of `udm_field_schema.json`. A field whose type has no fields of its
-    own (a string, number, enum or timestamp) ends the name. A failure raises `InvalidUDMFieldError`, a pySigma error,
-    so sigma-cli reports it in one line and `-s` skips the rule. This check runs only when `secops_udm_pipeline()` is
-    applied.
+  - **Pipeline:** `EnsureValidUDMFieldsTransformation` (`transformations.py`) checks every field name, those `|fieldref`
+    values refer to included, with `is_valid_udm_field` (`validators.py`), which requires each dot-separated part to
+    name a field at its level of `udm_field_schema.json`. A field whose type has no fields of its own (a string, number,
+    enum or timestamp) ends the name. A key is accepted only after a map field. A failure raises `InvalidUDMFieldError`,
+    a pySigma error, so sigma-cli reports it in one line and `-s` skips the rule. This check runs only when
+    `secops_udm_pipeline()` is applied.
   - **Backend:** `SecOpsBackend._check_field_name` (`sigma/backends/secops/secops.py`) raises
-    `SigmaFeatureNotSupportedByBackendError` unless the whole name matches `FIELD_NAME_PATTERN`: dot-separated parts
-    of ASCII letters, digits and underscores, each starting with a letter or underscore, optionally after one `$name.`
-    event variable (the yara_l pipeline adds `$event1.`). It runs whatever pipeline is used, from six places:
+    `SigmaFeatureNotSupportedByBackendError` unless `is_field_name` accepts the name: dot-separated parts of ASCII
+    letters, digits and underscores, each starting with a letter or underscore, with at most one quoted key at the end,
+    optionally after one `$name.` event variable (the yara_l pipeline adds `$event1.`). It checks the text and not the
+    schema, so without `secops_udm_pipeline()` a key is accepted after any field name. It runs whatever pipeline is
+    used, from six places:
     - the `escape_and_quote_field` override, which the value writers (the backend's and pySigma 2.4.1's) call for
       every condition type except CIDR (field references included);
     - `_field_comparison`, for the field a `|fieldref` value refers to, before asking the schema about it;
