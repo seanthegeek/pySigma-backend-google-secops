@@ -35,6 +35,9 @@ ONE_VALUE: dict[str, list[Scalar]] = {
     "network.ip_protocol": PROTOCOLS,
     "target.port": NUMBERS,
     "network.is_proxy": [True],
+    # Map fields with a key (#111). The second is under a repeated field, but a map gives one value.
+    'additional.fields["a OR \\"b\\" ) \\\\"]': TEXTS,
+    'security_result.detection_fields["k"]': TEXTS,
 }
 SEVERAL_VALUES: dict[str, list[Scalar]] = {
     "target.file.names": TEXTS,  # repeated

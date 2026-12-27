@@ -456,7 +456,8 @@ def test_a_bad_event_variable_on_an_alias_list_is_reported_as_written():
         SecOpsBackend(ProcessingPipeline()).convert(SigmaCollection.from_yaml(rule))
     assert str(error.value) == (
         "Field name '$bad-x.namespace' can't be used in a SecOps query: field names may contain only ASCII letters, "
-        "digits and underscores, in dot-separated parts that don't start with a digit"
+        "digits and underscores, in dot-separated parts that don't start with a digit, and one quoted key in brackets "
+        'at the end for a map field, such as additional.fields["key"]'
     )
 
 

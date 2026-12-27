@@ -845,7 +845,8 @@ def test_a_step_that_raises_a_plain_not_implemented_error_passes_through(of_corr
         (
             lambda: placeholder_line("a", 1, "principal.ip = 1"),
             "Field name 'principal.ip = 1' can't be written into a YARA-L rule: field names may contain only ASCII "
-            "letters, digits and underscores, in dot-separated parts that don't start with a digit",
+            "letters, digits and underscores, in dot-separated parts that don't start with a digit, and one quoted key "
+            'in brackets at the end for a map field, such as additional.fields["key"]',
         ),
         (
             lambda: aggregate_line(SigmaCorrelationType.EVENT_COUNT, 1, "target.port"),

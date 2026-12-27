@@ -8,7 +8,8 @@ tighter than OR (the order Google's YARA-L expressions page gives). Anything els
 so a change to the backend's output syntax fails the tests instead of passing unchecked. A field name may carry a
 YARA-L event variable, which both sides remove, so the text of a YARA-L events: line can be read too. It must be the
 variable the caller says the query is about (`$event1.` if the caller says nothing), so a query that names another
-event is refused.
+event is refused. A map field with its key, such as `additional.fields["key"]`, is a field that holds one text
+value, and "" when the event doesn't have the key (#111).
 
 A grouped alias (such as hash or user) stands for several member fields. The callers name the aliases they use and
 their members (`aliases`); events hold the members' values. On the Sigma side a condition on an alias holds when it
@@ -288,15 +289,19 @@ def sigma_matches(cond: object, event: Event, aliases: Aliases | None = None) ->
     raise TypeError(f"The evaluator has no meaning for {type(cond).__name__}")
 
 
+# The key after a map field, as in additional.fields["key"].
+_MAP_KEY = r'(?:\["(?:[^"\\]|\\.)+"\])?'
+
 _TOKEN = re.compile(
-    r"""\s*(?:
+    rf"""\s*(?:
     (?P<lp>\()
     |(?P<rp>\))
     |(?P<kw>AND|OR|NOT)\b
-    |net\.ip_in_range_cidr\((?:(?P<cm>any|all)\ )?(?P<cf>(?:\$event[0-9]+\.)?[A-Za-z_][\w.]*),\ "(?P<cv>[^"]*)"\)
-    |(?:(?P<m>any|all)\ )?(?P<f>(?:\$event[0-9]+\.)?[A-Za-z_][\w.]*)
+    |net\.ip_in_range_cidr\((?:(?P<cm>any|all)\ )?(?P<cf>(?:\$event[0-9]+\.)?[A-Za-z_][\w.]*{_MAP_KEY})
+        ,\ "(?P<cv>[^"]*)"\)
+    |(?:(?P<m>any|all)\ )?(?P<f>(?:\$event[0-9]+\.)?[A-Za-z_][\w.]*{_MAP_KEY})
     \ (?P<op>!=|<=|>=|=|<|>)\ (?P<v>"(?:[^"\\]|\\.)*"|/(?:[^/\\]|\\.)*/|-?\d+|true\b|false\b
-        |(?P<other>(?:\$event[0-9]+\.)?[A-Za-z_]\w*(?:\.\w+)+))(?P<nc>\ nocase)?
+        |(?P<other>(?:\$event[0-9]+\.)?[A-Za-z_]\w*(?:\.\w+)+{_MAP_KEY}))(?P<nc>\ nocase)?
     )""",
     re.X,
 )

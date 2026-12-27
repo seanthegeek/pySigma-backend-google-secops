@@ -480,8 +480,9 @@ by AttackIQ as `pysigma-backend-secops`.
   - the backend itself rejects any field name that isn't dot-separated parts made of ASCII letters, digits and
     underscores, where no part starts with a digit (optionally after one `$name.` event variable, such as the `$event1.`
     that YARA-L output adds), with `SigmaFeatureNotSupportedByBackendError`. This applies whatever processing pipeline
-    is used. Custom pipelines that map fields to names the pattern doesn't allow, such as map syntax
-    (`additional.fields["k"]`) or names with hyphens, now fail at the backend instead of producing a query.
+    is used. The one other form it accepts is a quoted key at the end, as in `additional.fields["key"]`
+    ([#111](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/111)). Custom pipelines that map fields
+    to any other name, such as one with a hyphen, fail at the backend instead of producing a query.
 - Keywords (values without a field name) were quoted twice in UDM output (`""foo""`), so a keyword could add
   conditions of its own to the query, and in YARA-L output they became a search on a field named `$event1.None`.
   Keywords now raise `SigmaFeatureNotSupportedByBackendError` in both formats, because the backend has no way to
@@ -763,6 +764,11 @@ by AttackIQ as `pysigma-backend-secops`.
   group-by fields that stand for several UDM fields (such as `ComputerName`), more than 20 group-by entries, processing
   pipelines that rearrange a rule's `fields` or refuse unknown names, and the `default` format are refused.
   See [Correlation rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/correlation-rules.md).
+- Map fields with a key, such as `additional.fields["key"]` and `target.labels["key"]`, can be used in rules,
+  correlation rules and your own pipelines, in both formats
+  ([#111](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/111)). They are written as text fields
+  that hold one value. `secops_udm` maps no Sigma field to one. See
+  [Map fields](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/map-fields.md).
 - `|fieldref`, which compares two fields of one event, converts in both formats
   ([#118](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/118)). `User|fieldref: ParentUser` is
   `(target.user.userid = principal.user.userid nocase AND target.user.userid != "")`, and `not` and `|neq` also find

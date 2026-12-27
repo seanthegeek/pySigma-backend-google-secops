@@ -6,18 +6,48 @@ The schema (``udm_field_schema.json``) gives every field a type, such as ``strin
 ``is_repeated`` says, from the same walk, whether the name can stand for several values.
 ``is_valid_udm_field`` in ``validators.py`` uses it too, so field names are checked and typed
 by the same walk. (``utils/compare_udm_schemas.py`` still walks the schema itself.)
+
+A value in a map field is named with its key, such as ``additional.fields["key"]`` (#111).
+``split_map_key`` is the only code that reads that form. Everything else asks it, or the walk,
+which uses it.
 """
 
 import logging
+import re
 import sys
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Literal
 
+from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
+
+from .quoting import quoted_string
+
 logger = logging.getLogger(__name__)
 
 EVENT_VARIABLE_PREFIX = "$event1."
 """The event variable that the ``yara_l`` output pipeline puts in front of every field name."""
+
+# A field name without a map key: dot-separated parts of ASCII letters, digits and underscores, each starting with a
+# letter or underscore. [A-Za-z0-9_], not \w, which also matches letters and digits of other scripts.
+_PLAIN_FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+
+# A backslash and the character it escapes in a map key as it is written.
+_ESCAPED_CHAR = re.compile(r"\\(.)", re.DOTALL)
+
+FIELD_NAME_RULE = (
+    "field names may contain only ASCII letters, digits and underscores, in dot-separated parts that don't start with "
+    'a digit, and one quoted key in brackets at the end for a map field, such as additional.fields["key"]'
+)
+"""What an error message says about the names ``is_field_name`` accepts."""
+
+# The types on Google's UDM field list that YARA-L's map syntax works on: "YARA-L supports maps for the Struct and Label
+# data types" (https://docs.cloud.google.com/chronicle/docs/yara-l/expressions, "YARA-L map support"), as the schema
+# writes them. Label has fields of its own there, so a schema may write it "@label" or "label", like any such type.
+_LABEL_TYPE = "label"
+_STRUCT_TYPE = "google.protobuf.struct"
+# What a Struct field's name is followed by before the key: additional.fields["key"].
+_STRUCT_ENTRIES = "fields"
 
 FieldKind = Literal["string", "number", "enum", "bool", "message", "group", "other"]
 
@@ -60,7 +90,8 @@ class UDMFieldType:
 
     ``kind`` is one of:
 
-    - ``"string"``: the schema type ``string``.
+    - ``"string"``: the schema type ``string``, and a map field with a key, such as
+      ``additional.fields["key"]``.
     - ``"number"``: ``int32``, ``int64``, ``uint32``, ``uint64``, ``float`` or ``double``.
     - ``"enum"``: a field limited to a fixed list of names (``@enum:...``). ``enum_names`` holds them.
     - ``"bool"``: ``bool``.
@@ -75,7 +106,9 @@ class UDMFieldType:
 
     ``schema_type`` is the type text from the schema (``"string"``, ``"uint64"``,
     ``"@enum:network.ip_protocol"``, ``"@network"``). A top-level name, a field the schema lists
-    inline and a grouped name have no type text, so they use ``"message"`` or ``"group"``.
+    inline and a grouped name have no type text, so they use ``"message"`` or ``"group"``. A map
+    field with a key has ``"string"``, although the schema's type for the map is ``@label`` or
+    ``google.protobuf.struct`` (``additional`` and ``extracted`` have no type text).
 
     ``enum_names`` holds the allowed names in the schema's order for an enum field, and is empty
     for every other kind.
@@ -93,6 +126,43 @@ def strip_event_variable(field_path: str) -> str:
     works for names with and without the prefix.
     """
     return field_path.removeprefix(EVENT_VARIABLE_PREFIX)
+
+
+def split_map_key(name: str) -> tuple[str, str] | None:
+    """Split a name such as ``additional.fields["key"]`` into the part before the bracket and the key, or return
+    ``None`` for any other name (#111).
+
+    This reads only the form: it doesn't say whether the field is a map (``udm_field_type`` does). The part before the
+    bracket must be a plain field name, without an event variable: use ``strip_event_variable`` first. The key is
+    returned as the text it stands for, and must not be empty. It must be written exactly as ``quoted_string`` writes
+    that text, because names go into the query as they are. So a double quote or a backslash that isn't escaped, an
+    escape other than ``\\"`` and ``\\\\``, a line break and a lone surrogate all give ``None``, and no key can end its
+    quotes early.
+    """
+    field, bracket, rest = name.partition("[")
+    if not bracket or not rest.endswith("]") or _PLAIN_FIELD_NAME.fullmatch(field) is None:
+        return None
+    written = rest[:-1]
+    key = _ESCAPED_CHAR.sub(r"\1", written[1:-1])
+    if not key:
+        return None
+    try:
+        if quoted_string(key) != written:
+            return None
+    except SigmaFeatureNotSupportedByBackendError:
+        # A line break or a lone surrogate.
+        return None
+    return field, key
+
+
+def is_field_name(name: str) -> bool:
+    """Whether a name, without an event variable, is safe to write into a query: a plain field name, or one with a map
+    key (``split_map_key``).
+
+    This checks the text only, not whether the schema has the field or whether it is a map. Google's UDM search and
+    YARA-L documentation describe no way to quote a field name, so nothing else may be written as one.
+    """
+    return _PLAIN_FIELD_NAME.fullmatch(name) is not None or split_map_key(name) is not None
 
 
 def _kind_of(schema_type: str, subtypes: dict[str, Any]) -> FieldKind:
@@ -166,7 +236,8 @@ def udm_field_type(field_path: str, udm_schema: dict[str, Any]) -> UDMFieldType 
     The name is walked through the schema one dotted part at a time. A part may name a field
     of a nested message, and a repeated field is written the same way as a single one.
     A field whose type has no fields of its own (a string, a number, an enum, a timestamp)
-    ends the path, so any part after it makes the name unknown. The name must not carry the
+    ends the path, so any part after it makes the name unknown. A map field with a key, such as
+    ``additional.fields["key"]``, is a string (see ``_takes_map_key``). The name must not carry the
     ``$event1.`` prefix: use ``strip_event_variable`` first.
     """
     walked = _walk(field_path, udm_schema)
@@ -186,6 +257,10 @@ def is_repeated(field_path: str, udm_schema: dict[str, Any]) -> bool:
     - a grouped name (``ip``, ``hash`` and the others in the schema's ``GroupedFields``). It is an
       alias and not a UDM field with a label of its own, and its members differ (``principal.ip`` is
       repeated, ``principal.hostname`` isn't), so ask about each member;
+    - a map field with a key, such as ``security_result.detection_fields["key"]``, although an event can
+      have several ``security_result`` entries: "the map access will deterministic return the first value", and
+      ``any`` and ``all`` can't be combined with a map
+      (https://docs.cloud.google.com/chronicle/docs/yara-l/expressions, "YARA-L map support");
     - a name the schema doesn't have, such as one that still carries the ``$event1.`` prefix: use
       ``strip_event_variable`` first;
     - every name, in a schema that records no repeated fields (one from an older generator).
@@ -199,6 +274,11 @@ def _walk(field_path: str, udm_schema: dict[str, Any]) -> tuple[UDMFieldType, bo
 
     The one walk behind ``udm_field_type`` and ``is_repeated``.
     """
+    entry = split_map_key(field_path)
+    if entry is not None:
+        # "Map syntax can only return a string value" (Google's expressions page, "Other types of values").
+        return (UDMFieldType("string", "string"), False) if _takes_map_key(entry[0], udm_schema) else None
+
     parts = field_path.split(".")
     subtypes = udm_schema["Subtypes"]
 
@@ -239,3 +319,23 @@ def _walk(field_path: str, udm_schema: dict[str, Any]) -> tuple[UDMFieldType, bo
         else:
             return None
     return result, repeated
+
+
+def _takes_map_key(field: str, udm_schema: dict[str, Any]) -> bool:
+    """Whether a key in brackets may follow this name, the part of a field name before the bracket.
+
+    True for a field of the type Label (``target.labels``), and for ``fields`` after a field of the type Struct
+    (``additional.fields``, ``target.url_metadata.html_meta.fields``). Google's page shows both forms. The schema has no
+    type for an event field itself, only the fields of its type. ``additional`` and ``extracted`` are Structs, whose
+    fields Google's list doesn't give, so an event field with no fields of its own counts as one.
+    """
+    field_type = udm_field_type(field, udm_schema)
+    if field_type is not None and field_type.schema_type.removeprefix("@") == _LABEL_TYPE:
+        return True
+    struct, _, last = field.rpartition(".")
+    if last != _STRUCT_ENTRIES:
+        return False
+    if "." not in struct:
+        return top_level_fields_of(struct, udm_schema) == {}
+    struct_type = udm_field_type(struct, udm_schema)
+    return struct_type is not None and struct_type.schema_type == _STRUCT_TYPE

@@ -43,11 +43,13 @@ from sigma.exceptions import (
 )
 from sigma.pipelines.secops.field_types import (
     EVENT_VARIABLE_PREFIX,
+    FIELD_NAME_RULE,
     FLOAT_MAXIMUMS,
     INTEGER_MAXIMUMS,
     INTEGER_MINIMUMS,
     FieldKind,
     UDMFieldType,
+    is_field_name,
     is_repeated,
     strip_event_variable,
     value_kind,
@@ -110,12 +112,10 @@ from sigma.types import (
     SpecialChars,
 )
 
-# A field name the backend may write into a query: dot-separated names made of ASCII letters,
-# digits and underscores, each starting with a letter or underscore. The optional first
-# part ("$event1.") is the event variable that the yara_l output pipeline puts in front
-# of every field. Google's UDM search and YARA-L documentation describe no way to quote
-# or escape a field name, so the backend rejects any other name instead of quoting it.
-FIELD_NAME_PATTERN = re.compile(r"(?:\$[A-Za-z_][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+# The event variable a field name may start with, such as the "$event1." that the yara_l output pipeline puts in front
+# of every field. The rest of the name must be one that is_field_name (field_types.py) accepts: see
+# SecOpsBackend._check_field_name.
+_LEADING_VARIABLE = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*\.")
 
 # A YARA-L variable in the text of a query expression, as SecOpsBackend._checked_expression looks for one: "$" and any
 # word characters, more than a real name can have, so that no variable is missed.
@@ -1372,13 +1372,17 @@ class SecOpsBackend(TextQueryBackend):
         """Reject a field name that could change the structure of the query.
 
         The backend writes field names into the query without quoting, so a name with
-        spaces, quotes, operators or brackets could add conditions of its own. This check
-        runs whatever processing pipeline was used, including none.
+        spaces, quotes, operators or brackets could add conditions of its own. A map key at the end of the
+        name, as in additional.fields["key"], is the one exception, because is_field_name accepts it only when it is
+        quoted as quoted_string quotes it (#111). This check runs whatever processing pipeline was used, including none.
+
+        It checks the form of the name only, not the UDM schema. So without the secops_udm pipeline, which does check
+        the schema, a name with a key passes here even when its field isn't a map or isn't a UDM field at all.
         """
-        if FIELD_NAME_PATTERN.fullmatch(field_name) is None:
+        variable = _LEADING_VARIABLE.match(field_name)
+        if not is_field_name(field_name[variable.end() :] if variable else field_name):
             raise SigmaFeatureNotSupportedByBackendError(
-                f"Field name {field_name!r} can't be used in a SecOps query: field names may contain only "
-                "ASCII letters, digits and underscores, in dot-separated parts that don't start with a digit",
+                f"Field name {field_name!r} can't be used in a SecOps query: {FIELD_NAME_RULE}",
                 source=source,
             )
 
@@ -2748,7 +2752,7 @@ class SecOpsBackend(TextQueryBackend):
         but a variable the text itself names stays: $event1. in the query of the second rule would compare the first
         rule's event, and a placeholder in the queries of two rules would join their events. So while a correlation
         rule's queries are written, the only name after a "$" may be the event variable being written, also inside a
-        string, where another one would do no harm.
+        string or a field name's map key, where another one would do no harm.
         """
         if self._event_number is None:
             return text

@@ -796,7 +796,8 @@ def test_backend_rejects_field_name_with_query_syntax(detection, output_format, 
     assert str(excinfo.value) == (
         f"Field name '{field_prefix}principal.hostname.x = \"a\" OR principal.hostname' can't be used in a SecOps"
         " query: field names may contain only ASCII letters, digits and underscores, in dot-separated parts that don't"
-        " start with a digit"
+        " start with a digit, and one quoted key in brackets at the end for a map field, such as"
+        ' additional.fields["key"]'
     )
 
 
@@ -815,7 +816,8 @@ def test_backend_rejects_field_reference_to_field_name_with_query_syntax(output_
         backend.convert(_collection("        'principal.hostname|fieldref': 'a b'"), output_format)
     assert str(excinfo.value) == (
         f"Field name '{field_prefix}a b' can't be used in a SecOps query: field names may contain only ASCII letters,"
-        " digits and underscores, in dot-separated parts that don't start with a digit"
+        " digits and underscores, in dot-separated parts that don't start with a digit, and one quoted key in brackets"
+        ' at the end for a map field, such as additional.fields["key"]'
     )
 
 
@@ -874,7 +876,8 @@ def test_windash_expansion_converts(output_format, expected):
 
 GUARD_MESSAGE_SUFFIX = (
     " can't be used in a SecOps query: field names may contain only ASCII letters, digits and underscores,"
-    " in dot-separated parts that don't start with a digit"
+    " in dot-separated parts that don't start with a digit, and one quoted key in brackets at the end for a map field,"
+    ' such as additional.fields["key"]'
 )
 
 
@@ -898,7 +901,7 @@ def _rule_from_dict(field: str, value: object = "evil", modifier: str = "") -> S
 @pytest.mark.parametrize(
     "field_name",
     [
-        pytest.param('additional.fields["k"]', id="map-syntax"),
+        pytest.param("additional.fields['k']", id="map-key-in-single-quotes"),
         pytest.param("a-b", id="hyphen"),
         pytest.param("1a", id="starts-with-digit"),
         pytest.param("a.1b", id="later-part-starts-with-digit"),
