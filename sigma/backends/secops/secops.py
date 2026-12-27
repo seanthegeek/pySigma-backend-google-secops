@@ -186,14 +186,14 @@ _VARIABLE = re.compile(r"\$\w+")
 # literal works in both UDM search and YARA-L.
 
 # Characters that have a special meaning in a regular expression, plus the "/" delimiter.
-# This is the set pySigma's SigmaString.to_regex() escapes (pySigma 2.2.0, sigma/types.py),
+# This is the set pySigma's SigmaString.to_regex() escapes (pySigma 2.4.1, sigma/types.py),
 # with "/" added.
 _REGEX_SPECIAL_CHARS = frozenset(".*+?^$[](){}\\|/")
 
 # The engine that matches a pattern from a rule against an enum field's names (see
 # SecOpsBackend._enum_condition). RE2 never backtracks, so no pattern can make the conversion hang;
-# Python's re can. This is pySigma's own RE2 wrapper (sigma/policy/regex_engine.py in pySigma 2.2.0),
-# which needs the google-re2 package that pySigma 2.2.0 depends on.
+# Python's re can. This is pySigma's own RE2 wrapper (sigma/policy/regex_engine.py in pySigma 2.4.1),
+# which needs the google-re2 package that pySigma 2.4.1 depends on.
 _ENUM_PATTERN_ENGINE = RE2RegexEngine()
 
 # The only number text the backend writes on a numeric field (see SecOpsBackend._number_condition): a whole number
@@ -730,13 +730,12 @@ class SecOpsBackend(TextQueryBackend):
       they must be two different UDM fields, and |contains, |startswith and |endswith are refused with it (see
       _field_comparison).
     - A correlation rule (#97) is converted to a YARA-L rule with a match: section (see convert_correlation_rule):
-      every type but value_percentile, and a temporal type only when all its rules must match. The backend doesn't
-      write one as a UDM search, so the default format refuses it.
+      every type but value_percentile (a temporal type only for the conditions _temporal_condition in
+      correlation.py accepts). The backend doesn't write one as a UDM search, so the default format refuses it.
     - A rule the backend can't express (a keyword, a negated condition with no opposite form, a
-      value_percentile correlation rule, and so on) raises SigmaFeatureNotSupportedByBackendError, which the backend
-      collects when collect_errors is on, so sigma-cli's -s option skips the rule. pySigma raises and collects that
-      error for its own checks (a boolean on a text field and so on). The backend's own plain
-      NotImplementedError raises are translated by convert_rule (see _unsupported).
+      value_percentile correlation rule, and so on) raises SigmaFeatureNotSupportedByBackendError, which is
+      collected when collect_errors is on, so sigma-cli's -s option skips the rule. pySigma raises that error for
+      its own checks too (a boolean on a text field and so on).
     - The notes inherited from AttackIQ say that UDM search matches only the first condition
       under a NOT and gives inconsistent results for NOT compared with !=. That is why the
       backend writes != rather than NOT wherever it can, and splits a negated value list into
@@ -911,49 +910,13 @@ class SecOpsBackend(TextQueryBackend):
         finally:
             self._in_convert, self._in_callback = before
 
-    # Since pySigma 2.4.1, SigmaFeatureNotSupportedByBackendError is also a NotImplementedError, and pySigma raises
-    # it itself, locating and collecting it (sigma/conversion/base.py, the `except SigmaError` handlers in
-    # convert_rule and convert_correlation_rule). A plain NotImplementedError (this backend raises a few) is not a
-    # SigmaError: pySigma's convert_rule adds a "(while <stage> rule <source>)" suffix and raises it again, so
-    # sigma-cli's -s option couldn't skip the rule. convert_rule below turns that one into
-    # SigmaFeatureNotSupportedByBackendError, which _unsupported collects. The stage names are the three strings
-    # convert_rule puts in that suffix. Only a plain NotImplementedError is translated; any other exception is a
-    # bug and still propagates.
-    _PYSIGMA_STAGES: ClassVar[tuple[str, ...]] = (
-        "applying processing pipeline on",
-        "converting",
-        "finalizing query for",
-    )
-
-    def _unsupported(self, rule: SigmaRule | SigmaCorrelationRule, error: NotImplementedError) -> list[Any]:
-        """Report a rule the backend can't express as a SigmaFeatureNotSupportedByBackendError.
-
-        With collect_errors on, the new error is added to self.errors and no queries are returned; otherwise it is
-        raised, with the original error as its cause. The message is the original one without the one
-        "(while ... rule ...)" suffix that pySigma's convert_rule adds, because the new error already names the rule
-        file. The suffix is removed only when the error has exactly one argument and it is a string.
-        """
-        message = str(error)
-        if len(error.args) == 1 and isinstance(error.args[0], str):
-            for stage in self._PYSIGMA_STAGES:
-                suffix = f" (while {stage} rule {rule.source})"
-                if message.endswith(suffix):
-                    message = message.removesuffix(suffix)
-                    break
-        translated = SigmaFeatureNotSupportedByBackendError(message, source=rule.source)
-        if self.collect_errors:
-            translated.__cause__ = error
-            self.errors.append((rule, translated))
-            return []
-        raise translated from error
-
     def convert_rule(
         self,
         rule: SigmaRule,
         output_format: str | None = None,
         callback: _ConversionCallback | None = None,
     ) -> list[Any]:
-        """Convert one rule, reporting a NotImplementedError as a SigmaFeatureNotSupportedByBackendError.
+        """Convert one rule as pySigma does, after preparing the rule and the pipeline.
 
         The pipeline is the one for this output format, whatever format the backend converted to before
         (_use_pipeline_for), and a conversion the callback starts leaves it as it was (_own_pipeline_kept).
@@ -980,15 +943,7 @@ class SecOpsBackend(TextQueryBackend):
                 self.errors.append((rule, error))
                 return []
             raise
-        try:
-            return super().convert_rule(rule, output_format, self._own_pipeline_kept(callback))
-        except SigmaError:
-            # SigmaFeatureNotSupportedByBackendError is also a NotImplementedError (pySigma 2.4.1 and later). pySigma's
-            # convert_rule has already collected such an error or filled in the rule's file, so it must pass through
-            # unchanged; translating it again would name the file twice.
-            raise
-        except NotImplementedError as error:
-            return self._unsupported(rule, error)
+        return super().convert_rule(rule, output_format, self._own_pipeline_kept(callback))
 
     def convert_correlation_rule(
         self,
@@ -1023,19 +978,12 @@ class SecOpsBackend(TextQueryBackend):
                 self.errors.append((rule, error))
                 return []
             raise
-        except NotImplementedError as error:
-            return self._unsupported(rule, error)
         # The pipeline makes a new list of the steps it applied when it starts on a rule (ProcessingPipeline.apply in
         # sigma/processing/pipeline.py, the same in pySigma 2.4.1 and 2.5.0), so another list means that it started.
         applied_before = self.last_processing_pipeline.applied
         self._correlation_plan = plan
         try:
             return super().convert_correlation_rule(rule, output_format, method, self._own_pipeline_kept(callback))
-        except SigmaError:
-            # Already located by pySigma; see convert_rule.
-            raise
-        except NotImplementedError as error:
-            return self._unsupported(rule, error)
         finally:
             self._correlation_plan = None
             if self.last_processing_pipeline.applied is not applied_before:
@@ -1437,7 +1385,7 @@ class SecOpsBackend(TextQueryBackend):
     def escape_and_quote_field(self, field_name: str) -> str:
         """Check a field name before it is written into the query.
 
-        The value writers (this backend's and pySigma 2.2.0's) pass field names through this
+        The value writers (this backend's and pySigma 2.4.1's) pass field names through this
         method for every condition type except CIDR, including both fields of a field reference
         (fieldref). The CIDR conversion writes the field name through _field_text directly, so
         _field_written checks the name itself before dispatching.
@@ -1489,15 +1437,15 @@ class SecOpsBackend(TextQueryBackend):
         it. On a repeated field in YARA-L those texts also have "all" or "any" (see _Field), and a negated _AllOf is
         refused. None of those texts has an OR outside parentheses.
         A value type whose writer returns plain text can't be negated this way, so a negated one raises
-        NotImplementedError instead of being written without its negation. A positive one is written as it is, and
-        the backend can't tell whether it has an OR outside parentheses.
+        SigmaFeatureNotSupportedByBackendError instead of being written without its negation. A positive one is written
+        as it is, and the backend can't tell whether it has an OR outside parentheses.
 
         In YARA-L a grouped alias (such as $event1.hash) is written as an _AnyMember of the same condition on each of
         its member fields (_member_condition, #145). The condition is first written for the alias itself, so a value
         the backend rejects is rejected with the alias's name, in both output formats.
 
         An expansion (|windash, |base64offset) stands for an OR of its values. Positive, it is written as that OR,
-        built here as a ConditionOR with no parent, so that, as with pySigma 2.2.0's
+        built here as a ConditionOR with no parent, so that, as with pySigma 2.4.1's
         convert_condition_field_eq_expansion, it has no parentheses of its own; an AND that contains it adds them
         (#16, see _grouped_in). Negated, it is an AND of its negated values. An expansion of field references
         (|windash|fieldref) is refused: it would change the field's name, and pySigma's field mappings, the one that
@@ -1516,7 +1464,7 @@ class SecOpsBackend(TextQueryBackend):
                 return self._joined("AND", [self._field_written(value, state, True) for value in values])
             self._check_field_name(cond.field, source=source)
             return self._or_written(ConditionOR([*values], source), state)
-        # pySigma's CIDR conversion (convert_condition_field_eq_val_cidr in pySigma 2.2.0)
+        # pySigma's CIDR conversion (convert_condition_field_eq_val_cidr in pySigma 2.4.1)
         # writes cond.field without calling escape_and_quote_field, so check the field name
         # here, before any value-specific method runs. A condition that pySigma or this backend
         # builds during conversion, such as one value of a windash expansion, has no "source" attribute.
@@ -1532,7 +1480,7 @@ class SecOpsBackend(TextQueryBackend):
                 self._check_negatable(cond, condition)
             return _Written(condition.text(negated), "NOT" if negated else "", False)
         if negated:
-            raise NotImplementedError(
+            raise SigmaFeatureNotSupportedByBackendError(
                 f"A negated {type(cond.value).__name__} condition isn't supported by the SecOps backend"
             )
         # The members' query expressions are each in parentheses and joined with OR inside another pair, so that
@@ -1661,7 +1609,7 @@ class SecOpsBackend(TextQueryBackend):
     def _field_condition(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
     ) -> _Comparison | _BoolComparison | _AnyOf | _AllOf | _FieldComparison | _FunctionCall | Any:
-        """Write a field condition for each value type pySigma 2.2.0 has (see its convert_condition_field_eq_val).
+        """Write a field condition for each value type pySigma 2.4.1 has (see its convert_condition_field_eq_val).
 
         Timestamp parts are unsupported. For other values except query expressions, a field whose kind of value
         (see value_type in field_types.py) has a writer in _TYPED_WRITERS goes to that writer first: an enum field to
@@ -1725,9 +1673,9 @@ class SecOpsBackend(TextQueryBackend):
             return self._field_comparison(cond, value)
         if isinstance(value, SigmaQueryExpression):
             return self.convert_condition_field_eq_query_expr(cond, state)
-        # Only a value type that pySigma 2.2.0 doesn't have gets here (an expansion is written by _field_written).
+        # Only a value type that pySigma 2.4.1 doesn't have gets here (an expansion is written by _field_written).
         # Raising keeps the condition from being silently left out of the query.
-        raise NotImplementedError(
+        raise SigmaFeatureNotSupportedByBackendError(
             f"A {type(value).__name__} value isn't supported by the SecOps backend (field {cond.field!r})"
         )
 
@@ -2332,7 +2280,7 @@ class SecOpsBackend(TextQueryBackend):
     ) -> str:
         """The text of a number pySigma parsed from the rule, checked by _number_text.
 
-        pySigma 2.2.0 keeps a number as an int when the int and float readings of it are equal, and as a float
+        pySigma 2.4.1 keeps a number as an int when the int and float readings of it are equal, and as a float
         otherwise (SigmaNumber in sigma/types.py). So a whole number too large for a float to hold exactly, such as
         9007199254740993 or 18446744073709551615, arrives as a float that has lost its last digits
         (9007199254740992.0, 1.8446744073709552e+19). A float with no fraction can only come from such a number,
@@ -2340,7 +2288,7 @@ class SecOpsBackend(TextQueryBackend):
         For an equality value the message suggests quoting it, because a quoted number reaches the backend as its
         exact digits. A float with a fraction that Python writes in exponent form (1e-07) is rejected here as well.
         comparison is the operator of a comparison (|lt, |lte, |gt, |gte), or None for an equality value. A
-        comparison can't be quoted: pySigma 2.2.0's SigmaCompareModifier (sigma/modifiers.py) accepts only a
+        comparison can't be quoted: pySigma 2.4.1's SigmaCompareModifier (sigma/modifiers.py) accepts only a
         SigmaNumber, so a quoted threshold fails in pySigma with SigmaTypeError. The messages for a comparison say
         so and suggest no remedy. A whole-number float written with an exponent in the rule, such as 1.0e+30, is
         kept by pySigma as an int and reaches the backend as all its digits (1000000000000000019884624838656), which
@@ -2473,7 +2421,7 @@ class SecOpsBackend(TextQueryBackend):
     ) -> str | DeferredQueryExpression:
         """Write a condition, or None for one that a pipeline removed entirely. The text comes from _written.
 
-        pySigma 2.2.0's convert_rule calls this once for each of the rule's conditions, with a new ConversionState for
+        pySigma 2.4.1's convert_rule calls this once for each of the rule's conditions, with a new ConversionState for
         each, and then finish_query with the same state. The result is kept on the state for finish_query (see
         _WRITTEN_ATTRIBUTE). The backend's own writers don't call this method for the parts of a condition; if
         something did, the outermost call would still set the state last.
@@ -2488,7 +2436,7 @@ class SecOpsBackend(TextQueryBackend):
     _WRITTEN_ATTRIBUTE: ClassVar[str] = "_secops_written"
 
     def finish_query(self, rule: SigmaRule | SigmaCorrelationRule, query: Any, state: ConversionState) -> Any:
-        """Finish the query as pySigma 2.2.0 does, and record its text when it has no OR outside parentheses (#102).
+        """Finish the query as pySigma 2.4.1 does, and record its text when it has no OR outside parentheses (#102).
 
         pySigma's convert_rule calls this after convert_condition, with the same state, for each condition that
         wrote a query. The text is recorded on the rule (grouping.py) only when the condition's _Written has
@@ -2540,7 +2488,7 @@ class SecOpsBackend(TextQueryBackend):
         This is the one writer for every part of a condition: convert_condition and the convert_condition_* methods
         return the text it gives. A NOT goes to _negation_of, an AND or OR to the list writers (when
         decide_convert_condition_as_in_expression says so) or to _and_written and _or_written, and a field condition
-        to _field_written. A value without a field, and anything else, goes to pySigma 2.2.0's convert_condition,
+        to _field_written. A value without a field, and anything else, goes to pySigma 2.4.1's convert_condition,
         which writes a query expression through convert_condition_val, rejects every other keyword, and raises
         TypeError for a type it doesn't know; the backend can't tell whether that text has an OR outside
         parentheses. A condition that a pipeline removed (None) is None.
@@ -2571,7 +2519,7 @@ class SecOpsBackend(TextQueryBackend):
         parent, at the top of the query or built for an expansion, is written without parentheses of its own, and
         with more than one part its text has an OR outside parentheses; any other OR writes its own parentheses
         (see test_secops_or_expression_parens). A part that a pipeline removed (see _negation_of) is left out, and
-        an OR with no parts left is None, as in pySigma 2.2.0's version.
+        an OR with no parts left is None, as in pySigma 2.4.1's version.
         """
         parts: list[tuple[str, bool]] = []
         for arg in cond.args:
@@ -2597,7 +2545,7 @@ class SecOpsBackend(TextQueryBackend):
         such as a query expression. An OR argument of the condition has already written its own parentheses (see
         _or_written), and _grouped_in, which looks at the operator at its top, would add a second pair. So the text
         never has an OR outside parentheses. A part that a pipeline removed is left out, and an AND with no parts
-        left is None, as in pySigma 2.2.0's version.
+        left is None, as in pySigma 2.4.1's version.
         """
         parts: list[str] = []
         for arg in cond.args:
@@ -2624,7 +2572,7 @@ class SecOpsBackend(TextQueryBackend):
           a negated value list that decide_convert_condition_as_in_expression sends to the list writers by
           convert_condition_as_in_not_expression, as one != regex per value in parentheses.
         - A condition that a pipeline removed (None, left by DropDetectionItemTransformation) is None, and so is
-          an AND or OR whose parts were all removed. pySigma 2.2.0 leaves a removed condition out of the query
+          an AND or OR whose parts were all removed. pySigma 2.4.1 leaves a removed condition out of the query
           whether or not it is negated (its convert_condition_not returns None for one), and the backend does
           the same: removing "sel" from "other and not sel" leaves "other", the same as removing it from
           "other and sel".
@@ -2636,10 +2584,10 @@ class SecOpsBackend(TextQueryBackend):
         if isinstance(cond, ConditionFieldEqualsValueExpression):
             return self._field_written(cond, state, negated=True)
         if isinstance(cond, ConditionValueExpression):
-            # Every keyword except a query expression raises NotImplementedError here (see
+            # Every keyword except a query expression is rejected here (see
             # convert_condition_val). A query expression is plain text, which can't be negated.
             self.convert_condition_val(cond, state)
-            raise NotImplementedError(
+            raise SigmaFeatureNotSupportedByBackendError(
                 f"A negated {type(cond.value).__name__} value without a field isn't supported by the SecOps backend"
             )
         if isinstance(cond, ConditionOR):
@@ -2648,8 +2596,10 @@ class SecOpsBackend(TextQueryBackend):
             return self._joined("AND", [self._negation_of(arg, state) for arg in cond.args])
         if isinstance(cond, ConditionAND):
             return self._joined("OR", [self._negation_of(arg, state) for arg in cond.args])
-        # Only a condition type that pySigma 2.2.0 doesn't have gets here.
-        raise NotImplementedError(f"A negated {type(cond).__name__} condition isn't supported by the SecOps backend")
+        # Only a condition type that pySigma 2.4.1 doesn't have gets here.
+        raise SigmaFeatureNotSupportedByBackendError(
+            f"A negated {type(cond).__name__} condition isn't supported by the SecOps backend"
+        )
 
     def _list_written(self, cond: ConditionOR | ConditionAND, state: ConversionState, negated: bool) -> _Written:
         """Write a value list, or the opposite of one when negated is true.
@@ -2741,7 +2691,7 @@ class SecOpsBackend(TextQueryBackend):
     ) -> str:
         """Conversion of field matches CIDR (|cidr) value expressions.
 
-        The same as pySigma 2.2.0's version for a backend with a cidr_expression template,
+        The same as pySigma 2.4.1's version for a backend with a cidr_expression template,
         except that a repeated field in YARA-L has "any" in front of its name (see _Field) and a
         network with an IPv6 scope ID is rejected. Python's ipaddress module
         accepts almost any text after the "%" of a scope ID and keeps it in str(network), so
@@ -2772,12 +2722,11 @@ class SecOpsBackend(TextQueryBackend):
         own convert_condition_query_expr. Every other value type is rejected as a keyword, because the backend has
         no way to search every field for a value. Checking for the one type the backend writes, rather than
         listing the types it rejects, means a value type that a later pySigma adds is rejected too, with the same
-        message. pySigma 2.2.0's version has no case for an expansion (such as a keyword with |windash), a
-        comparison, a field reference, exists or null, and raises TypeError for them, which sigma-cli doesn't
-        report cleanly.
+        message. pySigma 2.4.1's version would instead write an expansion (such as a keyword with |windash) value by
+        value, and reject a comparison, a field reference, exists, null and other types with messages of its own.
         """
         if not isinstance(cond.value, SigmaQueryExpression):
-            raise NotImplementedError(self._KEYWORD_ERROR)
+            raise SigmaFeatureNotSupportedByBackendError(self._KEYWORD_ERROR)
         return self.convert_condition_query_expr(cond, state)
 
     def convert_condition_query_expr(
@@ -2894,7 +2843,7 @@ class SecOpsBackend(TextQueryBackend):
         decide_convert_condition_as_in_expression has already checked it as a single number is checked (#162).
         Whether the regex ignores case is decided by the callers (nocase, left out for |cased values, #29).
         """
-        # pySigma 2.2.0's decide_convert_condition_as_in_expression only builds value lists
+        # pySigma 2.4.1's decide_convert_condition_as_in_expression only builds value lists
         # whose values are all strings or numbers, which is why the callers can cast.
         if not isinstance(value, SigmaString):
             value = SigmaString.from_str(str(value))

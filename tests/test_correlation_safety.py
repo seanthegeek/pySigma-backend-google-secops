@@ -790,15 +790,17 @@ class _NotImplemented(PreprocessingTransformation):
             raise NotImplementedError("no support")
 
 
+@pytest.mark.parametrize("collect_errors", [False, True])
 @pytest.mark.parametrize("of_correlation", [True, False])
-def test_a_step_that_isnt_implemented_is_reported_as_unsupported(of_correlation: bool):
+def test_a_step_that_raises_a_plain_not_implemented_error_passes_through(of_correlation: bool, collect_errors: bool):
+    # Only a SigmaError is collected, and the error is neither translated nor edited.
     step = ProcessingPipeline([ProcessingItem(_NotImplemented(of_correlation))])
-    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
-        new_backend(step).convert(collection(LOGIN, correlation()), "yara_l")
+    backend = new_backend(step, collect_errors=collect_errors)
+    with pytest.raises(NotImplementedError) as excinfo:
+        backend.convert(collection(LOGIN, correlation()), "yara_l")
+    assert type(excinfo.value) is NotImplementedError
     assert str(excinfo.value) == "no support"
-    backend = new_backend(step, collect_errors=True)
-    assert backend.convert(collection(LOGIN, correlation()), "yara_l") == []
-    assert [str(error) for _, error in backend.errors] == ["no support"]
+    assert backend.errors == []
 
 
 # The writers in yara_l_sections.py check what they are given

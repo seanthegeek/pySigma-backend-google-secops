@@ -1059,10 +1059,7 @@ def rule_directory(tmp_path):
     ],
 )
 def test_an_unmapped_field_is_collected_and_the_next_rule_converts(rule_directory, output_format, expected):
-    backend = SecOpsBackend(secops_udm_pipeline())
-    # Set after construction: pySigma annotates TextQueryBackend.__new__(cls, *args, **kwargs: dict[str, Any])
-    # (base.py:1469), so pyright rejects the keyword. At runtime the two are equivalent.
-    backend.collect_errors = True
+    backend = SecOpsBackend(secops_udm_pipeline(), collect_errors=True)
     output = backend.convert(SigmaCollection.load_ruleset([rule_directory]), output_format)
     assert output == expected
     assert len(backend.errors) == 1

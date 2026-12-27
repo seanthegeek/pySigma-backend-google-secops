@@ -111,8 +111,7 @@ def convert_tree(code_root: pathlib.Path, rules_dir: pathlib.Path) -> Conversion
         for output_format in OUTPUT_FORMATS:
             # A new backend and a freshly parsed rule for every conversion, because the
             # pipeline changes the rule objects it converts.
-            # pySigma annotates Backend.__new__'s **kwargs as dict[str, Any], so pyright rejects a valid pipeline.
-            backend = SecOpsBackend(processing_pipeline=secops_udm_pipeline())  # pyright: ignore[reportArgumentType]
+            backend = SecOpsBackend(processing_pipeline=secops_udm_pipeline())
             try:
                 text = path.read_text(encoding="utf-8")
                 results[f"{name}:{output_format}"] = list(

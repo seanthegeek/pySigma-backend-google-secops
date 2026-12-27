@@ -2,13 +2,10 @@
 
 pySigma collects only SigmaError when `collect_errors` is on, which is what sigma-cli's `-s` option uses to skip a
 rule (pySigma 2.4.1, sigma/conversion/base.py, the `except SigmaError` handlers in `convert_rule` and
-`convert_correlation_rule`). Since 2.4.1, pySigma raises SigmaFeatureNotSupportedByBackendError itself for what it
-can't write (a boolean on a text field), and that error is also a NotImplementedError. The backend's own plain
-NotImplementedError raises (a keyword, a negated event type, a negated query expression) are translated by
-`SecOpsBackend.convert_rule` into the same error type, with the original as its cause. For a correlation rule,
-`SecOpsBackend.convert_correlation_rule` raises the error type directly, and adds the file and collects it itself. An
-error that already has that type passes through unchanged, so a rule file is named once. The tests compare whole
-messages and whole queries, in both output formats.
+`convert_correlation_rule`). The backend and its pipeline raise SigmaFeatureNotSupportedByBackendError for what they
+can't write, and pySigma does too (a boolean on a text field). pySigma adds the rule's file. Any other exception,
+a plain NotImplementedError from someone else's pipeline step included, is left to pySigma, which doesn't collect it.
+The tests compare whole messages and whole queries, in both output formats.
 """
 
 from dataclasses import dataclass
@@ -19,7 +16,7 @@ import pytest
 
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
-from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
+from sigma.exceptions import SigmaError, SigmaFeatureNotSupportedByBackendError
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline, QueryPostprocessingItem
 from sigma.processing.postprocessing import QueryPostprocessingTransformation
@@ -50,18 +47,6 @@ NEGATED_EVENT_TYPE_ERROR = (
     "A negated EventType can't be converted: Sysmon's CreateKey and CreateValue, DeleteKey and DeleteValue, and "
     "SetValue and RenameKey each give one UDM event type, so excluding one would also exclude the other"
 )
-# Where each BAD_RULES error is raised: "backend" for the backend's own plain NotImplementedError, which
-# convert_rule translates (so the error's cause is that NotImplementedError), "pysigma" for an error pySigma raises as
-# a SigmaFeatureNotSupportedByBackendError itself, and "direct" for one the backend raises as that type (so neither
-# has a cause).
-ORIGIN = {
-    "b_keyword.yml": "backend",
-    "c_fieldref.yml": "direct",
-    "d_negated_event_type.yml": "backend",
-    "e_bool.yml": "pysigma",
-    "f_negated_expression.yml": "backend",
-    "g_correlation.yml": "direct",
-}
 # The backend refuses every correlation rule in the default format, and this one's type in yara_l.
 CORRELATION_ERRORS = {
     "default": (
@@ -156,16 +141,9 @@ detection:
 """
 
 
-_CAUSES: dict[str, type[Exception] | None] = {"backend": NotImplementedError, "pysigma": None, "direct": None}
-
-
 def _message(name: str, output_format: str) -> str:
     message = BAD_RULES[name][1]
     return message if isinstance(message, str) else message[output_format]
-
-
-def _cause_type(error: BaseException) -> type[BaseException] | None:
-    return None if error.__cause__ is None else type(error.__cause__)
 
 
 def _write(directory: Path, files: dict[str, str]) -> None:
@@ -175,38 +153,22 @@ def _write(directory: Path, files: dict[str, str]) -> None:
 
 @dataclass
 class RaiseInPipeline(PreprocessingTransformation):
-    """A pipeline transformation that can't handle a rule (the "applying processing pipeline" stage)."""
+    """A pipeline transformation that raises the given error."""
+
+    error: type[Exception] = NotImplementedError
 
     def apply(self, rule: Any) -> None:
-        raise NotImplementedError("the pipeline can't handle this rule")
+        raise self.error("the pipeline can't handle this rule")
 
 
 @dataclass
 class RaiseInPostprocessing(QueryPostprocessingTransformation):
-    """A query postprocessing step that can't handle a query (the "finalizing query" stage)."""
+    """A query postprocessing step that raises the given error."""
 
     error: type[Exception] = NotImplementedError
 
     def apply(self, rule: Any, query: Any) -> Any:
         raise self.error("the postprocessing can't handle this query")
-
-
-@dataclass
-class RaiseInPipelineArgs(PreprocessingTransformation):
-    """A pipeline transformation that raises NotImplementedError with the given arguments."""
-
-    args: tuple[Any, ...] = ()
-
-    def apply(self, rule: Any) -> None:
-        raise NotImplementedError(*self.args)
-
-
-@dataclass
-class RaiseInPipelineWith(PreprocessingTransformation):
-    error: type[Exception] = TypeError
-
-    def apply(self, rule: Any) -> None:
-        raise self.error("the pipeline has a bug")
 
 
 def _backend(*extra: ProcessingPipeline, collect_errors: bool = False) -> SecOpsBackend:
@@ -216,11 +178,7 @@ def _backend(*extra: ProcessingPipeline, collect_errors: bool = False) -> SecOps
     )
     for item in extra:
         pipeline += item
-    backend = SecOpsBackend(pipeline)
-    # Set after construction: pySigma annotates TextQueryBackend.__new__(cls, *args, **kwargs: dict[str, Any])
-    # (base.py:1469), so pyright rejects the keyword. At runtime the two are equivalent.
-    backend.collect_errors = collect_errors
-    return backend
+    return SecOpsBackend(pipeline, collect_errors=collect_errors)
 
 
 @FORMATS
@@ -263,7 +221,7 @@ def test_a_directory_run_skips_each_unsupported_rule_and_converts_the_rest(tmp_p
         assert type(error) is SigmaFeatureNotSupportedByBackendError
         assert error.source is not None and error.source.path == tmp_path / name
         assert str(error) == f"{_message(name, output_format)} in {tmp_path / name}"
-        assert _cause_type(error) is _CAUSES[ORIGIN[name]]
+        assert error.__cause__ is None
     # An error that was already a SigmaError keeps its own type.
     unmapped = collected["a_unmapped.yml"]
     assert type(unmapped).__name__ == "InvalidUDMFieldError"
@@ -275,16 +233,14 @@ def test_a_directory_run_skips_each_unsupported_rule_and_converts_the_rest(tmp_p
 
 @FORMATS
 @pytest.mark.parametrize("name", list(BAD_RULES))
-def test_without_collect_errors_the_error_is_raised_with_its_origin_as_its_cause(
-    tmp_path: Path, name: str, output_format: str
-):
+def test_without_collect_errors_the_error_is_raised_naming_the_file(tmp_path: Path, name: str, output_format: str):
     _write(tmp_path, {name: BAD_RULES[name][0]})
     backend = _backend()
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         backend.convert(SigmaCollection.load_ruleset([tmp_path]), output_format)
     assert type(excinfo.value) is SigmaFeatureNotSupportedByBackendError
     assert str(excinfo.value) == f"{_message(name, output_format)} in {tmp_path / name}"
-    assert _cause_type(excinfo.value) is _CAUSES[ORIGIN[name]]
+    assert excinfo.value.__cause__ is None
     assert backend.errors == []
 
 
@@ -321,49 +277,6 @@ def test_an_error_pysigma_can_already_collect_passes_through_unchanged(
 
 
 @FORMATS
-@pytest.mark.parametrize(
-    ("pipeline", "stage"),
-    [
-        pytest.param(
-            ProcessingPipeline([ProcessingItem(RaiseInPipeline())]),
-            "applying processing pipeline on",
-            id="pipeline",
-        ),
-        pytest.param(ProcessingPipeline(), "converting", id="conversion"),
-        pytest.param(
-            ProcessingPipeline(postprocessing_items=[QueryPostprocessingItem(RaiseInPostprocessing())]),
-            "finalizing query for",
-            id="finalizing",
-        ),
-    ],
-)
-@pytest.mark.parametrize("with_file", [True, False], ids=["file-source", "no-source"])
-def test_the_suffix_pysigma_adds_is_removed_at_each_stage(
-    tmp_path: Path, pipeline: ProcessingPipeline, stage: str, with_file: bool, output_format: str
-):
-    # The conversion stage fails on a keyword; the other two stages fail in the test transformations.
-    text = BAD_RULES["b_keyword.yml"][0] if stage == "converting" else GOOD
-    expected_message = {
-        "applying processing pipeline on": "the pipeline can't handle this rule",
-        "converting": KEYWORD_ERROR,
-        "finalizing query for": "the postprocessing can't handle this query",
-    }[stage]
-    if with_file:
-        _write(tmp_path, {"rule.yml": text})
-        collection = SigmaCollection.load_ruleset([tmp_path])
-        expected = f"{expected_message} in {tmp_path / 'rule.yml'}"
-    else:
-        collection = SigmaCollection.from_yaml(text)
-        expected = expected_message
-    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
-        _backend(pipeline).convert(collection, output_format)
-    assert str(excinfo.value) == expected
-    # The original error still carries pySigma's suffix, so its cause is the unedited error.
-    source = tmp_path / "rule.yml" if with_file else None
-    assert str(excinfo.value.__cause__) == f"{expected_message} (while {stage} rule {source})"
-
-
-@FORMATS
 def test_convert_rule_called_directly_reports_the_error_too(output_format: str):
     rule = SigmaRule.from_yaml(BAD_RULES["b_keyword.yml"][0])
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
@@ -382,7 +295,6 @@ def test_a_correlation_rule_is_reported_through_convert(output_format: str):
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         _backend().convert(SigmaCollection.from_yaml(text), output_format)
     assert str(excinfo.value) == CORRELATION_ERRORS[output_format]
-    # The backend raises this error type directly, so it has no cause.
     assert excinfo.value.__cause__ is None
 
     collecting = _backend(collect_errors=True)
@@ -392,35 +304,77 @@ def test_a_correlation_rule_is_reported_through_convert(output_format: str):
 
 @FORMATS
 @pytest.mark.parametrize("collect_errors", [False, True])
-def test_only_not_implemented_error_is_translated(output_format: str, collect_errors: bool):
-    pipeline = ProcessingPipeline([ProcessingItem(RaiseInPipelineWith(TypeError))])
+@pytest.mark.parametrize("error_type", [NotImplementedError, TypeError])
+def test_another_exception_from_a_step_passes_through_as_pysigma_leaves_it(
+    error_type: type[Exception], collect_errors: bool, output_format: str
+):
+    # pySigma adds the stage and the rule's file to the message and raises the same error again.
+    pipeline = ProcessingPipeline([ProcessingItem(RaiseInPipeline(error_type))])
     backend = _backend(pipeline, collect_errors=collect_errors)
-    with pytest.raises(TypeError) as excinfo:
+    with pytest.raises(error_type) as excinfo:
         backend.convert(SigmaCollection.from_yaml(GOOD), output_format)
-    assert str(excinfo.value) == "the pipeline has a bug (while applying processing pipeline on rule None)"
+    assert type(excinfo.value) is error_type
+    assert str(excinfo.value) == "the pipeline can't handle this rule (while applying processing pipeline on rule None)"
     assert backend.errors == []
 
-    finalizing = ProcessingPipeline(postprocessing_items=[QueryPostprocessingItem(RaiseInPostprocessing(TypeError))])
+    finalizing = ProcessingPipeline(postprocessing_items=[QueryPostprocessingItem(RaiseInPostprocessing(error_type))])
     backend = _backend(finalizing, collect_errors=collect_errors)
-    with pytest.raises(TypeError) as excinfo:
+    with pytest.raises(error_type) as excinfo:
         backend.convert(SigmaCollection.from_yaml(GOOD), output_format)
+    assert type(excinfo.value) is error_type
     assert str(excinfo.value) == "the postprocessing can't handle this query (while finalizing query for rule None)"
     assert backend.errors == []
 
 
-@FORMATS
-def test_a_message_that_ends_like_a_suffix_keeps_that_text_and_loses_only_the_added_suffix(output_format: str):
-    own = "no support (while converting rule None)"
-    pipeline = ProcessingPipeline([ProcessingItem(RaiseInPipelineArgs((own,)))])
-    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
-        _backend(pipeline).convert(SigmaCollection.from_yaml(GOOD), output_format)
-    assert str(excinfo.value) == own
-    assert str(excinfo.value.__cause__) == f"{own} (while applying processing pipeline on rule None)"
+# A Sigma filter kept in its own file is merged into the rule it names. When the mistake is in the filter, the error
+# names the filter's file, because the package gives the error the location of the value it rejects.
+FILTERED_RULE = """
+title: filtered
+id: 5013198d-c4e5-4ed5-8d0b-3f7f7e2b6f1a
+logsource: {category: process_creation, product: windows}
+detection:
+  sel: {CommandLine: a}
+  condition: sel
+"""
+FILTER = """
+title: filter
+logsource: {category: process_creation, product: windows}
+filter:
+  rules: [5013198d-c4e5-4ed5-8d0b-3f7f7e2b6f1a]
+  selection: SELECTION
+  condition: not selection
+"""
 
 
 @FORMATS
-def test_an_error_with_several_arguments_is_reported_unedited(output_format: str):
-    pipeline = ProcessingPipeline([ProcessingItem(RaiseInPipelineArgs(("a", "b")))])
-    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
-        _backend(pipeline).convert(SigmaCollection.from_yaml(GOOD), output_format)
-    assert str(excinfo.value) == "('a (while applying processing pipeline on rule None)', 'b')"
+@pytest.mark.parametrize(
+    ("selection", "message"),
+    [
+        ("{nosuchfield: a}", "Field 'nosuchfield' isn't a UDM field, and the secops_udm pipeline didn't map it to one"),
+        (
+            "{IntegrityLevel: x}",
+            (
+                "The value 'x' can't be used on 'target.process.integrity_level_rid': write an integrity level name "
+                "(Untrusted, Low, Medium, High, System, Protected), a SID (S-1-16-0, S-1-16-4096, S-1-16-8192, "
+                "S-1-16-8448, S-1-16-12288, S-1-16-16384, S-1-16-20480) or the RID as a number, without wildcards or "
+                "the cased modifier"
+            ),
+        ),
+        (
+            "{Hashes: 'FOO=1'}",
+            (
+                "The hash value 'FOO=1' names the algorithm 'FOO', which the SecOps backend can't search for: UDM "
+                "keeps MD5, SHA1 and SHA256 digests in the hash fields and the import hash (IMPHASH) in "
+                "target.process.file.file_metadata.pe.import_hash"
+            ),
+        ),
+    ],
+    ids=["unknown-field", "integrity-level", "hash-algorithm"],
+)
+def test_an_error_caused_by_a_filter_in_its_own_file_names_that_file(
+    tmp_path: Path, selection: str, message: str, output_format: str
+):
+    _write(tmp_path, {"rule.yml": FILTERED_RULE, "filter.yml": FILTER.replace("SELECTION", selection)})
+    with pytest.raises(SigmaError) as excinfo:
+        _backend().convert(SigmaCollection.load_ruleset([tmp_path]), output_format)
+    assert str(excinfo.value) == f"{message} in {tmp_path / 'filter.yml'}"

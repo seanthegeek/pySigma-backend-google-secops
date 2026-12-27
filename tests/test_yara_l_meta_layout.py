@@ -519,8 +519,7 @@ def test_fields_assigned_after_parsing_is_rejected_before_the_pipeline(value, me
 
     collection = SigmaCollection.from_dicts([_rule_dict()], source=source)
     collection.rules[0].fields = value  # type: ignore[assignment]  # a wrong value, as a caller could assign
-    backend = SecOpsBackend(secops_udm_pipeline())
-    backend.collect_errors = True
+    backend = SecOpsBackend(secops_udm_pipeline(), collect_errors=True)
     assert backend.convert(collection, output_format) == []
     assert len(backend.errors) == 1
     rule, error = backend.errors[0]
@@ -845,8 +844,7 @@ def test_wrong_meta_type_is_collected_by_the_backend(attribute, value, message, 
     source = SigmaRuleLocation(tmp_path / "rule.yml")
     collection = SigmaCollection.from_dicts([_rule_dict()], source=source)
     setattr(collection.rules[0], attribute, value)
-    backend = SecOpsBackend(secops_udm_pipeline())
-    backend.collect_errors = True
+    backend = SecOpsBackend(secops_udm_pipeline(), collect_errors=True)
     assert backend.convert(collection, output_format="yara_l") == []
     assert len(backend.errors) == 1
     rule, error = backend.errors[0]
