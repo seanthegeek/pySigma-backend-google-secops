@@ -43,8 +43,8 @@ FIELD_NAME_RULE = (
 
 # The types on Google's UDM field list that YARA-L's map syntax works on: "YARA-L supports maps for the Struct and Label
 # data types" (https://docs.cloud.google.com/chronicle/docs/yara-l/expressions, "YARA-L map support"), as the schema
-# writes them.
-_LABEL_TYPE = "@label"
+# writes them. Label has fields of its own there, so a schema may write it "@label" or "label", like any such type.
+_LABEL_TYPE = "label"
 _STRUCT_TYPE = "google.protobuf.struct"
 # What a Struct field's name is followed by before the key: additional.fields["key"].
 _STRUCT_ENTRIES = "fields"
@@ -330,7 +330,7 @@ def _takes_map_key(field: str, udm_schema: dict[str, Any]) -> bool:
     fields Google's list doesn't give, so an event field with no fields of its own counts as one.
     """
     field_type = udm_field_type(field, udm_schema)
-    if field_type is not None and field_type.schema_type == _LABEL_TYPE:
+    if field_type is not None and field_type.schema_type.removeprefix("@") == _LABEL_TYPE:
         return True
     struct, _, last = field.rpartition(".")
     if last != _STRUCT_ENTRIES:

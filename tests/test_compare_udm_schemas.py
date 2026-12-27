@@ -445,6 +445,14 @@ def map_schema() -> dict[str, Any]:
             id="text-field-becomes-struct",
         ),
         pytest.param(
+            lambda s: s["TopLevelFields"]["noun"].update(labels="label"),
+            lambda s: None,
+            [],
+            [],
+            0,
+            id="the-two-spellings-of-the-label-type-are-one-type",
+        ),
+        pytest.param(
             lambda s: s["TopLevelFields"]["extracted"].update(fields="@label"),
             lambda s: s["TopLevelFields"]["extracted"].update(fields="string"),
             ["extracted.fields.key", "extracted.fields.value", 'extracted.fields["key"]'],
