@@ -641,8 +641,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     with `grep -rn 'TopLevelFields' sigma utils`.
     `is_repeated()` says whether a field name can stand for several values in one event: the field, or any part of its
     name, is repeated (`intermediary.hostname`, because `intermediary` is). It reads the same walk of the schema as
-    `udm_field_type()`. It is false for a grouped alias, whose members are asked one by one, and for a name the schema
-    doesn't have, including one that still carries `$event1.`;
+    `udm_field_type()`. It is false for a grouped alias, whose members are asked one by one, for a map field with a
+    key, because SecOps reads only the first value, and for a name the schema doesn't have, including one that still
+    carries `$event1.`;
   - `validators.py`: UDM field-name checks;
   - `errors.py`: `InvalidUDMFieldError`, a `SigmaTransformationError` that names the field, and the rule file when
     the rule was loaded from a file.
