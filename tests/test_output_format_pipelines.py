@@ -398,7 +398,7 @@ def test_the_combined_pipeline_is_the_one_pysigma_makes(output_format: str | Non
 
     def combined(owner: type[Backend]) -> tuple[ProcessingPipeline, dict[str, object], dict[str, object]]:
         caller = ProcessingPipeline([_remove_q()], vars={"b": "caller", "c": "caller"})
-        backend = Customized(caller, option="value")
+        backend = Customized(caller, prepend_metadata=False)
         owner.init_processing_pipeline(backend, output_format)
         pipeline = backend.last_processing_pipeline
         steps = [
@@ -432,7 +432,7 @@ def test_the_combined_pipeline_is_the_one_pysigma_makes(output_format: str | Non
         "a": "backend",
         "b": "caller",
         "c": "format",
-        "backend_option": "value",
+        "backend_prepend_metadata": False,
         "backend": "Google SecOps UDM backend",
         "output_format": name,
     }

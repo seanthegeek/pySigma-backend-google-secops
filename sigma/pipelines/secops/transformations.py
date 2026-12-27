@@ -91,12 +91,24 @@ class GroupedAliasFieldNameTransformation(FieldMappingTransformation):
 
 @dataclass
 class SetPrependMetadataTransformation(Transformation):
+    """Record in the pipeline's state whether the metadata.event_type filter is written.
+
+    The backend option prepend_metadata, which the backend hands to the pipeline as the variable
+    backend_prepend_metadata, wins. Without it, a state an earlier step set stays, and otherwise prepend_metadata, the
+    pipeline's argument, is used.
+    """
+
     prepend_metadata: bool
 
     def apply(self, rule: SigmaRule | SigmaCorrelationRule) -> None:
         self.processing_item_applied(rule)
-        if self._pipeline.state.get("prepend_metadata", None) is None:
-            self._pipeline.state["prepend_metadata"] = self.prepend_metadata
+        pipeline = self._pipeline
+        assert pipeline is not None  # pySigma sets it before it applies a step
+        option = pipeline.vars.get("backend_prepend_metadata")
+        if isinstance(option, bool):
+            pipeline.state["prepend_metadata"] = option
+        elif pipeline.state.get("prepend_metadata", None) is None:
+            pipeline.state["prepend_metadata"] = self.prepend_metadata
 
 
 # An algorithm prefix written ALGO=value: an ASCII letter or digit, then ASCII letters, digits, "-" and "_", then "="

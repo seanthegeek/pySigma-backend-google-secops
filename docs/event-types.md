@@ -231,4 +231,5 @@ other products. Sysmon for Linux exists, but the Sigma taxonomy lists it only fo
   ([#57](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/57)).
 - Behaviour that Google's documentation doesn't settle, and that can only be confirmed on a Google SecOps tenant, is
   tracked in [#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55).
-- Set `prepend_metadata=False` (see [Pipeline Args](usage.md#pipeline-args)) to write no filter at all.
+- Set `prepend_metadata=False` (see [Pipeline Args](usage.md#pipeline-args)), or with sigma-cli the
+  [backend option](usage.md#backend-options) `-O prepend_metadata=false`, to write no filter at all.

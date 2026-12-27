@@ -9,6 +9,10 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Changed
 
+- A backend option the backend doesn't know, or a value `prepend_metadata` can't be, is an error. 1.0.0 accepted
+  every option, so a misspelled `-O` option went unnoticed. A pipeline of your own that read such an option as
+  `pipeline.vars.backend_<name>` needs its value under `vars:` in the pipeline file instead
+  ([#117](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/117)).
 - The event types the pipeline stores on a converted rule (`rule.custom_attributes["event_types"]`) are a sorted
   list, and the attribute is missing when there are none. 1.0.0 stored a Python `set`, also an empty one, so Python
   code that expects a set needs updating. `to_dict()` saves a list or nothing, and a rule saved after a conversion
@@ -754,6 +758,9 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Added
 
+- The backend option `prepend_metadata`, so sigma-cli can leave out the `metadata.event_type` filter with
+  `-O prepend_metadata=false`. It wins over the argument of `secops_udm_pipeline()`
+  ([#117](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/117)).
 - Sigma correlation rules convert to YARA-L rules with a `match:` section
   ([#97](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/97)): `event_count`, `value_count`,
   `value_sum`, `value_avg`, `value_median`, `temporal` and `temporal_ordered`. A temporal condition can need every
