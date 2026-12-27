@@ -79,6 +79,12 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
 ## Architecture
 
 - `sigma/backends/secops/secops.py`: `SecOpsBackend`, a pySigma `TextQueryBackend`.
+  - Options (#117): the constructor names its parameters (`processing_pipeline`, `collect_errors` and, by keyword
+    only, `prepend_metadata`) and takes no `**kwargs`, so any other option is Python's `TypeError`.
+    `_prepend_metadata_option` turns the option's value into `True` or `False`, or raises a `TypeError`. The option is
+    handed to pySigma's constructor only when it is given, and `init_processing_pipeline` passes it to the pipeline as
+    the variable `backend_prepend_metadata`. A subclass with options of its own must handle them before it calls
+    `super().__init__()`.
   - It builds the query text: quoting, escaping, regular expressions and negation.
   - Unsupported features: `convert_rule` calls pySigma's and lets any `SigmaError` pass through unchanged, because
     pySigma has already filled in the rule's file and, under `collect_errors`, collected it (so a file is named once).
@@ -467,7 +473,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      that a step of the backend's or the caller's pipelines left after `secops_udm` (one left by a step added after it
      in an output format pipeline isn't covered). That is too late for the values `secops_udm` converts itself, such as
      integrity levels and hash prefixes: a step that empties part of one must come before `secops_udm`;
-  2. records the `prepend_metadata` option;
+  2. records whether the event-type filter is written (`SetPrependMetadataTransformation`): the backend option
+     `prepend_metadata` if given, else a state an earlier step set, else the pipeline's argument. It is the only
+     place that decides this; the postprocessing step and the correlation code read the state it sets;
   3. sets the event types, from the log source and, for `product: windows` with `service: sysmon` or one of the
      channels in `CHANNEL_PROVIDERS` (Security, System, Application, PowerShell and four others), the event IDs the
      rule's condition requires (looked up under the provider the rule pins in `Provider_Name`, or else the channel's
@@ -978,7 +986,11 @@ third. Read the detail page, not only an overview, because overviews leave out e
   asks for the full syntax for each issue (`Fixes #1, fixes #2`); `Fixes #1, #2` isn't the documented form. GitHub
   closes linked issues a few seconds after the merge, so check again after that before closing any by hand.
 - **Handle bugs found along the way.** When work on one thing turns up a different bug (in a review, while
-  planning, or a type-checker error that turns out to be a real bug), handle it by the first of these that applies:
+  planning, or a type-checker error that turns out to be a real bug), first decide whether to raise it at all.
+  Security problems always go to the maintainer (step 1). For everything else (steps 2 to 6), before raising, filing
+  or adding to a bug, ask whether it would ever happen and check real rules, such as SigmaHQ's. If it realistically
+  wouldn't, don't. When you raise one, say who would run into it and how. Then handle it by the first of these that
+  applies:
   1. **Anything security-related goes to the maintainer privately.** That covers a possible vulnerability in this
      package or in a dependency such as pySigma or sigma-cli (see the
      [Security triage profile](#security-triage-profile): for example, a rule that escapes the generated query's
@@ -1009,11 +1021,11 @@ third. Read the detail page, not only an overview, because overviews leave out e
        tell the maintainer. Don't fix it unless the maintainer agrees.
   5. **A bug in code your own PR already changes:** fix it in that PR, with its own test and, where the changelog
      rule applies, a changelog entry.
-  6. **Otherwise file it here,** after reproducing it on the current `main`, with the steps, the actual and expected
-     output, the cause if known, where it was found, and the commit and pySigma version you reproduced it with. If
-     AttackIQ's issues already have it, link to theirs; don't comment on AttackIQ's repository without checking
-     with the maintainer. Don't fix it silently inside an unrelated PR, and don't leave it only in a review comment
-     or a PR description.
+  6. **Otherwise, if it would realistically happen, file it here,** after reproducing it on the current `main`, with
+     the steps, the actual and expected output, the cause if known, where it was found, and the commit and pySigma
+     version you reproduced it with. If AttackIQ's issues already have it, link to theirs; don't comment on
+     AttackIQ's repository without checking with the maintainer. Don't fix it silently inside an unrelated PR, and
+     don't leave it only in a review comment or a PR description.
 
 ## Python coding standards
 
@@ -1057,6 +1069,10 @@ These apply to all Python code in the repository, including tests and `utils/`.
     The backend's own errors name the rule's file.
     A plain `NotImplementedError` from someone else's pipeline step isn't translated: it propagates, like any other
     exception.
+  - **Wrong backend options** raise `TypeError`, not a pySigma error (#117). sigma-cli 4.2.0 (`sigma/cli/convert.py`)
+    catches only `TypeError` when it creates the backend, so a pySigma error raised there would show as a traceback.
+    It reports what stands between the first two `'` of the message as the parameter that isn't supported, so the
+    message for a bad value quotes `'option=value'` first.
 - **Don't catch `Exception` broadly.** Catch only the exception types there is a recovery path for. Where a broad
   catch is deliberate, mark it with `# noqa: BLE001` and a reason (see `utils/compare_conversions.py`). Ruff doesn't
   enforce `BLE` rules today, so the marker documents intent.

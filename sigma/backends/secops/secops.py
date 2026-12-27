@@ -675,6 +675,22 @@ def _take_steps_back(pipeline: ProcessingPipeline) -> None:
     pipeline.set_pipeline()
 
 
+def _prepend_metadata_option(value: object) -> bool:
+    """The prepend_metadata backend option as True or False, or a TypeError for any other value.
+
+    True, False, 1, 0 and the words "true" and "false" in any letter case are read. sigma-cli passes -O
+    prepend_metadata=1 as an int, another word as a string and a repeated option as a list. It catches only TypeError
+    when it creates a backend, and shows what stands between the first two "'" of the message as the parameter that is
+    not supported (sigma/cli/convert.py in 4.2.0), so the message quotes the option with its value first.
+    """
+    if isinstance(value, int) and value in (0, 1):  # True and False are ints too
+        return bool(value)
+    if isinstance(value, str) and value.lower() in ("true", "false"):
+        return value.lower() == "true"
+    text = ", ".join(map(str, value)) if isinstance(value, list) else str(value)
+    raise TypeError(f"SecOpsBackend() cannot use 'prepend_metadata={text}': the value must be true or false")
+
+
 class SecOpsBackend(TextQueryBackend):
     """Google SecOps UDM backend.
 
@@ -743,6 +759,11 @@ class SecOpsBackend(TextQueryBackend):
     - The backend's own writer doesn't call pySigma's public convert_condition_or, convert_condition_and,
       convert_condition_not and convert_condition_field_eq_val methods, so a subclass that overrides those hooks
       doesn't change how a rule is converted.
+    - The one backend option is prepend_metadata (sigma-cli's -O prepend_metadata=false): False leaves the
+      metadata.event_type filter out, True writes it. It wins over the argument of secops_udm_pipeline() and over the
+      state an earlier pipeline step set, and does nothing without that pipeline, which writes the filter. Without it,
+      the pipeline decides. Any other keyword argument is a TypeError, so a subclass with options of its own must
+      handle them before it calls super().__init__().
     """
 
     name: ClassVar[str] = "Google SecOps UDM backend"
@@ -823,8 +844,18 @@ class SecOpsBackend(TextQueryBackend):
     _in_convert: bool = False
     _in_callback: bool = False
 
-    def __init__(self, processing_pipeline=None, **kwargs):
-        super().__init__(processing_pipeline, **kwargs)
+    def __init__(
+        self,
+        processing_pipeline: ProcessingPipeline | None = None,
+        collect_errors: bool = False,
+        *,
+        prepend_metadata: bool | int | str | None = None,
+    ):
+        # An option that isn't given stays out of backend_options, so the pipeline decides.
+        options: dict[str, Any] = {}
+        if prepend_metadata is not None:
+            options["prepend_metadata"] = _prepend_metadata_option(prepend_metadata)
+        super().__init__(processing_pipeline, collect_errors, **options)
 
     def init_processing_pipeline(self, output_format: str | None = None) -> None:
         """Combine the backend's, the caller's and the output format's pipeline into the one this conversion uses.
@@ -1233,7 +1264,7 @@ class SecOpsBackend(TextQueryBackend):
             base = asked.rules[position].rule
             types: str | None = None
             # The base rule's own event types, written under the same condition as for the rule itself: the
-            # prepend_metadata option in the state its conversion kept.
+            # prepend_metadata value in the state its conversion kept.
             if base.get_conversion_states()[0].processing_state.get("prepend_metadata") is True:
                 types = PrependMetadataPostprocessingTransformation.event_type_condition(base, slot.number)
             alternatives += [(types, query, no_bare_or) for query, no_bare_or in self._slot_queries(base, slot.number)]

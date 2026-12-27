@@ -22,6 +22,35 @@ reports it as a `SigmaFeatureNotSupportedByBackendError`, which sigma-cli skips 
 convert in Python with `collect_errors` on, `backend.errors` can hold a `SigmaCorrelationRule` as well as a
 `SigmaRule`.
 
+## Backend options
+
+The backend has one option, `prepend_metadata`. Pass it to sigma-cli with `-O` (`--backend-option`):
+
+```bash
+sigma convert -t secops -p secops_udm -O prepend_metadata=false rule.yml
+```
+
+In Python, pass it to the backend: `SecOpsBackend(secops_udm_pipeline(), prepend_metadata=False)`.
+
+- `false` or `0` leaves the `metadata.event_type` filter out of the queries, and `true` or `1` writes it, as happens
+  without the option. `true` and `false` can be in any letter case.
+- The option wins over the [pipeline argument](#pipeline-args) and over an earlier pipeline step that sets the
+  `prepend_metadata` state.
+- It does nothing without the `secops_udm` pipeline, because that pipeline writes the filter.
+- Any other value, the option given twice, and any option the backend doesn't know are errors. sigma-cli reports each
+  as a parameter that is not supported, and in Python creating the backend raises a `TypeError`.
+
+For a value of your own, don't use an option: define it under `vars:` in your own pipeline file. For example, this
+`site.yml`, used with `-p secops_udm -p site.yml` and the default output format, limits every query to one namespace:
+
+```yaml
+vars:
+  site: berlin
+postprocessing:
+  - type: template
+    template: 'principal.namespace = "{{ pipeline.vars.site }}" AND ({{ query }})'
+```
+
 ## Python Script
 
 Use the backend in a standalone Python script. The backend doesn't apply the SecOps pipeline by itself, so pass
@@ -330,6 +359,8 @@ This pipeline performs the following transformations:
    that a conversion callback, a query template or another postprocessing step changed, keeps them)
 
 ## Pipeline Args
+
+`prepend_metadata` can also be set as a [backend option](#backend-options), which wins over this argument.
 
 - `prepend_metadata`: Prepends `metadata.event_type = <event_type> AND` to the query
   - Defaults to `True`
