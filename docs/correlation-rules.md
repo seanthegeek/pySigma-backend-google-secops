@@ -302,9 +302,11 @@ The sections after `meta:`:
 
 Each `group-by` entry becomes one variable in the `match:` section, so it must stand for one UDM field. An entry can
 be a Sigma field (mapped as in a base rule), a UDM field such as `principal.hostname`, or a name defined in `aliases`.
-The field must hold text, a whole number or one of a fixed list of names. A rule can have at most 20 entries, and an
-entry's name at most 58 characters, because the variable is named after it (`group_` and the name, 64 characters in
-all). For a field with a longer name, group by a short name defined in `aliases`.
+The field must hold text, a whole number or one of a fixed list of names. A rule can have at most 20 entries.
+
+A variable's name can have at most 64 characters. It is `group_` and the entry's name in lower case, with each run of
+characters other than ASCII letters, digits and `_` replaced by one `_` (and `_2` and so on added when two entries
+would get the same name). For a longer name, group by a short name defined in `aliases`.
 
 Some Sigma fields map to a [grouped field](grouped-fields.md), a name that stands for several UDM fields, and a
 YARA-L rule has no single field for it. These are refused. Which Sigma fields map to a grouped name depends on the log
@@ -411,7 +413,8 @@ also list conditions that convert:
 - `or` between anything but rule names, and a rule named twice, except a rule on its own that is repeated with `and`;
 - in `temporal_ordered`, a condition without `not` that any one of several rules meets, and rules joined with `or`
   that aren't next to each other in the order;
-- no `group-by`, more than 20 `group-by` entries, or an entry whose name is longer than 58 characters;
+- no `group-by`, more than 20 `group-by` entries, or an entry whose variable name would be longer than 64 characters
+  (see [Group-by fields](#group-by-fields));
 - field names with more than 10,000,000 characters in all. For each base rule, this counts the fields `group-by` and the
   condition name (for an alias, the field it stands for) and the first 100 of `fields`, each with `$event1.` in front.
   A name in both groups counts twice;

@@ -15,7 +15,9 @@ for the same type. This script compares what matters to the pipeline instead:
   further parts below it counts once, at the point where the two schemas part, and a type
   used in many places is reported under the first name that reaches it: the fields of the
   Noun type, for example, under the first noun in alphabetical order (``about``). The script
-  checks every name it lists with ``is_valid_udm_field`` against both schemas.
+  checks every name it lists with ``is_valid_udm_field`` against both schemas. For each name both
+  schemas have, it also asks the validator whether a map key can follow it (``name["key"]`` or
+  ``name.fields["key"]``, with ``key`` standing for any key), and lists a form only one accepts.
 - **Field types.** A field both schemas accept whose type differs, for example a ``string``
   that became an enumerated type. Such a change can change the generated queries: the backend
   writes a condition on a field whose type is an enumerated type as comparisons with that
@@ -219,6 +221,12 @@ def compare_schemas(old: dict[str, Any], new: dict[str, Any]) -> SchemaCompariso
         if was != is_now:
             repeated["now_repeated" if is_now else "no_longer_repeated"].append(path)
 
+    def note_map_keys(path: str) -> None:
+        for name in (f'{path}["key"]', f'{path}.fields["key"]'):
+            was, is_now = is_valid_udm_field(name, old), is_valid_udm_field(name, new)
+            if was != is_now:
+                (added if is_now else removed).append(name)
+
     # Single-part names: grouped fields (accepted on their own), nouns and top-level fields.
     queue: deque[tuple[str, Level, Level]] = deque()
     for name in sorted(_first_parts(old)):
@@ -236,6 +244,7 @@ def compare_schemas(old: dict[str, Any], new: dict[str, Any]) -> SchemaCompariso
     nouns = sorted(set(old["Nouns"]) & set(new["Nouns"]))
     for name in shared:
         note_repeated(name, name in old.get("RepeatedEventFields", ()), name in new.get("RepeatedEventFields", ()))
+        note_map_keys(name)
     for name in nouns + sorted(shared - set(nouns)):
         queue.append((name, _first_level(old, name), _first_level(new, name)))
 
@@ -255,6 +264,7 @@ def compare_schemas(old: dict[str, Any], new: dict[str, Any]) -> SchemaCompariso
         for field in old_fields:
             if field not in new_fields:
                 continue
+            note_map_keys(f"{path}.{field}")
             old_meaning = _type_meaning(old, old_fields[field])
             new_meaning = _type_meaning(new, new_fields[field])
             note_repeated(
@@ -289,8 +299,9 @@ def compare_schemas(old: dict[str, Any], new: dict[str, Any]) -> SchemaCompariso
 
     return {
         "counts": {"old": _counts(old), "new": _counts(new)},
-        "removed_fields": sorted(removed),
-        "added_fields": sorted(added),
+        # A set: a field named "fields" gives the same map-key name as the field above it.
+        "removed_fields": sorted(set(removed)),
+        "added_fields": sorted(set(added)),
         "changed_field_types": sorted(changed_types, key=lambda change: change["field"]),
         "removed_enums": sorted(set(old["Enums"]) - set(new["Enums"])),
         "added_enums": sorted(set(new["Enums"]) - set(old["Enums"])),

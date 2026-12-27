@@ -28,8 +28,8 @@ This gives `additional.fields["pod_name"] = /^kube-/ nocase`, with `$event1.` in
 
 - Write one key, in double quotes, at the end of the name. In the key, write `"` as `\"` and `\` as `\\`.
 - A key can't be empty or hold a line break.
-- A key that holds a `|` can't be written in a rule's detection, because pySigma reads what follows it as a modifier.
-  Map a Sigma field to it in a pipeline instead.
+- A key that holds a `|` can't be written in the field name of a condition, because pySigma reads what follows it as
+  a modifier. Map a Sigma field to it in a pipeline instead.
 - In the value of `|fieldref`, Sigma reads `\\` as one backslash, so write `\\\\` there for each backslash in the key.
   A key that holds a `*` or `?` can't be written there, because Sigma reads them as wildcards. Map a Sigma field to it
   in a pipeline and refer to that field instead.

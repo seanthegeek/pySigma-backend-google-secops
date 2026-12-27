@@ -393,3 +393,85 @@ def test_main_exits_0_when_only_repeated_fields_changed(
     assert status == 0
     report = json.loads(capsys.readouterr().out)
     assert report["changed_repeated"] == {"now_repeated": [], "no_longer_repeated": ["security_result"]}
+
+
+# Map fields (#111): names with a key, such as additional.fields["key"].
+
+
+def map_schema() -> dict[str, Any]:
+    """The small schema with a Struct event field, a Struct field of a type and a Label field."""
+    mapped = schema()
+    mapped["Subtypes"]["label"] = {"key": "string", "value": "string"}
+    mapped["Subtypes"]["tag"] = {"key": "string", "value": "string"}
+    mapped["Subtypes"]["url"] = {"html_meta": "google.protobuf.struct"}
+    mapped["TopLevelFields"]["extracted"] = {}
+    mapped["TopLevelFields"]["noun"].update(labels="@label", url="url")
+    return mapped
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "removed", "added", "status"),
+    [
+        pytest.param(
+            lambda s: None,
+            lambda s: s["TopLevelFields"]["extracted"].update(foo="string"),
+            ['extracted.fields["key"]'],
+            ["extracted.foo"],
+            1,
+            id="event-field-gets-listed-fields",
+        ),
+        pytest.param(
+            lambda s: None,
+            lambda s: s["Subtypes"]["url"].update(html_meta="string"),
+            ['principal.url.html_meta.fields["key"]'],
+            [],
+            1,
+            id="struct-field-becomes-text",
+        ),
+        pytest.param(
+            lambda s: None,
+            lambda s: s["TopLevelFields"]["noun"].update(labels="@tag"),
+            ['principal.labels["key"]'],
+            [],
+            1,
+            id="label-field-gets-another-type-with-the-same-fields",
+        ),
+        pytest.param(
+            lambda s: s["Subtypes"]["url"].update(html_meta="string"),
+            lambda s: None,
+            [],
+            ['principal.url.html_meta.fields["key"]'],
+            0,
+            id="text-field-becomes-struct",
+        ),
+        pytest.param(
+            lambda s: s["TopLevelFields"]["extracted"].update(fields="@label"),
+            lambda s: s["TopLevelFields"]["extracted"].update(fields="string"),
+            ["extracted.fields.key", "extracted.fields.value", 'extracted.fields["key"]'],
+            [],
+            1,
+            id="a-field-named-fields-is-listed-once",
+        ),
+    ],
+)
+def test_main_lists_names_with_a_map_key_that_only_one_schema_accepts(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+    before: Any,
+    after: Any,
+    removed: list[str],
+    added: list[str],
+    status: int,
+) -> None:
+    old = map_schema()
+    before(old)
+    new = map_schema()
+    after(new)
+    (tmp_path / "old.json").write_text(json.dumps(old), encoding="utf-8")
+    (tmp_path / "new.json").write_text(json.dumps(new), encoding="utf-8")
+
+    assert cmp.main([str(tmp_path / "old.json"), str(tmp_path / "new.json")]) == status
+
+    report = json.loads(capsys.readouterr().out)
+    assert report["removed_fields"] == removed
+    assert report["added_fields"] == added

@@ -90,7 +90,8 @@ class UDMFieldType:
 
     ``kind`` is one of:
 
-    - ``"string"``: the schema type ``string``.
+    - ``"string"``: the schema type ``string``, and a map field with a key, such as
+      ``additional.fields["key"]``.
     - ``"number"``: ``int32``, ``int64``, ``uint32``, ``uint64``, ``float`` or ``double``.
     - ``"enum"``: a field limited to a fixed list of names (``@enum:...``). ``enum_names`` holds them.
     - ``"bool"``: ``bool``.
@@ -105,7 +106,9 @@ class UDMFieldType:
 
     ``schema_type`` is the type text from the schema (``"string"``, ``"uint64"``,
     ``"@enum:network.ip_protocol"``, ``"@network"``). A top-level name, a field the schema lists
-    inline and a grouped name have no type text, so they use ``"message"`` or ``"group"``.
+    inline and a grouped name have no type text, so they use ``"message"`` or ``"group"``. A map
+    field with a key has ``"string"``, although the schema's type for the map is ``@label`` or
+    ``google.protobuf.struct`` (``additional`` and ``extracted`` have no type text).
 
     ``enum_names`` holds the allowed names in the schema's order for an enum field, and is empty
     for every other kind.
