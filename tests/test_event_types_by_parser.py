@@ -156,7 +156,9 @@ CASES = {
     "48-file_event": (
         _rule(_category("file_event"), "    selection:\n        TargetFilename: a.txt"),
         _expected(
-            ["FILE_CREATION"], 'target.file.names = "a.txt" nocase', 'any $event1.target.file.names = "a.txt" nocase'
+            ["FILE_CREATION"],
+            'target.file.full_path = "a.txt" nocase',
+            '$event1.target.file.full_path = "a.txt" nocase',
         ),
     ),
     "48-registry_event": (
@@ -171,8 +173,8 @@ CASES = {
         _rule(_category("pipe_created"), "    selection:\n        Image: a.exe"),
         _expected(
             ["PROCESS_UNCATEGORIZED"],
-            'target.process.file.full_path = "a.exe" nocase',
-            '$event1.target.process.file.full_path = "a.exe" nocase',
+            'principal.process.file.full_path = "a.exe" nocase',
+            '$event1.principal.process.file.full_path = "a.exe" nocase',
         ),
     ),
     "48-create_remote_thread": (
@@ -193,7 +195,7 @@ CASES = {
     ),
     "48-linux-file_event": (
         _rule(_category("file_event", "linux"), "    selection:\n        TargetFilename: a.txt"),
-        _expected([], 'target.file.names = "a.txt" nocase', 'any $event1.target.file.names = "a.txt" nocase'),
+        _expected([], 'target.file.full_path = "a.txt" nocase', '$event1.target.file.full_path = "a.txt" nocase'),
     ),
     # #51: wmi isn't PROCESS_LAUNCH, and category, service and product names are looked up separately. (A wmi rule
     # that pins an event ID gets that ID's type: see the #57 cases.)
@@ -261,8 +263,8 @@ CASES = {
         _rule(_category("pipe_created"), "    selection:\n        TargetFilename: a.txt"),
         _expected(
             ["PROCESS_UNCATEGORIZED"],
-            'target.file.names = "a.txt" nocase',
-            'any $event1.target.file.names = "a.txt" nocase',
+            'target.file.full_path = "a.txt" nocase',
+            '$event1.target.file.full_path = "a.txt" nocase',
         ),
     ),
     # Sysmon event ID 12 gets no type (Google's row is unreadable) but keeps the registry mappings it had in 1.0.0, so
@@ -311,7 +313,7 @@ CASES = {
     ),
     "linux-file_access": (
         _rule(_category("file_access", "linux"), "    selection:\n        TargetFilename: a"),
-        _expected(["FILE_READ"], 'target.file.names = "a" nocase', 'any $event1.target.file.names = "a" nocase'),
+        _expected(["FILE_READ"], 'target.file.full_path = "a" nocase', '$event1.target.file.full_path = "a" nocase'),
     ),
     # The filter decision never removes field mappings: these drop the filter (#47, #56, #46) but keep the query body
     # main wrote. Reproduced by the second Mythos review on 4df7d78; the first is Copilot's thread on 295154a.
@@ -439,8 +441,8 @@ CASES = {
         _rule("{category: pipe_created}", "    selection:\n        Image: a.exe"),
         _expected(
             [],
-            'target.process.file.full_path = "a.exe" nocase',
-            '$event1.target.process.file.full_path = "a.exe" nocase',
+            'principal.process.file.full_path = "a.exe" nocase',
+            '$event1.principal.process.file.full_path = "a.exe" nocase',
         ),
     ),
     "linux-create_remote_thread": (

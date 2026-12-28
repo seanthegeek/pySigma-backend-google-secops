@@ -38,6 +38,22 @@ can't work around them.
   lookup itself. In a YARA-L rule, a lookup on `hash` counts once per member field, 13 in all, which is
   [over Google's limit of 10](data-tables.md#limits). UDM search has no known limit, so the default format has no
   check.
+- **`CurrentDirectory` isn't converted.** SecOps has no single field for a process's working directory, because
+  Google's parsers store it in different places. The
+  [WINDOWS_SYSMON parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)
+  stores it in `additional.fields.current_directory`, and the
+  [Microsoft Defender for Endpoint page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/microsoft-defender-endpoint)
+  stores one of its working directory fields in
+  `additional.fields[ProcessCurrentWorkingDirectory]`. A rule that tests it, or a correlation rule that groups by it,
+  is an error, so sigma-cli's `-s` option skips the rule
+  ([#109](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/109)). Write the UDM field your parser
+  fills in the rule, or map `CurrentDirectory` to it in a processing pipeline of your own that runs before
+  `secops_udm`. A rule's `fields` list keeps the name as written.
+- **`Image` in a pipe rule may not match Sysmon's events.** A `category: pipe_created` rule has the `file` mappings, so
+  its `Image` is `principal.process.file.full_path`. Google's
+  [WINDOWS_SYSMON parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)
+  stores `Image` in `target.process.file.full_path` for the pipe events
+  (EventIDs 17 and 18).
 - **A condition can't use a field that holds a time, bytes or a group of fields.** The backend rejects such a
   condition with `SigmaFeatureNotSupportedByBackendError`, so sigma-cli's `-s` option skips the rule
   ([#94](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/94)):
@@ -66,14 +82,14 @@ can't work around them.
   [`|fieldref`](usage.md#comparing-two-fields) when either field:
   - doesn't hold text, such as a number, an enum, a boolean or a time;
   - is a [grouped field](grouped-fields.md), such as `hash` or `user`, which stands for several fields;
-  - can hold several values in one event, such as `target.file.names`.
+  - can hold several values in one event, such as `target.ip`.
 
   It also refuses `|fieldref` together with `|contains`, `|startswith` or `|endswith`, or with `|windash` or
   `|base64offset`.
-- **Two Sigma fields that map to one UDM field can't be compared.** In a `process_creation` rule, `Image` and
-  `CurrentDirectory` are both `target.process.file.full_path`, so `Image|fieldref: CurrentDirectory` would compare that
-  field with itself and find every event where it is set. The backend refuses it. It also refuses a field compared with
-  itself, such as `User|fieldref: User`, because it sees only the UDM names.
+- **Two Sigma fields that map to one UDM field can't be compared.** In a `process_creation` rule, `ParentImage` and
+  `ParentProcessImage` are both `principal.process.file.full_path`, so `ParentImage|fieldref: ParentProcessImage` would
+  compare that field with itself and find every event where it is set. The backend refuses it. It also refuses a field
+  compared with itself, such as `User|fieldref: User`, because it sees only the UDM names.
 - **A match window is from 1 minute to 48 hours.** Google's
   [match section page](https://docs.cloud.google.com/chronicle/docs/yara-l/match-syntax) gives these limits, so a
   [correlation rule](correlation-rules.md) with a shorter or longer `timespan` is refused.

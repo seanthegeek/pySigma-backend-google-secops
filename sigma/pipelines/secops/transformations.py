@@ -37,7 +37,7 @@ from sigma.types import (
 from .errors import InvalidUDMFieldError
 from .event_types import (
     EventSource,
-    add_registry_rename_group,
+    add_front_groups,
     field_groups_for_event_types,
     resolve_event_source,
 )
@@ -578,7 +578,7 @@ class SetRuleEventSourceTransformation(PreprocessingTransformation):
     raises `SigmaTransformationError`, including an empty list, an empty string, `0`, `false` and an empty mapping,
     because the names are written into the generated query and a value that is not a known UDM event type could
     change the query's structure. The field groups of a rule's own value are those of its types, with `registry_rename`
-    in front for a registry rename rule (`add_registry_rename_group`).
+    or `image_load` in front for a registry rename or image load rule (`add_front_groups`).
 
     Only a missing `event_types` key, or one set to `null`, means the rule sets none. Then `resolve_event_source`
     (`event_types.py`) works out the types and field groups from the rule's log source and, for a Windows service, the
@@ -635,7 +635,7 @@ class SetRuleEventSourceTransformation(PreprocessingTransformation):
             # renamed, so that group can be missing then, with nothing left for it to map.
             field_groups = field_groups_for_event_types(event_types)
             if isinstance(rule, SigmaRule):
-                field_groups = add_registry_rename_group(rule, field_groups)
+                field_groups = add_front_groups(rule, field_groups)
             setattr(rule, _EVENT_SOURCE_ATTRIBUTE, EventSource(frozenset(event_types), field_groups))
         else:
             source = getattr(rule, _EVENT_SOURCE_ATTRIBUTE, None)

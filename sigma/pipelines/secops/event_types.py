@@ -28,12 +28,13 @@ the other:
   #51 (a name is only looked up among names of its own kind, and `firewall`, `proxy` and `webserver` are categories,
   not services), #20 (event IDs inside a list of maps are read when the rule has no others), and #68 and #69
   (`category: registry_rename` is known, and a registry rename rule gets the `registry_rename` group in front of its
-  others; which rules those are is under "Registry renames" in `docs/field-mappings.md`). The filter decision never
+  others; which rules those are is under "Registry renames" in `docs/field-mappings.md`), and #109 (an image load
+  rule gets the `image_load` group in front of the `process` group). The filter decision never
   removes field mappings. `tests/test_event_sources_1_0_0.py` checks both against a copy of 1.0.0's tables.
 
 `resolve_event_source` returns both. A rule's own top-level `event_types` value replaces them (see
-`SetRuleEventSourceTransformation` in `transformations.py`, which also puts `registry_rename` in front for a registry
-rename rule).
+`SetRuleEventSourceTransformation` in `transformations.py`, which also puts `registry_rename` or `image_load` in front
+for a registry rename or image load rule).
 """
 
 import json
@@ -714,10 +715,32 @@ def add_registry_rename_group(rule: SigmaRule, field_groups: tuple[str, ...]) ->
     return field_groups
 
 
+def add_image_load_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
+    """Put the `image_load` group in front of `field_groups` when they include `process` and the rule is an image load
+    rule: its category is `image_load`, or it is a `service: sysmon` rule whose category chooses no group and whose
+    condition requires `EventID: 7` and no other ID (#109)."""
+    logsource = rule.logsource
+    if "process" in field_groups and (
+        logsource.category == "image_load"
+        or (
+            logsource.service == "sysmon"
+            and logsource.category not in CATEGORY_FIELD_GROUPS
+            and _requires_only(rule, "EventID", "7")
+        )
+    ):
+        return ("image_load", *field_groups)
+    return field_groups
+
+
+def add_front_groups(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
+    """Add the groups that go in front of others: `registry_rename` and `image_load`."""
+    return add_image_load_group(rule, add_registry_rename_group(rule, field_groups))
+
+
 def resolve_field_groups(rule: SigmaRule) -> tuple[str, ...]:
     """Return the field groups for a rule's field mappings: those of `_log_source_field_groups`, with `registry_rename`
-    in front for a registry rename rule (`add_registry_rename_group`)."""
-    return add_registry_rename_group(rule, _log_source_field_groups(rule))
+    or `image_load` in front for a registry rename rule or an image load rule (`add_front_groups`)."""
+    return add_front_groups(rule, _log_source_field_groups(rule))
 
 
 def _log_source_field_groups(rule: SigmaRule) -> tuple[str, ...]:

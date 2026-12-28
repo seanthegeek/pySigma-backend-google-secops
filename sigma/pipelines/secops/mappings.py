@@ -9,6 +9,28 @@ from .hashes import IMPORT_HASH_FIELD
 # TODO: Add mappings/transformations for LogonType to Authentication.Mechanism enum conversion for logon events
 
 
+# Sigma fields that are left unmapped on purpose, and why. `InvalidUDMFieldError` (`errors.py`) and the correlation
+# checks add the reason to the error. A mapping in an earlier pipeline of the operator's renames the field first, so
+# neither sees it.
+#
+# CurrentDirectory: Google's parsers store a process's working directory in different places (#109). The
+# WINDOWS_SYSMON page
+# (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon) maps it to
+# `additional.fields.current_directory`, and the Microsoft Defender for Endpoint page
+# (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/microsoft-defender-endpoint) maps
+# `properties.AdditionalFields.ProcessCurrentWorkingDirectory` to
+# `additional.fields[ProcessCurrentWorkingDirectory]`.
+UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
+    {
+        "CurrentDirectory": (
+            "SecOps has no single field for a process's working directory, because Google's parsers store it in "
+            "different places. Write the UDM field your parser fills in the rule, or map CurrentDirectory to it in a "
+            "processing pipeline of your own that runs before secops_udm"
+        ),
+    }
+)
+
+
 @lru_cache(maxsize=128)
 def get_field_mappings() -> dict[str, dict[str, str]]:
     return {
@@ -51,10 +73,14 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
         },
         "process": {
             "CommandLine": "target.process.command_line",
-            "CurrentDirectory": "target.process.file.full_path",
             "Image": "target.process.file.full_path",
             "GrandparentCommandLine": "principal.process.parent_process.command_line",
-            "OriginalFileName": "target.process.file.names",
+            # Google's UDM field list (https://docs.cloud.google.com/chronicle/docs/reference/udm-field-list) describes
+            # ExifInfo's `original_file` as "original filename." (#109). The Microsoft Defender for Endpoint page
+            # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/microsoft-defender-endpoint) maps
+            # a new process's `properties.ProcessVersionInfoOriginalFileName` to
+            # `target.process.file.exif_info.original_file`.
+            "OriginalFileName": "target.process.file.exif_info.original_file",
             "ParentImage": "principal.process.file.full_path",
             "ParentCommandLine": "principal.process.command_line",
             "ProcessGuid": "target.process.product_specific_process_id",
@@ -91,12 +117,33 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             "answer": "network.dns.answers.data",
         },
         "file": {
-            "TargetFilename": "target.file.names",
-            "Image": "target.process.file.full_path",
+            # The file of a file event is `target.file` (#109): Google's WINDOWS_SYSMON page
+            # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon) maps
+            # TargetFilename to `target.file.full_path`, and the Cortex XDR page
+            # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/pan-cortex-xdr-events) maps
+            # `action_file_path` there.
+            "TargetFilename": "target.file.full_path",
+            # The program that touched the file is in `principal` (#109): the WINDOWS_SYSMON page maps Image to
+            # `principal.process.file.full_path` for its file events (11, 15, 23 and 26), and the Cortex XDR page maps
+            # `os_actor_process_image_path` there. The WINDOWS_SYSMON page puts Image in `target` for the pipe events
+            # (17 and 18), which have these mappings too.
+            "Image": "principal.process.file.full_path",
             "ObjectName": "target.file.full_path",
             "OldName": "target.file.names",
             "NewName": "target.file.names",
-            "OriginalFileName": "target.file.names",
+            # The CrowdStrike page (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/cs-edr) maps
+            # the OriginalFilename of its file events, such as PeFileWritten, to `target.file.exif_info.original_file`.
+            "OriginalFileName": "target.file.exif_info.original_file",
+        },
+        # For an image load rule, in front of `process` (#109; `add_image_load_group`). The program is the one that
+        # loads, and the file is the one loaded. Google's WINDOWS_SYSMON page
+        # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon) maps Image to
+        # `principal.process.file.full_path` for event 7. The CrowdStrike page
+        # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/cs-edr) maps the OriginalFilename of
+        # its DriverLoad event to `target.file.exif_info.original_file`.
+        "image_load": {
+            "Image": "principal.process.file.full_path",
+            "OriginalFileName": "target.file.exif_info.original_file",
         },
         "authentication": {
             "TargetUserName": "target.user.userid",
