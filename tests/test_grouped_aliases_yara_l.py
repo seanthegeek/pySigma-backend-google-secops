@@ -273,7 +273,7 @@ FIELD_EXPRESSION = ProcessingPipeline(
 )
 
 
-def test_a_query_expression_is_written_for_each_member_and_cant_be_negated():
+def test_a_query_expression_is_written_for_each_member_and_refused_under_not_when_not_a_lookup():
     rule = RULE.format(sel="namespace|expand: '%admins%'", condition="{condition}")
     collection = SigmaCollection.from_yaml(rule.format(condition="sel"))
     backend = SecOpsBackend(secops_udm_pipeline() + FIELD_EXPRESSION)
@@ -282,7 +282,12 @@ def test_a_query_expression_is_written_for_each_member_and_cant_be_negated():
     ]
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
         backend.convert(SigmaCollection.from_yaml(rule.format(condition="not sel")), "yara_l")
-    assert str(error.value) == "A negated SigmaQueryExpression condition isn't supported by the SecOps backend"
+    assert str(error.value) == (
+        "A negated query expression on the field 'namespace' isn't supported by the SecOps backend. Under "
+        '"not" it writes only a data table or reference list lookup, with exactly the text "{field} in %{id}", '
+        '"{field} in regex %{id}" (either can end in " nocase") or "{field} in cidr %{id}", and a list name of '
+        'ASCII letters, digits and "_", with at most one "." before a column name'
+    )
 
 
 # Each value by itself, positive and negated (the single-value forms in SHAPES).

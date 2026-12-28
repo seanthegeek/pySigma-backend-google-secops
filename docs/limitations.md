@@ -54,7 +54,11 @@ can't work around them.
     `google.protobuf.struct` field can be used with its key (see [Map fields](map-fields.md)).
 
   This applies to every value, including `null` and `|exists`. A query expression from your own processing pipeline is
-  still written.
+  still written; under `not`, only a [data table or reference list lookup](data-tables.md#lookups-under-not) is.
+- **A negated list lookup needs a field that holds one value.** SecOps tests a lookup on
+  [one value at a time](https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields), so the backend refuses
+  `not` with a lookup on a field that can hold several values, such as `target.ip`, or on a grouped field with such a
+  member (see [Data table and reference list lookups](data-tables.md)).
 - **A map field gives one text value for a key.** When an event has several values for the key, SecOps looks only at the
   first, and in some map fields it finds only text (see [Map fields](map-fields.md#limits)).
 - **Only text fields that hold one value can be compared with each other.** The backend refuses

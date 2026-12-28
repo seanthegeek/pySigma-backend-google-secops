@@ -217,9 +217,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     top level, which tells the caller where to add parentheses, and `bare_or`, whether the text has an OR outside
     parentheses or the backend can't tell. `bare_or` is false for a single comparison or function call, for a
     condition that writes its own parentheses (an `_AnyOf`, an `_AllOf`, a `_FieldComparison`, a negated `|cidr` call,
-    an OR below the top of the tree), for a negated `_AnyOf`, for a value list and a negated one, and for every AND; it
-    is true for an OR without parentheses of more than one part, or of one part that has a bare OR, and for plain text
-    from pySigma's writers (a query expression).
+    a negated lookup, an OR below the top of the tree), for a negated `_AnyOf`, for a value list and a negated one, and
+    for every AND; it is true for an OR without parentheses of more than one part, or of one part that has a bare OR,
+    and for plain text from pySigma's writers (a query expression).
     `convert_condition` and the public `convert_condition_or`, `convert_condition_and`, `convert_condition_not` and
     `convert_condition_field_eq_val` return the text it gives.
     A positive expansion (`|windash`, `|base64offset`) is built in `_field_written` as an OR of its values with no
@@ -247,10 +247,26 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     comparison on a numeric field that also needs `field != 0`), written as `(field < N AND field != 0)` and when
     negated as `(field >= N OR field = 0)`, a `_FieldComparison` (`|fieldref`, see "Field references" below), or a
     `_FunctionCall` (`|cidr`), written as `(NOT ...)`. In YARA-L these texts differ on a field that can hold several
-    values (see "Repeated fields" below). A value whose writer returns plain text (a query expression) raises
-    `SigmaFeatureNotSupportedByBackendError` when negated. A negated value list goes
+    values (see "Repeated fields" below). A negated query expression (the pipeline's text) goes to `_negated_lookup`
+    (see "Negated lookups" below). A negated value list goes
     through `convert_condition_as_in_not_expression`. A condition a pipeline removed (`None` in the tree) is left out,
     negated or not, as pySigma's base backend does.
+  - Negated lookups (#119): pySigma's `query_expression_placeholders` step turns a `|expand` placeholder into a query
+    expression, the pipeline's text with `{field}` and `{id}` in it, which the backend writes as it is when positive.
+    `_field_written` sends a negated one to `_negated_lookup`, after the positive text was built, so the errors of the
+    positive condition come first. It writes it only when:
+    - the expression is, in full, `{field} in %{id}`, `{field} in regex %{id}` (each may be
+      followed by a space and `nocase`) or `{field} in cidr %{id}` (`_LOOKUP_EXPRESSION`), and the name fits
+      `_LOOKUP_NAME` (a list, or a table and a column, in ASCII letters, digits and `_`);
+    - the field is in the schema and holds one value (`is_repeated` on the name without `$event1.`, in both formats,
+      never `_is_repeated`, which is always false in UDM search). A grouped alias is judged by all its members in the
+      schema. In the bundled schema only `file_path`, `process_id` and `namespace` have no repeated member
+      (`tests/test_negated_lookups.py` checks that list against the schema). A map field with a key holds one value.
+
+    It is written as a `_FunctionCall`, `(NOT ...)`; a grouped alias keeps its name in the default format, and in
+    YARA-L is an `_AnyMember` of one negated lookup per member. A negated query expression without a field is
+    refused in `_negation_of`. No list name is built by the backend: it is in the pipeline's text, or is the rule's
+    placeholder name when the pipeline has no mapping for it.
   - Repeated fields (#75, #179): in a YARA-L rule, SecOps tests conditions with a bare field name on one value of a
     repeated field at a time, and one value must meet all of them. So two conditions can't be met by two values, and
     `!=` also matches an event where only some values differ. `any` and `all` in front of the name look at the whole
@@ -259,7 +275,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     only for a name that carries `$event1.` and whose UDM field `is_repeated()` finds in the schema. It is decided from
     the condition's field name, before `_field_text` puts another event number in, and never from finished text.
     `_Field.modified` is the only code that writes `all` or `any`, and only when `repeated` is true: SecOps rejects them
-    on a field with one value, and UDM search rejects `all`.
+    on a field with one value. UDM search accepts `all`, but the backend doesn't write it there, because `!=` already
+    means that no value matches.
     - Positive: `any field = "A"`, also for each comparison of an `_AnyOf` and inside a `_FunctionCall`
       (`net.ip_in_range_cidr(any field, "...")`), and for a value list `any field = /^a$|^b$/`. It is written also when
       a rule has only one condition on the field.
@@ -380,7 +397,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       answers of `!=` for an event where only one field is set (see "Sources of truth").
   - Refused fields (#94): `_refused_condition` raises `SigmaFeatureNotSupportedByBackendError` for every condition on a
     field of kind `message` (a group of fields, such as `principal`) or `other` (a timestamp, bytes and the other
-    types `UDMFieldType` lists), so nothing is written for one. A query expression from a pipeline is still written,
+    types `UDMFieldType` lists), so nothing is written for one. A query expression from a pipeline is still written
+    (negated, only a lookup, see "Negated lookups"),
     and the timestamp modifier error (#64) comes first. A field the schema doesn't have keeps the general writers.
   - The enum, numeric, bool, message and other kinds are dispatched through `_TYPED_WRITERS` (field kind to writer,
     which writes the condition or, for message and other, raises). It is read by
@@ -397,10 +415,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     and returns an `_AnyMember`: positive `(m1 ... OR m2 ...)`, negated an AND of the opposite conditions without
     parentheses; for `null`, an empty string and `|exists: false` (`every`) positive `(m1 = "" AND m2 = "")`, negated
     `(m1 != "" OR m2 != "")`, which is what UDM search gives the alias (U2, U3, M2). A query expression is
-    `((t1) OR (t2))` and still can't be negated. `_list_written` is the one place a value list is written: on an
-    alias in YARA-L each member gets its own list, joined with OR, and negated each member's negated list joined with
-    AND. "Value lists" above says which lists are written value by value instead; in those, each value has the
-    form it has alone on the alias. None of these texts has an OR outside parentheses.
+    `((t1) OR (t2))`; negated, only a lookup is written (see "Negated lookups"). `_list_written` is the one place a
+    value list is written: on an alias in YARA-L each member gets its own list, joined with OR, and negated each
+    member's negated list joined with AND. "Value lists" above says which lists are written value by value
+    instead; in those, each value has the form it has alone on the alias. None of these texts has an OR outside
+    parentheses.
     A negated every-form inside an OR gets a second pair of parentheses from `_or_written`, as a negated `_AllOf` does.
   - Hash routing (#110): on the alias `hash`, `_member_fields` sends a value only to the members for its algorithm
     (`_hash_value_algorithm`): the one the pipeline recorded (`hash_algorithm` in `hashes.py`), or for a string of
@@ -741,6 +760,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   (`tests/query_oracle.py`). Known limits:
   - A negated value list on a string field is one `!=` regular expression per value; an OR of values written value
     by value (see "Value lists" under Architecture) is an AND of its negated values.
+  - A negated data table or reference list lookup is written only on a field that holds one value (see "Negated
+    lookups" under Architecture), because SecOps tests a lookup on one value at a time. So no SigmaHQ rule whose
+    negated placeholder is on a field with several values converts. Writing it for a rule with an `outcome:` variable
+    is [#195](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/195).
   - In a YARA-L rule, a negated `_AllOf`, such as `not` with `|lt: 5`, is refused on a field that can hold several
     values (see "Repeated fields" under Architecture and Google's
     [repeated fields](https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields) page)
@@ -880,6 +903,19 @@ third. Read the detail page, not only an overview, because overviews leave out e
     string, with or without `nocase`, or with a regular expression doesn't compile. Google's YARA-L
     [functions page](https://docs.cloud.google.com/chronicle/docs/yara-l/functions) documents `bytes.to_base64` and
     `strings.from_base64`; the backend writes neither.
+  - Settled on a SecOps tenant for data table lookups (#55, D1 to D12, #119, 2026-12-27). In a rule, a negated lookup
+    compiles joined with `AND` to a field comparison on one line, and so do two lookups joined with `AND` and two
+    negated ones joined with `OR` (D1, D2; a rule can't be compiled before its table exists). UDM search accepts the
+    negated forms (D3). On a repeated field a lookup tests one value at a time, in a rule and in UDM search: `in` and
+    `NOT ... in` both find an event with one address in the table (D4, D5), and `any` doesn't compile with a lookup. A
+    rule with `$listed = max(if($event1.principal.ip in %table.column, 1, 0))` and `condition: $event1 and $listed = 0`
+    leaves such an event out (D6). In UDM search an `outcome:` and `condition:` after the query make a statistics
+    search that returns no events (D8). `nocase` compiles after a data table lookup, without and with `NOT`, and a
+    positive lookup with it matches the other letter case (D9). Joining a repeated field's values with
+    `arrays.join_string` doesn't compile in a search (D10; not tried in a rule). A SQL search (public preview) can
+    leave out an event when any address is in a table, but returns only the selected columns (D11; the backend writes
+    no SQL). In UDM search, `NOT file_path in %table.column` leaves out an event when one member is in the table, and a
+    Windows path in the table must have single backslashes (D12).
   - Confirmed by the maintainer: a YARA-L `meta:` key can't repeat, so the backend writes one line per key and joins
     several values in that line with a comma and a space (`", "`).
 - **Sigma** (the input format): the [Sigma specification](https://github.com/SigmaHQ/sigma-specification) is the
@@ -1036,7 +1072,7 @@ These apply to all Python code in the repository, including tests and `utils/`.
   the repository root, `ruff check .` and `ruff format --check .`: ruff also formats Python code blocks in Markdown
   files, so checking only `sigma/` misses them.
 - **Pyright** for type checking, at the latest version (pinned in the dev dependencies and updated with each new
-  release), over the package, the tests and `utils/` alike. The code has 47 known errors, which a planned
+  release), over the package, the tests and `utils/` alike. The code has 45 known errors, which a planned
   typing change will fix before CI enforces pyright. New code adds no new errors. A targeted
   `# pyright: ignore[<rule>]` is acceptable only for a mistake in a third-party annotation, or where the backend
   deliberately differs from a pySigma annotation (as `convert_condition` does, for the `None` pySigma returns for a
@@ -1245,8 +1281,8 @@ These rules come from bugs that reviews found in this package.
   pattern is matched against the schema's enum names (and the empty string) with pySigma's `RE2RegexEngine`, not
   Python's `re`. A pattern that engine can't compile, or that can't be encoded as UTF-8 (a lone surrogate), raises
   `SigmaFeatureNotSupportedByBackendError`. Elsewhere the package's own regexes have fixed patterns:
-  `_LEADING_VARIABLE` and `_VARIABLE` in `sigma/backends/secops/secops.py`, `_PLAIN_FIELD_NAME` and `_ESCAPED_CHAR` in
-  `sigma/pipelines/secops/field_types.py`, `_EVENT_TYPE_NAME`,
+  `_LEADING_VARIABLE`, `_VARIABLE`, `_LOOKUP_EXPRESSION` and `_LOOKUP_NAME` in `sigma/backends/secops/secops.py`,
+  `_PLAIN_FIELD_NAME` and `_ESCAPED_CHAR` in `sigma/pipelines/secops/field_types.py`, `_EVENT_TYPE_NAME`,
   `_RULE_NAME_OTHER_CHARS` and `_ATTACK_TECHNIQUE` in `sigma/pipelines/secops/postprocessing.py`, `_EVENT_VARIABLE`,
   `_VARIABLE_NAME`, `_VARIABLE_NAME_OTHER_CHARS`, `_TIMESPAN`, the match window that `match_line`
   checks and the event-type condition that `is_event_type_condition` builds from an event variable in
@@ -1281,6 +1317,10 @@ These rules come from bugs that reviews found in this package.
     `SecOpsBackend._refused_condition` raises (#94);
   - a `|cidr` value: `SecOpsBackend.convert_condition_field_eq_val_cidr`, which writes the network in Python's
     notation and rejects an IPv6 scope ID;
+  - a `|expand` placeholder that a pipeline turns into a query expression: pySigma puts the pipeline's mapped name,
+    or without a mapping the rule's placeholder name (ASCII letters, digits, `_`, `.` and `-`), in the pipeline's text,
+    which is written as it is. Under `not`, `SecOpsBackend._negated_lookup` also requires a whole lookup and a plain
+    name (`_LOOKUP_EXPRESSION`, `_LOOKUP_NAME`);
   - a `|fieldref` value, the name of a field: `SecOpsBackend._field_comparison`, which writes it only after finding it
     in the UDM schema, through `escape_and_quote_field` (see "Field names" below);
   - a condition on a grouped alias in YARA-L: `SecOpsBackend._member_condition` and `_list_written`, which write the

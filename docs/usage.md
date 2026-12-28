@@ -355,8 +355,8 @@ This pipeline performs the following transformations:
    (see [Field values](field-values.md#hashes))
 6. Prepends `metadata.event_type = <event_type> AND` to the query if `prepend_metadata` is `True` and an event type
    applies (several event types are joined with `OR` in parentheses, and the query keeps its parentheses unless the
-   backend has checked that it has no `OR` outside parentheses; a query expression that isn't part of an `and`, or text
-   that a conversion callback, a query template or another postprocessing step changed, keeps them)
+   backend has checked that it has no `OR` outside parentheses; a query expression that isn't negated or part of an
+   `and`, or text that a conversion callback, a query template or another postprocessing step changed, keeps them)
 
 ## Pipeline Args
 

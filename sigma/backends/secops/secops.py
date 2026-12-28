@@ -121,6 +121,13 @@ _LEADING_VARIABLE = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*\.")
 # word characters, more than a real name can have, so that no variable is missed.
 _VARIABLE = re.compile(r"\$\w+")
 
+# The only query expressions that SecOpsBackend._negated_lookup writes under "not" (#119): the whole text of a lookup
+# in a data table or reference list, as Google writes it, with "{field}" and "%{id}" still in it
+# (https://docs.cloud.google.com/chronicle/docs/yara-l/reference-list-syntax), and the list's name, which pySigma puts
+# in place of {id}: a reference list, or a data table and its column, in ASCII letters, digits and "_".
+_LOOKUP_EXPRESSION = re.compile(r"\{field\} in (?:(?:regex )?%\{id\}(?: nocase)?|cidr %\{id\})")
+_LOOKUP_NAME = re.compile(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)?")
+
 # Where text from a rule's values is written into the query, so that a value can't close its
 # quotes or its /.../ delimiters and add query syntax of its own. On a field whose type in the UDM
 # schema is in SecOpsBackend._TYPED_WRITERS, none of the writers below is used:
@@ -164,6 +171,9 @@ _VARIABLE = re.compile(r"\$\w+")
 # for a negated function call), and in YARA-L the word "all" or "any" in front of a repeated field (_Field.modified,
 # #75). In YARA-L a condition on a grouped alias is an _AnyMember of those, one per member field from the schema, whose
 # text() adds only AND, OR and parentheses (#145).
+# A query expression is the operator's pipeline's text, with the rule's placeholder name in it when the pipeline has no
+# mapping for it. Negated, only a lookup is written (SecOpsBackend._negated_lookup, which matches the whole text and the
+# name against fixed patterns), as a _FunctionCall, or for a grouped alias in YARA-L an _AnyMember of them (#119).
 # Every pattern reaches the query through _regex_literal, the only code that adds the /
 # delimiters, and quoted strings and patterns are checked for line breaks and lone surrogates
 # (_check_value_text in quoting.py).
@@ -325,8 +335,8 @@ class _Field:
     fields") lists what else does.
 
     modified() is the only code that writes "all" or "any". A field that holds one value never gets them: SecOps answers
-    "cannot apply any/all on non-repeated fields" (#55). UDM search rejects "all", and doesn't need it for !=, which
-    there means that no value matches (#55).
+    "cannot apply any/all on non-repeated fields" (#55). UDM search accepts "all", but the backend doesn't write it
+    there, because != already means that no value matches (#55).
     """
 
     name: str
@@ -470,7 +480,8 @@ class _FieldComparison:
 
 @dataclass(frozen=True)
 class _FunctionCall:
-    """A function call that is true or false by itself, such as net.ip_in_range_cidr(...).
+    """A function call that is true or false by itself, such as net.ip_in_range_cidr(...), or a lookup in a data table
+    or reference list that is negated (SecOpsBackend._negated_lookup).
 
     Negated, it is written as (NOT call), in its own parentheses. Google's YARA-L expressions page
     says NOT binds tighter than AND and OR, and a SecOps tenant confirmed the same for UDM search
@@ -1471,9 +1482,10 @@ class SecOpsBackend(TextQueryBackend):
         each field that isn't set), a _BoolComparison with the opposite literal, or a function call with NOT in front of
         it. On a repeated field in YARA-L those texts also have "all" or "any" (see _Field), and a negated _AllOf is
         refused. None of those texts has an OR outside parentheses.
-        A value type whose writer returns plain text can't be negated this way, so a negated one raises
-        SigmaFeatureNotSupportedByBackendError instead of being written without its negation. A positive one is written
-        as it is, and the backend can't tell whether it has an OR outside parentheses.
+        A query expression (text a pipeline supplies) is written as it is when positive, and the backend can't tell
+        whether it has an OR outside parentheses. A negated one is written only when it is a data table or reference
+        list lookup on a field that holds one value (_negated_lookup, #119). Any other text that can't be negated
+        this way raises SigmaFeatureNotSupportedByBackendError instead of being written without its negation.
 
         In YARA-L a grouped alias (such as $event1.hash) is written as an _AnyMember of the same condition on each of
         its member fields (_member_condition, #145). The condition is first written for the alias itself, so a value
@@ -1515,12 +1527,76 @@ class SecOpsBackend(TextQueryBackend):
                 self._check_negatable(cond, condition)
             return _Written(condition.text(negated), "NOT" if negated else "", False)
         if negated:
+            if isinstance(cond.value, SigmaQueryExpression):
+                return _Written(self._negated_lookup(cond, state, condition, members), "NOT", False)
+            # No value type that pySigma 2.4.1 has gets here with this backend's settings. Raising keeps a negation
+            # from being silently left out of the query.
             raise SigmaFeatureNotSupportedByBackendError(
                 f"A negated {type(cond.value).__name__} condition isn't supported by the SecOps backend"
             )
         # The members' query expressions are each in parentheses and joined with OR inside another pair, so that
         # text has no OR outside parentheses; a query expression on any other field is text the backend can't read.
         return _Written(condition, "", members is None)
+
+    def _negated_lookup(
+        self,
+        cond: ConditionFieldEqualsValueExpression,
+        state: ConversionState,
+        text: str,
+        members: tuple[str, ...] | None,
+    ) -> str:
+        """Write a data table or reference list lookup under "not" (#119), or refuse it.
+
+        cond.value is a query expression, text is what the positive condition would be, and members are the member
+        fields a grouped alias is written as in a YARA-L rule (None for any other field, and in the default format).
+
+        It is written only when the expression is a whole lookup the backend knows (_LOOKUP_EXPRESSION and
+        _LOOKUP_NAME) and the field holds one value. SecOps tests a lookup on one value of a repeated field at a time,
+        in a rule and in UDM search, so an event would still match when only some of its values are in the list (#55,
+        D4 and D5). A grouped alias is written only when all its members hold one value: with the alias itself in the
+        default format, where UDM search leaves out an event when any member is in the list (D12), and in YARA-L as
+        the negated lookup on each member, joined with AND.
+
+        The errors name the field without the yara_l prefix, so both output formats give the same message.
+        """
+        value = cast(SigmaQueryExpression, cond.value)
+        source = getattr(cond, "source", None)
+        field = strip_event_variable(cond.field)
+        if _LOOKUP_EXPRESSION.fullmatch(value.expr) is None or _LOOKUP_NAME.fullmatch(value.id) is None:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"A negated query expression on the field {field!r} isn't supported by the SecOps backend. Under "
+                '"not" it writes only a data table or reference list lookup, with exactly the text "{field} in %{id}", '
+                '"{field} in regex %{id}" (either can end in " nocase") or "{field} in cidr %{id}", and a list name of '
+                'ASCII letters, digits and "_", with at most one "." before a column name',
+                source=source,
+            )
+        alias = self._grouped_alias(cond.field)
+        names = [field] if alias is None else self.udm_schema["GroupedFields"][alias]
+        if alias is None and value_type(field, self.udm_schema) is None:
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"A negated lookup can't be written on the field {field!r}, which the UDM schema doesn't have, so the "
+                "backend can't tell whether it can hold several values",
+                source=source,
+            )
+        repeated = next((name for name in names if is_repeated(name, self.udm_schema)), None)
+        if repeated is not None:
+            subject = (
+                f"the field {field!r}, which can hold several values"
+                if alias is None
+                else f"the grouped field {alias!r}, because its member {repeated!r} can hold several values"
+            )
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"A negated lookup can't be written on {subject}: SecOps tests one value at a time, so an event would "
+                "still match when only some of its values are in the list",
+                source=source,
+            )
+        if members is None:
+            return _FunctionCall(text, self.not_token).text(True)
+        parts = tuple(
+            _FunctionCall(cast(str, self._field_condition(self._member_cond(cond, member), state)), self.not_token)
+            for member in members
+        )
+        return _AnyMember(parts, False).text(True)
 
     @staticmethod
     def _check_negatable(
@@ -1625,10 +1701,10 @@ class SecOpsBackend(TextQueryBackend):
         """Write a condition on a grouped alias in YARA-L as the same condition on each member (see _AnyMember).
 
         A query expression is text the backend can't take apart: each member's text is put in parentheses and they
-        are joined with OR, ((t1) OR (t2)), which can't be negated. Every other value gives an _AnyMember whose parts
-        come from _field_condition for each member (which writes every other value type itself, or raises), so a
-        member whose type has a writer in _TYPED_WRITERS gets that writer. null, an empty string and exists: false
-        hold when no member is set, and the others when any member matches (#55, M2).
+        are joined with OR, ((t1) OR (t2)); _negated_lookup writes the negated form. Every other value gives an
+        _AnyMember whose parts come from _field_condition for each member (which writes every other value type itself,
+        or raises), so a member whose type has a writer in _TYPED_WRITERS gets that writer. null, an empty string and
+        exists: false hold when no member is set, and the others when any member matches (#55, M2).
         """
         value = cond.value
         parts = [self._field_condition(self._member_cond(cond, member), state) for member in members]
@@ -2620,7 +2696,8 @@ class SecOpsBackend(TextQueryBackend):
             return self._field_written(cond, state, negated=True)
         if isinstance(cond, ConditionValueExpression):
             # Every keyword except a query expression is rejected here (see
-            # convert_condition_val). A query expression is plain text, which can't be negated.
+            # convert_condition_val). A query expression without a field isn't negated: _negated_lookup needs a field
+            # to tell whether the lookup can be.
             self.convert_condition_val(cond, state)
             raise SigmaFeatureNotSupportedByBackendError(
                 f"A negated {type(cond.value).__name__} value without a field isn't supported by the SecOps backend"
