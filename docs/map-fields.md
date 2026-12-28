@@ -43,7 +43,7 @@ the mappings for other logs in a [pipeline of your own](custom-pipelines.md):
 
 ```yaml
 name: My parser
-priority: 10
+priority: 5
 transformations:
     - type: field_name_mapping
       mapping:

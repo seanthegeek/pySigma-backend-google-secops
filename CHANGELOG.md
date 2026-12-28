@@ -798,7 +798,7 @@ by AttackIQ as `pysigma-backend-secops`.
 
 - A documentation page about
   [writing your own pipeline](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/custom-pipelines.md): when
-  you need one, whether its steps go before or after `secops_udm`, and examples
+  you need one, when it runs, and examples
 - `ScriptBlockText` is mapped to `target.process.command_line` and `ImagePath` to `target.process.file.full_path`, so
   PowerShell script rules and service installation rules that test them convert. 1.0.0 had no mapping for either. A
   `ps_script` rule has no event type filter, so it can also find an ordinary process's command line. The mappings

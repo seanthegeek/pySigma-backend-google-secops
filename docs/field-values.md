@@ -303,7 +303,7 @@ search it:
 
 ```yaml
 name: Map sha512 to the UDM field the parser fills
-priority: 10
+priority: 5
 transformations:
   - id: sha512_to_udm_field
     type: field_name_mapping

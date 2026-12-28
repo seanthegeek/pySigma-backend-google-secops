@@ -29,26 +29,23 @@ To find the UDM field, search SecOps for an event that has the value and look at
 your parser in Google's
 [list of default parsers](https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/supported-default-parsers).
 
-## Before or after secops_udm
+## When your pipeline runs
 
-sigma-cli runs the pipelines in the order of their `priority`, lowest first, whatever their order in the command.
-`secops_sysmon` has priority 10 and `secops_udm` has 20. A pipeline without a `priority` has 0.
+**Give your pipeline a `priority` below 10**, such as the 5 in the examples here. sigma-cli runs the pipelines in the
+order of their `priority`, lowest first, whatever their order in the command. `secops_sysmon` has priority 10 and
+`secops_udm` has 20, so yours runs before both. It sees the rule as it was written, with Sigma's field names, such as
+`CommandLine`, and the rule's own values.
 
-| Your step | `priority` | Field names it sees |
-| --- | --- | --- |
-| Maps a Sigma field, or changes a value that `secops_udm` [converts](field-values.md) | below 20 | Sigma names, such as `CommandLine` |
-| Replaces a mapping of `secops_sysmon` | below 10 | Sigma names |
-| Adds a condition on a UDM field | any | |
-| Fills in an `expand` placeholder with values | below 10 | Sigma names |
-| Writes a [data table lookup](data-tables.md) for a placeholder | any | Sigma names below 20, UDM names above |
-| Changes other values | any | Sigma names below 20, UDM names above |
+A later step can miss its field, because `secops_sysmon` or `secops_udm` has already renamed it, or change a value after
+they have read it. Either can give a wrong query without an error.
+
+The exception is a step that needs the names of UDM fields. Give a pipeline with such steps a priority above 20. The
+example on the [data tables page](data-tables.md) also runs after `secops_udm`.
 
 - **The first mapping wins.** Once your step has renamed a field, `secops_udm` no longer finds its Sigma name, so it
   leaves yours in place.
 - **`secops_udm` checks every field name** against the UDM fields it knows, and a name that isn't one is an error. It
-  can't check what a later step adds, so a typing mistake there ends up in the query.
-- **Fill in values early.** `secops_sysmon` and `secops_udm` read some values, such as `EventID` and `Hashes`. A value
-  filled in after them can lose the event type filter or give a query that finds nothing, without an error.
+  can't check what a later pipeline adds, so a typing mistake there ends up in the query.
 - **Never write `$event1.`** in front of a field in a step under `transformations:`. The `yara_l` output format adds it
   after those steps, so one pipeline works for both formats. Steps under `postprocessing:` change the finished text,
   where `$event1.` is already written, so a query template that names a field works for one format only. To add a
@@ -60,7 +57,7 @@ Save this as `acme.yml`:
 
 ```yaml
 name: Acme firewall
-priority: 10
+priority: 5
 transformations:
   - id: acme_fields
     type: field_name_mapping
@@ -93,7 +90,7 @@ This pipeline limits rules for the Windows Security log to one log type:
 
 ```yaml
 name: Windows Security log
-priority: 30
+priority: 5
 transformations:
   - id: windows_log_type
     type: add_condition
@@ -117,7 +114,7 @@ This pipeline removes a domain that the rules have and the events don't:
 
 ```yaml
 name: Short host names
-priority: 10
+priority: 5
 transformations:
   - id: short_host_names
     type: replace_string
@@ -130,7 +127,7 @@ transformations:
 ```
 
 `field_name_conditions` limits the step to conditions on these fields. The names are Sigma names, because the step runs
-before `secops_udm`. With a priority above 20 they would be UDM names, here `target.hostname`.
+before `secops_udm`.
 
 Let the regular expression match only what you mean to change. This one changes complete host names and leaves a value
 with a wildcard alone. One that matched `.corp.example.com` by itself would turn

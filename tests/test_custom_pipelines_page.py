@@ -8,7 +8,7 @@ import pytest
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaTransformationError
-from sigma.pipelines.secops import secops_udm_pipeline
+from sigma.pipelines.secops import secops_sysmon_pipeline, secops_udm_pipeline
 from sigma.processing.resolver import ProcessingPipelineResolver
 
 _PAGE = Path(__file__).parents[1] / "docs" / "custom-pipelines.md"
@@ -115,3 +115,31 @@ def test_the_page_pipelines_also_work_in_yara_l(
     rule = _converted(name, tmp_path, logsource, condition, output_format="yara_l")
     events = rule.split("  events:\n")[1].split("\n\n")[0]
     assert events == "\n".join(f"    {line}" for line in lines)
+
+
+def test_every_pipeline_on_the_page_runs_before_this_packages_pipelines():
+    priorities = re.findall(r"^priority: (\d+)$", _PAGE.read_text(encoding="utf-8"), re.M)
+    assert priorities == ["5", "5", "5"]
+    assert (secops_sysmon_pipeline().priority, secops_udm_pipeline().priority) == (10, 20)
+
+
+def test_a_value_step_at_the_pages_priority_reaches_a_field_that_secops_sysmon_renames(tmp_path: Path):
+    path = tmp_path / "users.yml"
+    text = Path(_pipeline_file("Short host names", tmp_path)).read_text(encoding="utf-8")
+    text = text.replace("DestinationHostname", "User").replace(r"^([\w-]+)\.corp\.example\.com$", "^(OLD)CORP")
+    path.write_text(text, encoding="utf-8")
+    resolver = ProcessingPipelineResolver({"secops_udm": secops_udm_pipeline, "secops_sysmon": secops_sysmon_pipeline})
+    pipeline = resolver.resolve(["secops_udm", "secops_sysmon", str(path)], "secops")
+    rule = r"""
+title: Test
+status: test
+logsource: {product: windows, category: process_creation}
+detection:
+  selection:
+    User: 'OLDCORP\bob'
+  condition: selection
+"""
+    assert SecOpsBackend(pipeline).convert(SigmaCollection.from_yaml(rule)) == [
+        'metadata.event_type = "PROCESS_LAUNCH" AND principal.administrative_domain = "OLD" nocase AND '
+        'principal.user.userid = "bob" nocase'
+    ]
