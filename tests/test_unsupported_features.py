@@ -113,7 +113,13 @@ detection:
   sel: {Image|expand: '%admins%'}
   condition: not sel
 """,
-        "A negated SigmaQueryExpression condition isn't supported by the SecOps backend",
+        (
+            "A negated query expression on the field 'target.process.file.full_path' isn't supported by the SecOps "
+            "backend. Under "
+            '"not" it writes only a data table or reference list lookup, with exactly the text "{field} in %{id}", '
+            '"{field} in regex %{id}" (either can end in " nocase") or "{field} in cidr %{id}", and a list name of '
+            'ASCII letters, digits and "_", with at most one "." before a column name'
+        ),
     ),
     "g_correlation.yml": (
         """

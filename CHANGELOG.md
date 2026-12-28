@@ -758,6 +758,11 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Added
 
+- `not` in front of a data table or reference list lookup, which a pipeline's `query_expression_placeholders` step
+  writes for a `|expand` placeholder, is converted on a field that holds one value
+  ([#119](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/119)). On a field that can hold several
+  values, and with any other text, it is still an error. See
+  [Data table and reference list lookups](docs/data-tables.md).
 - The backend option `prepend_metadata`, so sigma-cli can leave out the `metadata.event_type` filter with
   `-O prepend_metadata=false`. It wins over the argument of `secops_udm_pipeline()`
   ([#117](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/117)).

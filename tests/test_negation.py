@@ -697,8 +697,8 @@ def test_unnegated_output_is_unchanged(shape: str, output_format: str):
     assert _convert(_rule(SHAPES[shape], "sel"), output_format) == [_expected(EXPECTED[shape]["sel"], output_format)]
 
 
-# A query expression is text a pipeline supplies for a placeholder (|expand). The backend can write it, but has no
-# way to write its opposite.
+# A query expression is text a pipeline supplies for a placeholder (|expand). The backend can write it, but writes
+# its opposite only for the lookups in tests/test_negated_lookups.py, which this text isn't.
 FIELD_EXPRESSION = ProcessingPipeline(
     [ProcessingItem(QueryExpressionPlaceholderTransformation(expression="{field} = %{id}"))]
 )
@@ -713,7 +713,13 @@ KEYWORD_EXPRESSION = ProcessingPipeline([ProcessingItem(QueryExpressionPlacehold
             "Image|expand: '%admins%'",
             FIELD_EXPRESSION,
             "IMG = %admins",
-            "A negated SigmaQueryExpression condition isn't supported by the SecOps backend",
+            (
+                "A negated query expression on the field 'principal.process.file.full_path' isn't supported by the "
+                "SecOps backend. Under "
+                '"not" it writes only a data table or reference list lookup, with exactly the text "{field} in %{id}", '
+                '"{field} in regex %{id}" (either can end in " nocase") or "{field} in cidr %{id}", and a list name of '
+                'ASCII letters, digits and "_", with at most one "." before a column name'
+            ),
             id="with-field",
         ),
         pytest.param(
