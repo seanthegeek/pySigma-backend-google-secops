@@ -35,8 +35,9 @@ can't work around them.
   [reference lists and data tables page](https://docs.cloud.google.com/chronicle/docs/yara-l/reference-list-syntax)
   documents (`$e.target.hostname in %data_table_name.column_name`). A long list of wildcard or `|contains` values
   needs the regular expression form on the same page, `in regex %table.column`. The backend doesn't write such a
-  lookup itself yet ([#155](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/155)). UDM search has no
-  known limit, so the default format has no check.
+  lookup itself. In a YARA-L rule, a lookup on `hash` counts once per member field, 13 in all, which is
+  [over Google's limit of 10](data-tables.md#limits). UDM search has no known limit, so the default format has no
+  check.
 - **A condition can't use a field that holds a time, bytes or a group of fields.** The backend rejects such a
   condition with `SigmaFeatureNotSupportedByBackendError`, so sigma-cli's `-s` option skips the rule
   ([#94](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/94)):

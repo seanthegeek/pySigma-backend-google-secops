@@ -432,7 +432,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     rule (#55, M3); whether that limit counts characters or UTF-8 bytes is unverified (M7), and the backend counts
     characters. The message ends by suggesting a SecOps data table looked up with `in %table.column` for long
     value lists (Google's reference list syntax page documents `in %data_table_name.column_name`, and
-    `in regex %table.column` for regular expressions); the backend doesn't write such a lookup (#155). The default
+    `in regex %table.column` for regular expressions); the backend doesn't write such a lookup. The default
     format has no check.
   - `output_format_processing_pipeline` has a pipeline for each format. Each starts with `DropEmptyTextTransformation`
     and then `StarToExistsTransformation`, so in these pipelines both run after every step of the backend's and the

@@ -1,6 +1,7 @@
 """Every log source and event-ID combination resolves to `main`'s field mappings and event types, except for the
 intended changes listed in `intended_change`, each with its issue or decision. Where a change is allowed, the test
-still asserts what the result must be: `main`'s field mappings where only the event types may change, and the new
+still asserts what the result must be: `main`'s field mappings where only the event types may change; no event types,
+so no filter, with `main`'s field mappings where `main` gave a type that must no longer be written (#73); and the new
 types and field mappings where #51 or #20 changes both.
 
 `main` here is this fork's `main` before `event_types.py`: AttackIQ 1.0.0's lookup and tables, with the field groups
@@ -225,6 +226,8 @@ PROVIDER_EVENT_IDS: dict[str, dict[str, list[str]]] = {
 }
 
 EXACT, TYPES_ONLY, TYPES_AND_MAPPINGS = "exact", "types only", "types and mappings"
+# `main` gave one or more types, and now there must be none, so no filter. The field mappings are main's.
+NO_FILTER = "no filter"
 # The types are Google's WINEVTLOG types for the provider and event IDs (`google_types`), whether or not they differ
 # from main's, and the field mappings are main's.
 GOOGLE_TYPES = "Google's types"
@@ -262,8 +265,15 @@ def _matched_by_another_kind(combination: Combination) -> bool:
     return False
 
 
+def _sysmon_table_change(event_ids: set[str]) -> tuple[str, str]:
+    """#48: the change for Sysmon event IDs whose types follow Google's WINDOWS_SYSMON table."""
+    if "12" in event_ids:
+        return NO_FILTER, "#48: Google's WINDOWS_SYSMON table has no usable row for Sysmon event ID 12, so no filter"
+    return TYPES_ONLY, "#48: Sysmon event IDs get Google's WINDOWS_SYSMON types"
+
+
 def intended_change(combination: Combination) -> tuple[str, str]:
-    """What may differ from `main` for this combination (`EXACT`, `TYPES_ONLY`, `TYPES_AND_MAPPINGS` or
+    """What may differ from `main` for this combination (`EXACT`, `TYPES_ONLY`, `NO_FILTER`, `TYPES_AND_MAPPINGS` or
     `GOOGLE_TYPES`), and why."""
     product, category, service = combination.product, combination.category, combination.service
     event_ids = set(combination.event_ids)
@@ -273,14 +283,14 @@ def intended_change(combination: Combination) -> tuple[str, str]:
         return TYPES_AND_MAPPINGS, "#51: firewall, proxy and webserver are categories, not services"
     if category is not None and category in OLD_MERGED:
         if category == "file_event" and product != "windows":
-            return TYPES_ONLY, "decision: file_event on products other than Windows gets no type"
+            return NO_FILTER, "decision: file_event on products other than Windows gets no type"
         if category in WINDOWS_ONLY_CATEGORIES and product != "windows":
-            return TYPES_ONLY, "decision on #63: Windows-only categories get no type on other products"
+            return NO_FILTER, "decision on #63: Windows-only categories get no type on other products"
         if category in SYSMON_CATEGORIES_WITH_NEW_TYPES:
             return TYPES_ONLY, "#48: Sysmon categories get Google's WINDOWS_SYSMON types"
         return EXACT, ""
     if service == "wmi" and category is None:
-        return TYPES_ONLY, "#51: wmi no longer gets PROCESS_LAUNCH"
+        return NO_FILTER, "#51: wmi no longer gets PROCESS_LAUNCH"
     if service == "powershell" and category is None:
         return GOOGLE_TYPES, "#57: powershell gets Google's types for its event IDs instead of PROCESS_LAUNCH"
     if service is not None and service in OLD_MERGED or not event_ids:
@@ -306,18 +316,21 @@ def intended_change(combination: Combination) -> tuple[str, str]:
     if combination.shape == "list_of_maps":
         return TYPES_AND_MAPPINGS, "#20: event IDs inside a list of maps are read when there are no others"
     if combination.shape == "or_other":
-        return TYPES_ONLY, "#56: event IDs give a type only when the condition requires them"
+        return NO_FILTER, "#56: event IDs give a type only when the condition requires them"
     if not event_ids <= set(OLD["event_ids"]):
-        return TYPES_ONLY, "#47: an event ID that isn't in its log's table here means no filter"
+        # 2 and 255 are in Google's table, so with Sysmon IDs 1.0.0 knew they are all looked up in it.
+        if product == "windows" and service == "sysmon" and event_ids <= SYSMON_NUMBERED | SYSMON_IDS_NEW_IN_GOOGLE:
+            return _sysmon_table_change(event_ids)
+        return NO_FILTER, "#47: an event ID that isn't in its log's table here means no filter"
     on_its_own_log = product == "windows" and (
         (service == "sysmon" and event_ids <= SYSMON_NUMBERED)
         or (service == "security" and event_ids <= SECURITY_NUMBERED)
     )
     if not on_its_own_log:
-        return TYPES_ONLY, "#46: event IDs are read only on the log they belong to (Sysmon or a Windows channel)"
+        return NO_FILTER, "#46: event IDs are read only on the log they belong to (Sysmon or a Windows channel)"
     if service == "sysmon":
         if event_ids & SYSMON_IDS_WITH_NEW_TYPES:
-            return TYPES_ONLY, "#48: Sysmon event IDs get Google's WINDOWS_SYSMON types"
+            return _sysmon_table_change(event_ids)
         return EXACT, ""
     if event_ids & SECURITY_IDS_WITH_CORRECTED_NAMES:
         return GOOGLE_TYPES, "#31: corrected Security names, from Google's WINEVTLOG rows"
@@ -422,6 +435,11 @@ def test_resolution_matches_main_except_intended_changes(combination):
     elif allowed == TYPES_ONLY:
         assert new_mapping == expected_mapping(combination, main_mapping)
         assert new_types != main_types
+    elif allowed == NO_FILTER:
+        # #73: exactly no types, where main gave some, so a wrong type fails here.
+        assert new_types == frozenset()
+        assert main_types
+        assert new_mapping == expected_mapping(combination, main_mapping)
     elif allowed == GOOGLE_TYPES:
         # #57: Google's types, which may equal main's (4624 and 4672 both give USER_LOGIN), and main's mappings.
         assert new_mapping == expected_mapping(combination, main_mapping)
@@ -444,10 +462,10 @@ def test_resolution_matches_main_except_intended_changes(combination):
 
 
 def test_allow_list_counts():
-    # How many combinations must match main exactly, may change their types only, may change their mappings too, or
-    # must get exactly Google's WINEVTLOG types with main's mappings.
+    # How many combinations must match main exactly, may change their types only, must get no types with main's
+    # mappings, may change their mappings too, or must get exactly Google's WINEVTLOG types with main's mappings.
     # A change to the allow-list or the combinations changes these on purpose.
-    counts = {EXACT: 0, TYPES_ONLY: 0, TYPES_AND_MAPPINGS: 0, GOOGLE_TYPES: 0}
+    counts = {EXACT: 0, TYPES_ONLY: 0, NO_FILTER: 0, TYPES_AND_MAPPINGS: 0, GOOGLE_TYPES: 0}
     for combination in COMBINATIONS:
         counts[intended_change(combination)[0]] += 1
     assert counts == EXPECTED_COUNTS
@@ -458,7 +476,7 @@ def test_allow_list_counts():
 EXPECTED_RENAME_ONLY = 11
 
 
-EXPECTED_COUNTS = {EXACT: 281, TYPES_ONLY: 1323, TYPES_AND_MAPPINGS: 251, GOOGLE_TYPES: 138}
+EXPECTED_COUNTS = {EXACT: 281, TYPES_ONLY: 278, NO_FILTER: 1045, TYPES_AND_MAPPINGS: 251, GOOGLE_TYPES: 138}
 
 
 @pytest.mark.parametrize("name", sorted(MOVED_TO_CATEGORIES))

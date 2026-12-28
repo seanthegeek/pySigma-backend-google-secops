@@ -3003,7 +3003,8 @@ class SecOpsBackend(TextQueryBackend):
             # SecOps rejects a longer rule (#55, M3). A grouped alias written as its members (#145) and long value
             # lists make the largest rules, so the message points to a data table lookup, which Google documents
             # for rules as "$e.target.hostname in %data_table_name.column_name"
-            # (https://docs.cloud.google.com/chronicle/docs/yara-l/reference-list-syntax). Writing one is #155.
+            # (https://docs.cloud.google.com/chronicle/docs/yara-l/reference-list-syntax). The backend doesn't
+            # write such a lookup.
             raise SigmaFeatureNotSupportedByBackendError(
                 f"The YARA-L rule is {len(query):,} characters long, more than the {MAX_RULE_CHARACTERS:,} characters "
                 "SecOps accepts in a rule. Put long value lists in a SecOps data table and look them up with "
