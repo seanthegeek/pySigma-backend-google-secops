@@ -10,6 +10,7 @@ from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline, QueryP
 from .hashes import IMPORT_HASH_FIELD
 from .mappings import enum_mappings
 from .postprocessing import PrependMetadataPostprocessingTransformation
+from .sysmon import sysmon_items
 from .transformations import (
     ConvertAccessMaskTransformation,
     ConvertDnsRecordTypeTransformation,
@@ -142,6 +143,7 @@ def secops_udm_pipeline(prepend_metadata: bool = True) -> ProcessingPipeline:
             _set_prepend_metadata_proc_item(prepend_metadata),
             _set_event_source_proc_item(),
             _convert_sysmon_registry_event_type_proc_item(),
+            *sysmon_items(named=True),
             _event_type_field_mapping_proc_item(),
             _grouped_alias_field_name_proc_item(),
             _udm_validation_proc_item(),

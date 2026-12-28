@@ -19,7 +19,8 @@ It is published on PyPI as `pysigma-backend-google-secops`. The Python modules (
 ### Key Features
 
 - **Backend**: `sigma.backends.secops` with `SecOpsBackend` class
-- **Pipelines**: Provides `secops_udm_pipeline` for query tables and field renames
+- **Pipelines**: Provides `secops_udm_pipeline` for query tables and field renames, and `secops_sysmon_pipeline` for
+  events recorded by Sysmon for Windows
 - **Output**: Query strings in Google SecOps UDM (Unified Data Model) format and YARA-L 2.0 Detection Rules format
 
 **This backend is currently in development and not yet complete.**
@@ -114,9 +115,10 @@ It was originally developed by Stephen Lincoln at AttackIQ. See the
 Details are in these pages:
 
 - [Installing into an existing environment](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/installation.md): install into an environment that already has other pySigma packages.
-- [Usage](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/usage.md): sigma-cli, Python scripts, output formats, the processing pipeline and its arguments.
+- [Usage](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/usage.md): sigma-cli, Python scripts, output formats, the processing pipelines and their arguments.
 - [Event types](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/event-types.md): how the `metadata.event_type` filter is chosen.
 - [Field mappings](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md): how the field mapping groups are chosen.
+- [Sysmon](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/sysmon.md): the `secops_sysmon` pipeline, for events recorded by Sysmon for Windows.
 - [Field values](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-values.md): how the backend converts the values of particular Sigma fields, one section per field.
 - [Correlation rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/correlation-rules.md): converting Sigma correlation rules to YARA-L, and what is refused.
 - [Grouped fields](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/grouped-fields.md): grouped fields such as `hash` and `user`, and when the backend writes them as their member fields.

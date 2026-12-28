@@ -37,8 +37,8 @@ two as unverified until a SecOps tenant confirms them ([#55](https://github.com/
 
 ## Initiated
 
-The pipeline maps Sysmon's `Initiated` field to `network.direction`, an [enum field](enum-fields.md), and turns its
-values into that field's names:
+The `secops_udm` pipeline maps Sysmon's `Initiated` field to `network.direction`, an [enum field](enum-fields.md), and
+turns its values into that field's names:
 
 | Rule | Query (`prepend_metadata=False`) |
 | --- | --- |
@@ -59,12 +59,24 @@ unverified.
 - A rule that writes `network.direction` directly gets the same values. A boolean on any other enum field is an error.
 - Any other value is treated as on any [enum field](enum-fields.md).
 
-**On Sysmon logs the result may not match what the rule means.** Google's
+**For Sysmon logs, add the [`secops_sysmon` pipeline](sysmon.md)**, which maps `Initiated` to
+`additional.fields["Initiated"]` as text. `secops_udm` does the same by itself for a rule with `product: windows` and
+`service: sysmon`. Without it, the result may not match what the rule means. Google's
 [WINDOWS_SYSMON parser](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon) page
 says it stores `Initiated` in `additional.fields[Initiated]`, and sets `network.direction` to `OUTBOUND` for every
 event 3 (network connection). By that page, `Initiated: false` finds nothing on Sysmon logs, and `Initiated: true` also
 finds incoming connections ([#109](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/109)). This
 comes from the page and hasn't been checked on a tenant.
+
+## QueryStatus
+
+The `secops_udm` pipeline maps Sysmon's `QueryStatus` field to `network.dns.response_code`, for the log sources that get
+the `network` field mappings (see [Field mappings](field-mappings.md)). Google's
+[WINDOWS_SYSMON parser](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon) page says
+that Sysmon's status is stored elsewhere, inside a sentence in `security_result.summary`. So for Sysmon logs, write the
+sentence in the rule: `security_result.summary: 'QueryStatus: 0'`. With the
+[`secops_sysmon` pipeline](sysmon.md#what-changes), and in a rule with `product: windows` and `service: sysmon`, a
+condition on `QueryStatus` is an error that says so.
 
 ## IntegrityLevel
 

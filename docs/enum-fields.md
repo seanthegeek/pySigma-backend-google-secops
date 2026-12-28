@@ -43,5 +43,5 @@ has `all` in front of the field name, and in YARA-L the others have `any`.
 - These are errors (`SigmaFeatureNotSupportedByBackendError`): a value that
   matches none of the field's names, and a number, comparison (`|lt`, `|gt` and so on), boolean, `|cidr` or field
   reference value. The one exception is a boolean on `network.direction`, which Sysmon's `Initiated` field maps to
-  (see [Initiated](field-values.md#initiated)).
+  without the [`secops_sysmon` pipeline](sysmon.md) (see [Initiated](field-values.md#initiated)).
 - A list of values on an enum field is written as separate conditions, not as one regular expression.

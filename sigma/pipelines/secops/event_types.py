@@ -701,6 +701,34 @@ def _requires_only(rule: SigmaRule, field: str, value: str, *, ascii_only: bool 
     return pinned_values(rule, field, ascii_only=ascii_only) == {value}
 
 
+def is_sysmon_rule(rule: SigmaRule, named: bool) -> bool:
+    """Whether a rule is about events that Sysmon for Windows records (#109).
+
+    With `named`, only a rule that names Sysmon counts: `product: windows` with `service: sysmon`. Without it, so does a
+    `product: windows` rule with no service whose category has Sysmon event IDs in `CATEGORY_SYSMON_EVENT_IDS`, such as
+    `process_creation`. Another program can record those events too, so the user has to say that it was Sysmon.
+    """
+    logsource = rule.logsource
+    if logsource.product != "windows":
+        return False
+    if logsource.service == "sysmon":
+        return True
+    return not named and logsource.service is None and bool(CATEGORY_SYSMON_EVENT_IDS.get(logsource.category or ""))
+
+
+def sysmon_event_ids(rule: SigmaRule) -> frozenset[str]:
+    """The IDs of the Sysmon events a Sysmon rule (`is_sysmon_rule`) is about, or an empty set when it doesn't say.
+
+    They are those of its category in `CATEGORY_SYSMON_EVENT_IDS`. For a category that has none there, or no category,
+    they are the IDs its condition requires (`pinned_values`), which is read only when a section mentions `EventID`.
+    """
+    if event_ids := CATEGORY_SYSMON_EVENT_IDS.get(rule.logsource.category or ""):
+        return frozenset(event_ids)
+    if not any(_mentions_field(detection, frozenset({"EventID"})) for detection in rule.detection.detections.values()):
+        return frozenset()
+    return pinned_values(rule, "EventID") or frozenset()
+
+
 def add_registry_rename_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
     """Put the `registry_rename` group in front of `field_groups` when they include `registry` and the rule is a
     registry rename rule: its category is `registry_rename`, or its condition requires `EventID: 14` and no other ID,

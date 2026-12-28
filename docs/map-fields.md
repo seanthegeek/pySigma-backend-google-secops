@@ -37,8 +37,9 @@ This gives `additional.fields["pod_name"] = /^kube-/ nocase`, with `$event1.` in
 
 ## Mapping a Sigma field to a map field
 
-The `secops_udm` pipeline maps no Sigma field to a map field, because which key a value has depends on the parser. Add
-the mappings for your logs in a pipeline of your own:
+Which key a value has depends on the parser, so the `secops_udm` pipeline maps a Sigma field to a map field only in
+rules that name Sysmon for Windows. The [`secops_sysmon` pipeline](sysmon.md) has the same mappings for other rules. Add
+the mappings for other logs in a pipeline of your own:
 
 ```yaml
 name: My parser

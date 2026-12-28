@@ -336,6 +336,7 @@ Under `not`, or with `|neq`, it is written:
 ```
 
 - A YARA-L rule has the same text, with `$event1.` in front of each field.
+- For [Sysmon's events](sysmon.md#limits), comparing `User` is an error, because its domain and name are in two fields.
 - In Sigma a field that isn't set equals nothing, so the first form leaves out events where neither field is set, and
   the second finds events where only one is, or neither.
 - `|cased|fieldref` leaves out `nocase`.
@@ -345,11 +346,13 @@ Under `not`, or with `|neq`, it is written:
 
 ## Processing Pipelines
 
-The backend provides the following processing pipeline in `sigma.pipelines.secops`:
+The backend provides the following processing pipelines in `sigma.pipelines.secops`:
 
 - `secops_udm_pipeline`: Converts Sigma rules into Google SecOps UDM (Unified Data Model) compatible format.
+- `secops_sysmon_pipeline`: Maps the fields that Google's parser for Sysmon stores elsewhere. Add it in front of
+  `secops_udm_pipeline` when Sysmon for Windows recorded the events (see [Sysmon](sysmon.md)).
 
-This pipeline performs the following transformations:
+`secops_udm_pipeline` performs the following transformations:
 
 1. Removes the empty text parts that an earlier pipeline step left in string values, so a value converts as it
    does without them. The same step also runs at the start of each output format's pipeline, after every step of the
@@ -358,7 +361,8 @@ This pipeline performs the following transformations:
 2. Determines the event types and field mappings from the rule's log source, and for some Windows logs its EventIDs
    (see [Event types](event-types.md))
 3. Maps Sigma field names to their UDM equivalents, and treats `grouped.<name>` as the grouped field `<name>` (see
-   [Grouped fields](grouped-fields.md))
+   [Grouped fields](grouped-fields.md)). For rules with `product: windows` and `service: sysmon`, this includes the
+   mappings of `secops_sysmon_pipeline`
 4. Validates mapped fields against the UDM schema
 5. Applies necessary transformations for UDM compatibility, such as removing the algorithm prefix from hash values
    (see [Field values](field-values.md#hashes))
@@ -369,7 +373,8 @@ This pipeline performs the following transformations:
 
 ## Pipeline Args
 
-`prepend_metadata` can also be set as a [backend option](#backend-options), which wins over this argument.
+`secops_udm_pipeline` has one argument, and `secops_sysmon_pipeline` has none. `prepend_metadata` can also be set as a
+[backend option](#backend-options), which wins over this argument.
 
 - `prepend_metadata`: Prepends `metadata.event_type = <event_type> AND` to the query
   - Defaults to `True`
