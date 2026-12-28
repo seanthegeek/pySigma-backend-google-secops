@@ -11,6 +11,7 @@ from .hashes import IMPORT_HASH_FIELD
 from .mappings import enum_mappings
 from .postprocessing import PrependMetadataPostprocessingTransformation
 from .transformations import (
+    ConvertAccessMaskTransformation,
     ConvertDnsRecordTypeTransformation,
     ConvertEnumValueTransformation,
     ConvertIntegrityLevelTransformation,
@@ -76,6 +77,13 @@ def _convert_integrity_level_proc_item() -> ProcessingItem:
     )
 
 
+def _convert_access_mask_proc_item() -> ProcessingItem:
+    return ProcessingItem(
+        identifier="secops_convert_access_mask",
+        transformation=ConvertAccessMaskTransformation(),
+    )
+
+
 def _convert_dns_record_type_proc_item() -> ProcessingItem:
     return ProcessingItem(
         identifier="secops_convert_dns_record_type",
@@ -138,6 +146,7 @@ def secops_udm_pipeline(prepend_metadata: bool = True) -> ProcessingPipeline:
             _grouped_alias_field_name_proc_item(),
             _udm_validation_proc_item(),
             _convert_integrity_level_proc_item(),
+            _convert_access_mask_proc_item(),
             _convert_dns_record_type_proc_item(),
             _convert_enum_values_proc_item(),
             _remove_hash_algo_from_hashes_proc_item(),

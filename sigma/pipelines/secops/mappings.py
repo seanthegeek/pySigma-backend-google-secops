@@ -13,7 +13,7 @@ from .hashes import IMPORT_HASH_FIELD
 def get_field_mappings() -> dict[str, dict[str, str]]:
     return {
         "common": {
-            "AccessMask": "target.process.access_mask",
+            "AccessMask": "principal.process.access_mask",
             "User": "user",
             "Image": "file_path",
             "GrandparentImage": "file_path",

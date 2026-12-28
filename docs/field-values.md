@@ -150,6 +150,42 @@ Unverified, until a SecOps tenant confirms them
 - Whether event 4688 events ever fill `integrity_level_rid`.
 - Whether `integrity_level_rid = 0` finds events that have no level.
 
+## AccessMask
+
+A Windows object access event records the rights that were asked for or used as one number, the access mask. UDM
+stores it in `principal.process.access_mask`, a `uint64` field, and the pipeline maps `AccessMask` to it. Google's
+[WINEVTLOG parser](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/winevtlog) page does that for
+events 4656, 4659, 4662, 4663, 5140 and 5145. Microsoft's
+[event 4663](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4663)
+page gives the mask as a "hexadecimal mask", and its
+[event 4674](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4674)
+page says the value of "Desired Access" "is in decimal format". So a rule may write either. On any field whose name ends
+in `access_mask` (`AccessMask`, or the UDM field written directly), the pipeline turns text made of `0x` or `0X` and
+hexadecimal digits into its number:
+
+| Rule | Query (`prepend_metadata=False`) |
+| --- | --- |
+| `AccessMask: '0x10000'` | `principal.process.access_mask = 65536` |
+| `AccessMask: 65536` | `principal.process.access_mask = 65536` |
+| `AccessMask: ['0x2', 2, '0x6']` | `(principal.process.access_mask = 2 OR principal.process.access_mask = 6)` |
+| `AccessMask\|neq: '0x10000'` | `principal.process.access_mask != 65536` |
+
+- **The whole mask is compared, not a single right in it.** `AccessMask: '0x2'` doesn't match an event whose mask is
+  `0x6`, so a rule lists every mask it wants.
+- **Some events aren't found.** Google's page stores the mask of events 4661, 4674 and 4691 in `additional.fields`, so a
+  condition on this field may not find them. Some 4674 events keep the mask as text elsewhere, which this field doesn't
+  find.
+- A number or a string of digits is written as on any [numeric field](numeric-and-boolean-fields.md), and so are `null`,
+  `|exists` and comparisons (`AccessMask|gte: 16`, with the number unquoted). `0` and `'0x0'` also match events that
+  have no mask. `*` alone means that [the field is set](usage.md#testing-whether-a-field-is-set).
+- Values that stand for the same number are written once: `['0x6', 6, '6']` becomes a single `= 6`.
+- These are errors: a wildcard (also from `|contains`, `|startswith` and `|endswith`) except `*` alone, the `cased`
+  modifier on any text but `''` and `*` alone, a placeholder, any other text (such as `0x`, `x10` or `-0x10`), and a
+  number above 18446744073709551615, the largest the field can hold. Other value kinds (`|re`, `|cidr`, booleans, field
+  references) get the numeric field's own error.
+- YAML reads an unquoted `0x10000` as the number 65536, which gives the same query. Above 9007199254740992 (2^53),
+  quote the value: pySigma can't hold every such number exactly.
+
 ## record_type
 
 Sigma's DNS rules name the record type a query asks for (`record_type: TXT`), and UDM stores its number (16) in
