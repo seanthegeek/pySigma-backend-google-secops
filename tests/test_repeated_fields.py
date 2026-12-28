@@ -140,12 +140,26 @@ def test_a_text_field(shape: str, field: str):
         assert rule_problems(converted) == []
 
 
-@pytest.mark.parametrize("shape", TEXT_SHAPES)
-def test_the_default_format_never_has_all_or_any(shape: str):
-    sel, positive, negated = TEXT_SHAPES[shape]
-    for condition, text in (("sel", positive), ("not sel", negated)):
-        expected = text.format(f=REPEATED, a="", y="")
-        assert _convert(sel.format(f=REPEATED), condition, "default") == expected
+def test_default_negation_covers_every_value_of_repeated_fields():
+    cases = [
+        ("target.ip|re: '172\\.17'", "not sel", r"all target.ip != /172\.17/"),
+        (
+            "target.ip: [10.0.0.1, '192.0.2.*']",
+            "not sel",
+            r"(all target.ip != /^10\.0\.0\.1$/ nocase AND all target.ip != /^192\.0\.2\./ nocase)",
+        ),
+        ("ip|re: '172\\.17'", "not sel", r"all ip != /172\.17/"),
+        # An individual value outside a CIDR must not let an event through when another value is inside it (#199).
+        ("target.ip|cidr: 172.17.0.0/16", "not sel", r"all target.ip != /^172\.17\./ nocase"),
+    ]
+    for sel, condition, expected in cases:
+        assert _convert(sel, condition, "default") == expected
+
+
+def test_default_negation_does_not_add_all_to_single_value_fields():
+    assert _convert("principal.artifact.ip|re: '172\\.17'", "not sel", "default") == (
+        r"principal.artifact.ip != /172\.17/"
+    )
 
 
 @pytest.mark.parametrize("field", [REPEATED, ONE_VALUE])
@@ -161,7 +175,10 @@ def test_a_list_with_an_empty_string(field: str):
         assert _convert(sel) == _rule_text(f"{f} = /^$|^a$/ nocase")
         assert _convert(sel, "not sel") == _rule_text(f"({f} != /^$/ nocase AND {f} != /^a$/ nocase)")
     assert _convert(sel, "sel", "default") == f"{field} = /^$|^a$/ nocase"
-    assert _convert(sel, "not sel", "default") == f"({field} != /^$/ nocase AND {field} != /^a$/ nocase)"
+    prefix = "all " if field == REPEATED else ""
+    assert _convert(sel, "not sel", "default") == (
+        f"({prefix}{field} != /^$/ nocase AND {prefix}{field} != /^a$/ nocase)"
+    )
 
 
 ENUM, ONE_ENUM = "security_result.action", "network.ip_protocol"
@@ -226,7 +243,13 @@ def test_an_enum_a_number_and_a_bool_field(sel: str, positive: str, negated: str
         converted = _convert(sel, condition)
         assert converted == _rule_text(text.replace("{f}", field))
         assert rule_problems(converted) == []
-        default = text.replace("{f}", field).replace("$event1.", "").replace("all ", "").replace("any ", "")
+        default = text.replace("{f}", field).replace("$event1.", "")
+        if condition != "not sel":
+            default = default.replace("all ", "").replace("any ", "")
+        else:
+            default = default.replace("any ", "")
+            if "|exists" in sel:
+                default = default.replace("all " + field + " = ", field + " = ")
         assert _convert(sel, condition, "default") == default
 
 
@@ -785,20 +808,11 @@ def test_random_rules_mean_what_their_queries_mean(output_format: str):
         assert set(counts) == {"same", "refused"} and counts["same"] > 1400
 
 
-@pytest.mark.parametrize(
-    ("query", "message"),
-    [
-        ('all a.b = "x"', 'The backend writes no "any" or "all" in a UDM search: \'all a.b = "x"\''),
-        (
-            '$event1.a.b = "x" AND c.d = "y"',
-            'Some fields have an event variable and some don\'t in \'$event1.a.b = "x" AND c.d = "y"\'',
-        ),
-    ],
-)
-def test_the_evaluator_refuses_all_and_any_outside_a_rule(query: str, message: str):
+def test_the_evaluator_refuses_mixed_event_variables():
+    query = '$event1.a.b = "x" AND c.d = "y"'
     with pytest.raises(UnsupportedQuery) as error:
         compile_query(query)
-    assert str(error.value) == message
+    assert str(error.value) == f"Some fields have an event variable and some don't in {query!r}"
 
 
 @pytest.mark.parametrize("query", [f"{BOOL} != true", f"{BOOL} = 1", "target.port = true"])

@@ -36,8 +36,8 @@ it tells by the event variable:
   field: on a tenant (#55) `any ... = 0` finds events where a numeric list isn't set, but on events where a text list
   isn't set neither `any ... = /^/` nor `all ... != /^/` finds anything. So a test here doesn't show what SecOps does
   with a pattern that matches empty text on a text list that isn't set.
-- In a UDM search each condition is tested by itself: != means that no value matches (tenant, #55), and any other
-  condition matches when any value does. Only != and = were checked on a tenant.
+- In a UDM search each unmodified condition is tested against any value. A repeated field or grouped alias must use
+  "all" with a negated comparison so a different value can't let the event through (#199).
 
 A comparison of two text fields (|fieldref, #118) is about fields that hold one value. On the Sigma side a field that
 isn't set equals nothing. On the query side an unset field reads as "". So `a = b` holds here when both are unset, and
@@ -363,8 +363,8 @@ def _tokens(query: str, variable: str) -> tuple[list[re.Match[str]], bool]:
     if len(with_variable) > 1:
         raise UnsupportedQuery(f"Some fields have an event variable and some don't in {query!r}")
     in_rule = True in with_variable
-    if not in_rule and any(token["m"] or token["cm"] for token in tokens):
-        raise UnsupportedQuery(f'The backend writes no "any" or "all" in a UDM search: {query!r}')
+    if not in_rule and any(token["m"] == "any" or token["cm"] == "any" for token in tokens):
+        raise UnsupportedQuery(f'The backend writes no "any" modifier in a UDM search: {query!r}')
     return tokens, in_rule
 
 
@@ -399,8 +399,10 @@ def _condition(match: re.Match[str], in_rule: bool, unset_is_empty: bool, unset_
         return (all if modifier == "all" else any)(_compare(match, value) for value in values)
 
     def in_search(copy: Event, original: Event) -> bool:
-        # "No value matches" for !=, which "some value doesn't match" isn't.
-        return (all if match["op"] == "!=" else any)(_compare(match, value) for value in values_of(name, original))
+        # UDM search tests an unmodified comparison against any value. "all" is needed when no repeated value may
+        # match the negated condition (#199).
+        values = values_of(name, original)
+        return (all if modifier == "all" else any)(_compare(match, value) for value in values)
 
     def one_value(copy: Event, original: Event) -> bool:
         held = copy[name]

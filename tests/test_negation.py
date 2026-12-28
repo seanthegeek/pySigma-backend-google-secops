@@ -668,6 +668,18 @@ def _expected(query: str, output_format: str, proved: bool = True) -> str:
     it hasn't (proved=False, for plain text such as a query expression) (#102).
     """
     prefix = "" if output_format == "default" else "$event1."
+    if output_format == "default":
+        # UDM search needs every value outside a negated pattern; a bare != can pass on one nonmatching address.
+        query = query.replace("IP != ", "all IP != ")
+        cidr_patterns = {
+            "10.0.0.0/8": r"all IP != /^10\./ nocase",
+            "192.168.0.0/16": r"all IP != /^192\.168\./ nocase",
+        }
+        query = re.sub(
+            r'\(NOT net\.ip_in_range_cidr\(IP, "([^"]+)"\)\)',
+            lambda match: cidr_patterns[match[1]],
+            query,
+        )
     if output_format == "yara_l":
         # target.ip can hold several addresses. "any" makes the call about all of them, so NOT means that none is in the
         # network (#75, #179).

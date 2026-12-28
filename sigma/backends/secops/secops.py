@@ -318,10 +318,10 @@ _OPPOSITE_OPERATOR = {"=": "!=", "!=": "=", "<": ">=", ">=": "<", ">": "<=", "<=
 class _Field:
     """The text of a field name in a condition, and whether the condition is about several values (#75).
 
-    repeated is true only in YARA-L, on a field that can hold several values in one event (SecOpsBackend._is_repeated).
-    There, conditions with the bare name are tested on one value at a time, and one value has to satisfy all of them.
-    "any" in front of the name makes a condition hold when some value of the list satisfies it, and "all" when every
-    value does, whatever the other conditions are about
+    repeated is true in YARA-L, on a field that can hold several values in one event
+    (SecOpsBackend._is_repeated). There, conditions with the bare name are tested on one value at a time, and one value
+    has to satisfy all of them. "any" in front of the name makes a condition hold when some value of the list
+    satisfies it, and "all" when every value does, whatever the other conditions are about
     (https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields). So:
 
     - "some value is A" is any f = "A". Two such conditions joined with AND can be met by two values, as in Sigma
@@ -335,15 +335,18 @@ class _Field:
     fields") lists what else does.
 
     modified() is the only code that writes "all" or "any". A field that holds one value never gets them: SecOps answers
-    "cannot apply any/all on non-repeated fields" (#55). UDM search accepts "all", but the backend doesn't write it
-    there, because != already means that no value matches (#55).
+    "cannot apply any/all on non-repeated fields" (#55). In UDM search, "all" is needed for a negated comparison on a
+    repeated field, so one matching value cannot let the event through (#199).
     """
 
     name: str
     repeated: bool = False
+    udm_repeated: bool = False
 
-    def modified(self, modifier: Literal["all", "any"]) -> str:
-        return f"{modifier} {self.name}" if self.repeated else self.name
+    def modified(self, modifier: Literal["all", "any"], *, udm_negated: bool = False) -> str:
+        if self.repeated or (modifier == "all" and udm_negated and self.udm_repeated):
+            return f"{modifier} {self.name}"
+        return self.name
 
 
 @dataclass(frozen=True)
@@ -367,7 +370,7 @@ class _Comparison:
     def text(self, negated: bool) -> str:
         operator = _OPPOSITE_OPERATOR[self.operator] if negated else self.operator
         every_value = operator == "=" if self.is_set else negated
-        field = self.field.modified("all" if every_value else "any")
+        field = self.field.modified("all" if every_value else "any", udm_negated=negated and not self.is_set)
         return f"{field} {operator} {self.value}" + (" nocase" if self.nocase else "")
 
 
@@ -389,7 +392,7 @@ class _BoolComparison:
     def text(self, negated: bool) -> str:
         value = self.value != negated
         every_value = not value if self.is_set else negated
-        field = self.field.modified("all" if every_value else "any")
+        field = self.field.modified("all" if every_value else "any", udm_negated=negated and not self.is_set)
         return f"{field} = {'true' if value else 'false'}"
 
 
@@ -410,7 +413,7 @@ class _AnyOf:
 
     def text(self, negated: bool) -> str:
         if negated:
-            return " AND ".join(f"{self.field.modified('all')} != {value}" for value in self.values)
+            return " AND ".join(f"{self.field.modified('all', udm_negated=True)} != {value}" for value in self.values)
         return "(" + " OR ".join(f"{self.field.modified('any')} = {value}" for value in self.values) + ")"
 
 
@@ -1511,6 +1514,14 @@ class SecOpsBackend(TextQueryBackend):
                 return self._joined("AND", [self._field_written(value, state, True) for value in values])
             self._check_field_name(cond.field, source=source)
             return self._or_written(ConditionOR([*values], source), state)
+        if negated and isinstance(cond.value, SigmaCIDRExpression) and self._is_repeated_in_udm(cond.field):
+            # A negated CIDR function tests each address independently in UDM search. Expand the range to the same
+            # patterns pySigma uses for CIDR backends, then require every address to be outside every pattern.
+            self.convert_condition_field_eq_val_cidr(cond, state)  # retain the field and CIDR safety checks
+            values = [
+                ConditionFieldEqualsValueExpression(cond.field, SigmaString(pattern)) for pattern in cond.value.expand()
+            ]
+            return self._joined("AND", [self._field_written(value, state, True) for value in values])
         # pySigma's CIDR conversion (convert_condition_field_eq_val_cidr in pySigma 2.4.1)
         # writes cond.field without calling escape_and_quote_field, so check the field name
         # here, before any value-specific method runs. A condition that pySigma or this backend
@@ -1628,9 +1639,17 @@ class SecOpsBackend(TextQueryBackend):
         """
         return field.startswith(EVENT_VARIABLE_PREFIX) and is_repeated(strip_event_variable(field), self.udm_schema)
 
+    def _is_repeated_in_udm(self, field: str) -> bool:
+        """Whether a UDM-search field or grouped alias can hold several values in one event."""
+        if field.startswith(EVENT_VARIABLE_PREFIX):
+            return False
+        if is_repeated(field, self.udm_schema):
+            return True
+        return field in self.udm_schema["GroupedFields"]
+
     def _field_of(self, field: str) -> _Field:
-        """The checked text of a field name for a condition, with whether it needs "all" or "any" (_is_repeated)."""
-        return _Field(self.escape_and_quote_field(field), self._is_repeated(field))
+        """The checked field text, with repeated-field behavior for both output formats."""
+        return _Field(self.escape_and_quote_field(field), self._is_repeated(field), self._is_repeated_in_udm(field))
 
     def _grouped_alias(self, field: str) -> str | None:
         """The grouped alias a field name stands for, without the event variable, or None for any other field.
@@ -2820,7 +2839,9 @@ class SecOpsBackend(TextQueryBackend):
                 "write into a query",
                 source=source,
             )
-        field = _Field(self._field_text(cond.field), self._is_repeated(cond.field))
+        field = _Field(
+            self._field_text(cond.field), self._is_repeated(cond.field), self._is_repeated_in_udm(cond.field)
+        )
         return self.cidr_expression.format(field=field.modified("any"), value=str(cidr.network))
 
     _KEYWORD_ERROR: ClassVar[str] = (
@@ -2918,7 +2939,7 @@ class SecOpsBackend(TextQueryBackend):
         # Check here, before any value is written (see the in-list method).
         first_arg = cast(ConditionFieldEqualsValueExpression, cond.args[0])
         self._check_field_name(first_arg.field, source=getattr(first_arg, "source", None))
-        field = self._field_of(first_arg.field).modified("all")
+        field = self._field_of(first_arg.field).modified("all", udm_negated=True)
         joiner = self.token_separator + self.and_token + self.token_separator
         converted = [
             (
