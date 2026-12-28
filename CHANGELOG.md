@@ -646,8 +646,8 @@ by AttackIQ as `pysigma-backend-secops`.
   - **Field mappings are chosen separately from the filter, with 1.0.0's lookup**, so a rule that no longer gets a filter
     keeps its field mappings. They come from the log source's category, service or product, or else from the
     `EventID` values of sections whose names start with `sel`, with 1.0.0's tables, and the field groups of several
-    event IDs are merged in sorted order (see #3 above). The only changes are those #51, #20, #68 and #69 below
-    require. A test checks every log source and event-ID combination 1.0.0 knew, and partly known, unknown,
+    event IDs are merged in sorted order (see #3 above). The only changes are those that entries below
+    describe. A test checks every log source and event-ID combination 1.0.0 knew, and partly known, unknown,
     `or`-joined and random sets of event IDs, against a copy of 1.0.0's tables.
 
   In SigmaHQ's rules (commit 9688134), 231 rules change in each output format, all only in the event-type filter:
