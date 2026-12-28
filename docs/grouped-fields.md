@@ -41,7 +41,8 @@ event in which one member is `A` and another isn't, and SecOps doesn't accept
 | `namespace\|exists: true`, or `null` under `not` | `namespace != ""` |
 
 The conditions on the members are joined as in YARA-L, which the next section describes. A
-[list lookup](data-tables.md) keeps the grouped field, also under `not`.
+[list lookup](data-tables.md) keeps the grouped field, also under `not`, where only `namespace`, `file_path` and
+`process_id` can have one.
 
 Google's UDM field list also names eight of the grouped fields (all but `namespace`) as fields of `grouped`, such as
 `grouped.hash`. On a SecOps tenant, `grouped.hash = "<hash>"` was accepted but found no events, in UDM search and in a

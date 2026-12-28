@@ -28,6 +28,12 @@ A correlation rule (#97) also uses these:
   a threshold from whole_number_text(), and every_event_condition() writes one that needs all of several events, and
   none of others.
 
+An ordinary rule that leaves out events with a data table (#195, exclusions.py) also uses these:
+
+- exclusion_lines() writes the events: lines that join the event with the table, exclusion_match_line() its match: line
+  and exclusion_condition() its condition: line, after checking the table's name;
+- exclusion_is_written() says whether a finished rule has all of them.
+
 This module imports nothing from the backend, so the pipeline modules can use it without a circular import.
 """
 
@@ -39,6 +45,7 @@ from sigma.correlations import SigmaCorrelationConditionOperator, SigmaCorrelati
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaTransformationError
 from sigma.rule import SigmaLevel
 
+from .exclusions import TableExclusion
 from .field_types import FIELD_NAME_RULE, is_field_name
 from .quoting import LINE_BREAK_CHARS
 
@@ -136,6 +143,19 @@ _TIMESPAN = re.compile(r"([0-9]+)([smhdwMy])")
 # The timespan units that have a fixed number of seconds. This is the backend's own table, not pySigma's, so changing
 # pySigma's objects can't change the window.
 _UNIT_SECONDS: Mapping[str, int] = MappingProxyType({"s": 1, "m": 60, "h": 3600, "d": 86400})
+
+# The match variable and the placeholder of a data table exclusion, and the match window. Each group is one event,
+# because the match variable is the event's ID, so the window can be short.
+_EVENT_ID = "event_id"
+_LISTED = "listed"
+_EXCLUSION_WINDOW = "5m"
+# The names of a data table and of its column. A table's name is also written as #<name>, like a variable, so it can't
+# start with a digit.
+_TABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_COLUMN_NAME = re.compile(r"[A-Za-z0-9_]+")
+# A quoted string or a /regular expression/, whose text can look like a variable, and a variable.
+_LITERAL = re.compile(r'"(?:[^"\\]|\\.)*"|/(?:[^/\\]|\\.)*/')
+_ANY_VARIABLE = re.compile(r"[$#](\w+)")
 
 # The message for query text the backend doesn't write: empty, or with a line break in it.
 _LINE_BREAK_MESSAGE = "The YARA-L query has a line break or is empty, so it can't be put in the events: section"
@@ -556,3 +576,90 @@ def aggregate_condition(
     of an outcome variable doesn't make an event exist (see event_count_condition)."""
     name, _ = _aggregate(correlation_type)
     return f"{event_variable(n)} and ${name} {_comparison(op)} {whole_number_text(count)}"
+
+
+def without_literals(line: str) -> str:
+    """A line of a rule with the text of its strings and regular expressions left out: 'a = "x" nocase' is
+    'a = "" nocase'. What is left is only the names, operators and numbers of the line."""
+    return _LITERAL.sub('""', line)
+
+
+def exclusion_lines(n: int, exclusion: TableExclusion) -> list[str]:
+    """Write the events: lines that join the n-th event with the rows of a data table that hold one of its values.
+
+        $event_id = $event1.metadata.id
+        $listed = $event1.target.ip
+        $listed = %table.column
+
+    The last line has nocase when the exclusion ignores letter case, and is net.ip_in_range_cidr($listed, %table.column)
+    for a column of network ranges and re.regex($listed, %table.column) for one of regular expressions, as Google writes
+    a join on such columns (https://docs.cloud.google.com/chronicle/docs/investigation/data-tables). The value goes
+    through $listed because SecOps doesn't leave the event out when net.ip_in_range_cidr is given the field itself.
+    """
+    table, column = _checked_table(exclusion), exclusion.column
+    if not _COLUMN_NAME.fullmatch(column):
+        raise SigmaTransformationError(f"{column!r} can't be written as the name of a data table's column")
+    listed, looked_up = _checked_variable(_LISTED), f"%{table}.{column}"
+    if exclusion.kind != "text" and exclusion.nocase:
+        raise SigmaTransformationError(f"A join on a column of the kind {exclusion.kind} can't have nocase")
+    joins = {
+        "text": f"{listed} = {looked_up}" + (" nocase" if exclusion.nocase else ""),
+        "regex": f"re.regex({listed}, {looked_up})",
+        "cidr": f"net.ip_in_range_cidr({listed}, {looked_up})",
+    }
+    return [
+        placeholder_line(_EVENT_ID, n, "metadata.id"),
+        placeholder_line(_LISTED, n, exclusion.field),
+        joins[exclusion.kind],
+    ]
+
+
+def exclusion_match_line() -> str:
+    """Write the match: line of a data table exclusion, $event_id over 5m.
+
+    Grouping by the event's ID makes the condition look at all the values of one event. Grouped by the value itself, as
+    in Google's examples, each value would be a group of its own, and one that isn't in the table would be reported.
+    """
+    return match_line([_EVENT_ID], _EXCLUSION_WINDOW)
+
+
+def exclusion_condition(n: int, exclusion: TableExclusion, lines: Sequence[str] = ()) -> str:
+    """Write the condition: line that needs the n-th event and no row of the data table joined with it,
+    $event<n> and #<table> = 0.
+
+    "specify $e and #<data_table_name> = 0 in the condition section"
+    (https://docs.cloud.google.com/chronicle/docs/investigation/data-tables). #<name> counts whatever has the name: with
+    a table named event1 it would count the event. So a table that has the name of a variable is refused, whatever the
+    letter case: a variable in lines, which are the events: and outcome: lines of the rule, or an outcome name that
+    SecOps reads in a special way. A rule can choose the table's name when the pipeline has no mapping for its
+    placeholder.
+    """
+    table = _checked_table(exclusion)
+    name = table.lower()
+    variables = {found.lower() for line in lines for found in _ANY_VARIABLE.findall(without_literals(line))}
+    if name in variables or name in _SPECIAL_OUTCOME_NAMES or name.startswith(_RISK_ENTITY_PREFIX):
+        raise SigmaFeatureNotSupportedByBackendError(
+            f"The data table {table!r} has the name of a variable of the YARA-L rule, so the rule can't count the rows "
+            "of the table: give the table another name"
+        )
+    return f"{event_variable(n)} and #{table} = 0"
+
+
+def exclusion_is_written(rule: object, n: int, exclusion: TableExclusion) -> bool:
+    """Whether a finished rule has the lines of a data table exclusion, each in its section."""
+    if not isinstance(rule, str):
+        return False
+    joined = "".join(f"\n    {line}" for line in exclusion_lines(n, exclusion))
+    return (
+        f"{joined}\n\n  match:\n    {exclusion_match_line()}\n\n" in rule
+        and f"\n\n  condition:\n    {exclusion_condition(n, exclusion)}\n}}" in rule
+    )
+
+
+def _checked_table(exclusion: TableExclusion) -> str:
+    if not _TABLE_NAME.fullmatch(exclusion.table):
+        raise SigmaFeatureNotSupportedByBackendError(
+            f"The data table name {exclusion.table!r} can't be written in the condition of a YARA-L rule: it must be "
+            "ASCII letters, digits and underscores, and must not start with a digit"
+        )
+    return exclusion.table
