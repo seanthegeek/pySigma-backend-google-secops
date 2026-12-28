@@ -48,7 +48,16 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             "DestinationHostname": "target.hostname",
             "EventID": "metadata.product_event_type",
             "Provider_Name": "metadata.product_name",
-            "ServiceName": "target.process.file.names",
+            # Google's WINEVTLOG page (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/winevtlog,
+            # read 2026-12-28, last updated 2026-12-21), "Field mapping reference: device event field to UDM field by
+            # EventID" (#58): event 4104 of Microsoft-Windows-PowerShell maps `ScriptBlockText` to
+            # `target.process.command_line`; event 7045 of Service Control Manager maps `ImagePath` to
+            # `target.process.file.full_path` and `ServiceName` to `target.application`. Of the 15 other events that
+            # have `ServiceName` (601, 4697, 4768 to 4773, 4820, 4821, 4824, 10001, 10002, 14204, 14205), all but 601
+            # map it to `target.application` too.
+            "ScriptBlockText": "target.process.command_line",
+            "ImagePath": "target.process.file.full_path",
+            "ServiceName": "target.application",
             "ServiceFileName": "file_path",
             "AccountName": "user",
             "SubjectUserName": "principal.user.userid",

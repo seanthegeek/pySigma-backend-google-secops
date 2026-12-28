@@ -11,6 +11,15 @@ can't work around them.
   it writes `target.registry.registry_key`, so a rule with `TargetObject: X` doesn't find a rename whose old name is X.
   It does find a rename whose new name is X, because Google stores `NewName` in `target.registry.registry_key`. To match
   old names, write a registry rename rule.
+- **A PowerShell script rule can also find an ordinary process.** `ScriptBlockText` is
+  [`target.process.command_line`](field-mappings.md#powershell-script-and-service-fields), which is also where a
+  `process_creation` rule's `CommandLine` looks, and a `category: ps_script` rule has no event type filter. So it can
+  also find a process whose command line has the text the rule looks for. To narrow the rule to script block events,
+  require `EventID: 4104` in it. Google's
+  [WINEVTLOG parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/winevtlog) names only
+  Windows PowerShell, so where PowerShell 7's events are stored isn't documented.
+- **The PowerShell script and service fields haven't been checked on real events.** The mappings of `ScriptBlockText`,
+  `ImagePath` and `ServiceName` follow Google's parser page.
 - **A UDM search doesn't find a value that SecOps added by aliasing.** SecOps can show a value it added from its
   asset or user data (aliasing), such as `principal.hostname`, on an event that didn't contain it. A UDM
   search on that field matches only values stored in the event itself, so it doesn't find events whose value came only

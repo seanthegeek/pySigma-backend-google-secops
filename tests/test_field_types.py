@@ -417,7 +417,6 @@ REPEATED_PIPELINE_FIELDS = [
     "target.asset.ip",
     "target.file.names",
     "target.ip",
-    "target.process.file.names",
     "target.user.email_addresses",
 ]
 
