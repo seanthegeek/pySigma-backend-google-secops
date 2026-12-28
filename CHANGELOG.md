@@ -789,9 +789,19 @@ by AttackIQ as `pysigma-backend-secops`.
   ([#69](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/69)). In a registry rename rule it is
   `src.registry.registry_key`. Which rules those are is under
   [Registry renames](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md#registry-renames).
+- `ServiceName` is `target.application`, where Google's
+  [WINEVTLOG parser](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/winevtlog) page puts a
+  service's name for events such as 4697 and 7045. 1.0.0 mapped it to `target.process.file.names`, a field for file
+  names ([#58](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/58)).
 
 ### Added
 
+- `ScriptBlockText` is mapped to `target.process.command_line` and `ImagePath` to `target.process.file.full_path`, so
+  PowerShell script rules and service installation rules that test them convert. 1.0.0 had no mapping for either. A
+  `ps_script` rule has no event type filter, so it can also find an ordinary process's command line. The mappings
+  follow Google's parser page and haven't been checked on real events
+  ([#58](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/58)). See
+  [Limitations](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/limitations.md).
 - The `secops_sysmon` pipeline, for events recorded by Sysmon for Windows
   ([#109](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/109)). It maps the fields that Google's
   parser for Sysmon stores in other places than `secops_udm` looks in: `OriginalFileName` in process creations, `Image`

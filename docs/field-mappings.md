@@ -94,6 +94,20 @@ Where `Image`, `TargetFilename` and `OriginalFileName` go depends on the mapping
 `CurrentDirectory`, `OriginalFileName` in a process creation and `Image` in a pipe event are where
 [Sysmon](sysmon.md#what-changes) says.
 
+## PowerShell script and service fields
+
+Three fields are among the common mappings. They follow Google's
+[WINEVTLOG parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/winevtlog):
+
+- `ScriptBlockText` is `target.process.command_line`, where the page puts it for event 4104 of
+  Microsoft-Windows-PowerShell;
+- `ImagePath` is `target.process.file.full_path`, where the page puts it for event 7045 of Service Control Manager;
+- `ServiceName` is `target.application`, where the page puts it for event 7045 and for all but one of the 15 other
+  events that have it. For event 601, the page puts it in `target.process.command_line`.
+
+[Limitations](limitations.md) says what this means for PowerShell script rules, and that these mappings haven't been
+checked on real events.
+
 ## Tables
 
 | Category, service or product | Field mappings |
