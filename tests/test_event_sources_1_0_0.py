@@ -21,7 +21,8 @@ change to a group's fields, such as `record_type`, `answers` and `answer` in `ne
 
 A registry rename rule maps `TargetObject` to `src.registry.registry_key` (#69), and `category: registry_rename` has
 the registry mappings (#68). An image load rule maps `Image` and `OriginalFileName` with the `image_load` group (#109).
-All are listed below and written out by hand.
+A process creation rule maps `Description`, `Product` and `Company` with the `process_creation` group (#108). All are
+listed below and written out by hand.
 
 The last test pins the content of the groups #109 changed against `main`'s, written out by hand, so that any other
 change to them fails.
@@ -369,12 +370,22 @@ def is_image_load(combination: Combination) -> bool:
     )
 
 
+# #108: the fields a process creation rule maps besides those of the `process` group.
+PROCESS_CREATION_MAPPING = {
+    "Description": "target.process.file.exif_info.file_description",
+    "Product": "target.process.file.exif_info.product",
+    "Company": "target.process.file.exif_info.company",
+}
+
+
 def expected_mapping(combination: Combination, mapping_before: dict[str, str]) -> dict[str, str]:
-    """The field mappings the combination must get, from those it would get without #69 and #109."""
+    """The field mappings the combination must get, from those it would get without #69, #108 and #109."""
     if requires_only_event_14(combination):
         return {**mapping_before, **RENAME_MAPPING}
     if is_image_load(combination):
         return {**mapping_before, **IMAGE_LOAD_MAPPING}
+    if combination.category == "process_creation":
+        return {**mapping_before, **PROCESS_CREATION_MAPPING}
     return mapping_before
 
 
@@ -566,10 +577,17 @@ MAIN_FILE_GROUP = {
 }
 
 
-def test_the_groups_changed_by_109_change_only_as_listed():
+def test_the_groups_changed_by_108_and_109_change_only_as_listed():
     mappings = get_field_mappings()
     process = {name: field for name, field in MAIN_PROCESS_GROUP.items() if name != "CurrentDirectory"}
-    assert mappings["process"] == {**process, "OriginalFileName": "target.process.file.exif_info.original_file"}
+    assert mappings["process"] == {
+        **process,
+        "OriginalFileName": "target.process.file.exif_info.original_file",
+        "ImageLoaded": "target.process.file.full_path",
+        "SourceImage": "principal.process.file.full_path",
+        "TargetImage": "target.process.file.full_path",
+    }
+    assert mappings["process_creation"] == PROCESS_CREATION_MAPPING
     assert mappings["file"] == {
         **MAIN_FILE_GROUP,
         "TargetFilename": "target.file.full_path",

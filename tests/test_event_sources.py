@@ -596,7 +596,10 @@ def test_mappings_read_event_ids_as_1_0_0_did():
         # #48: Linux and macOS file events have no documented type but keep the file mappings.
         ("{product: linux, category: file_event}", _source(set(), "file")),
         ("{product: windows, category: file_event}", _source({"FILE_CREATION"}, "file")),
-        ("{product: linux, category: process_creation}", _source({"PROCESS_LAUNCH"}, "process")),
+        (
+            "{product: linux, category: process_creation}",
+            _source({"PROCESS_LAUNCH"}, "process_creation", "process"),
+        ),
         ("{product: linux, category: file_access}", _source({"FILE_READ"}, "file")),
         ("{product: macos, category: file_rename}", _source({"FILE_MOVE"}, "file")),
         # Windows-only categories: no type off Windows, including no product; 1.0.0's mappings.
@@ -618,9 +621,15 @@ def test_resolve_event_source_by_log_source(logsource, expected):
     ("logsource", "expected"),
     [
         # A Windows category wins over the Windows service's event IDs (3 would be NETWORK_CONNECTION).
-        ("{product: windows, category: process_creation, service: sysmon}", _source({"PROCESS_LAUNCH"}, "process")),
+        (
+            "{product: windows, category: process_creation, service: sysmon}",
+            _source({"PROCESS_LAUNCH"}, "process_creation", "process"),
+        ),
         # A generic category wins over the service (dns would be NETWORK_DNS).
-        ("{product: linux, category: process_creation, service: dns}", _source({"PROCESS_LAUNCH"}, "process")),
+        (
+            "{product: linux, category: process_creation, service: dns}",
+            _source({"PROCESS_LAUNCH"}, "process_creation", "process"),
+        ),
         # The service wins over the product (apache would be NETWORK_HTTP).
         ("{product: apache, service: dns}", _source({"NETWORK_DNS"}, "network")),
         # Sysmon's table is only for product: windows.

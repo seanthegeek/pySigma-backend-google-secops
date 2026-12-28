@@ -64,6 +64,26 @@ can't work around them.
   [WINDOWS_SYSMON parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)
   stores `Image` in `target.process.file.full_path` for the pipe events (EventIDs 17 and 18), and the
   [`secops_sysmon` pipeline](sysmon.md) maps it there.
+- **`PipeName` is converted only for Sysmon's events.** SecOps has no single field for a pipe's name. The
+  [WINDOWS_SYSMON parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)
+  and the [SentinelOne page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/sentinelone-cf)
+  store it in `target.resource.name`, the
+  [Microsoft Defender for Endpoint page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/microsoft-defender-endpoint)
+  in `target.file.full_path`, and the
+  [CrowdStrike page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/cs-edr) in a label or in
+  `additional.fields`. When Sysmon recorded the events, add the [`secops_sysmon` pipeline](sysmon.md)
+  ([#108](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/108)).
+- **`Signed`, `SignatureStatus`, `CallTrace`, `FileVersion`, `StartModule`, `StartFunction` and `StartAddress` are
+  converted only for Sysmon's events**, and `Signature`, which antivirus rules use for something else, too. When Sysmon
+  recorded the events, add the [`secops_sysmon` pipeline](sysmon.md). A `product: windows` rule with `service: sysmon`
+  doesn't need it. `Description`, `Product` and `Company` are converted with `secops_udm` alone only in process
+  creation rules.
+- **`GrantedAccess` can't be used in a condition.** Google's
+  [WINDOWS_SYSMON parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)
+  doesn't store the number (see [Sysmon](sysmon.md#limits)).
+- **The image load, thread, pipe and file description mappings haven't been checked on real events.** They follow
+  Google's parser pages. A parser that the [field mappings page](field-mappings.md) doesn't name may store a field
+  elsewhere.
 - **A condition can't use a field that holds a time, bytes or a group of fields.** The backend rejects such a
   condition with `SigmaFeatureNotSupportedByBackendError`, so sigma-cli's `-s` option skips the rule
   ([#94](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/94)):

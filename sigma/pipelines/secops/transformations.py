@@ -44,6 +44,7 @@ from .event_types import (
 from .field_types import INTEGER_MAXIMUMS
 from .hashes import IMPHASH, IMPORT_HASH_FIELD, KNOWN_ALGORITHMS, hash_algorithm, with_hash_algorithm
 from .mappings import (
+    IMAGE_LOAD_UNMAPPED_FIELD_REASONS,
     dns_record_types,
     enum_mappings,
     get_field_mappings,
@@ -536,13 +537,20 @@ class EnsureValidUDMFieldsTransformation(DetectionItemTransformation):
 
     udm_schema: dict
 
+    def apply(self, rule: SigmaRule | SigmaCorrelationRule) -> None:
+        # An image load rule says more about some of the fields it can't use (#108).
+        source = getattr(rule, _EVENT_SOURCE_ATTRIBUTE, None)
+        is_image_load = isinstance(source, EventSource) and "image_load" in source.field_groups
+        self._reasons = IMAGE_LOAD_UNMAPPED_FIELD_REASONS if is_image_load else {}
+        super().apply(rule)
+
     def apply_detection_item(self, detection_item: SigmaDetectionItem) -> None:
         if not detection_item.field:
             return
         referenced = [value.field for value in detection_item.value if isinstance(value, SigmaFieldReference)]
         for field in (detection_item.field, *referenced):
             if not is_valid_udm_field(field, self.udm_schema):
-                raise InvalidUDMFieldError(field, source=detection_item.source)
+                raise InvalidUDMFieldError(field, source=detection_item.source, reason=self._reasons.get(field))
 
 
 # Name of the plain Python attribute that holds the rule's own `event_types` value, as written in the rule file. It is
@@ -577,8 +585,9 @@ class SetRuleEventSourceTransformation(PreprocessingTransformation):
     strings, and each one must be a name in the UDM `metadata.event_type` enum (`udm_schema["Enums"]`). Anything else
     raises `SigmaTransformationError`, including an empty list, an empty string, `0`, `false` and an empty mapping,
     because the names are written into the generated query and a value that is not a known UDM event type could
-    change the query's structure. The field groups of a rule's own value are those of its types, with `registry_rename`
-    or `image_load` in front for a registry rename or image load rule (`add_front_groups`).
+    change the query's structure. The field groups of a rule's own value are those of its types, with `registry_rename`,
+    `image_load` or `process_creation` in front for a registry rename, image load or process creation rule
+    (`add_front_groups`).
 
     Only a missing `event_types` key, or one set to `null`, means the rule sets none. Then `resolve_event_source`
     (`event_types.py`) works out the types and field groups from the rule's log source and, for a Windows service, the
@@ -631,8 +640,8 @@ class SetRuleEventSourceTransformation(PreprocessingTransformation):
         if own_value is not None:
             event_types = self._validated_event_types(own_value)
             # The field groups come from the types themselves, the alphabetically first type's winning (#3). A
-            # registry rename or image load rule gets its group in front. On a second pass the rule's fields are
-            # already renamed, so that group can be missing then, with nothing left for it to map.
+            # registry rename, image load or process creation rule gets its group in front. On a second pass the rule's
+            # fields are already renamed, so that group can be missing then, with nothing left for it to map.
             field_groups = field_groups_for_event_types(event_types)
             if isinstance(rule, SigmaRule):
                 field_groups = add_front_groups(rule, field_groups)

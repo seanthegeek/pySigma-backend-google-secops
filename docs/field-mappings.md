@@ -4,8 +4,8 @@ Field mappings are chosen as in version 1.0.0, apart from the changes the [chang
 
 1. The rule's own `event_types` key, if it has one: each type's group, from the table `EVENT_TYPE_FIELD_GROUPS` in
    `sigma/pipelines/secops/event_types.py`. Types not in that table have no group. A
-   [registry rename](#registry-renames) rule also gets `registry_rename` in front, and an
-   [image load](#image-loads) rule `image_load`.
+   [registry rename](#registry-renames) rule also gets `registry_rename` in front, an
+   [image load](#image-loads) rule `image_load`, and a [process creation](#process-creation) rule `process_creation`.
 2. Otherwise the category, the service or the product, the first found in the first table below. Each name is looked
    up only among names of its own kind.
 3. Otherwise the EventIDs in sections whose names start with `sel`: in each, the first top-level `EventID` item with a
@@ -13,10 +13,10 @@ Field mappings are chosen as in version 1.0.0, apart from the changes the [chang
    its field mappings whatever its filter. If that finds none, `EventID` items inside a list of maps in those sections
    count.
 
-The groups are `process`, `file`, `network`, `registry`, `registry_rename`, `image_load`, `authentication` and
-`common`, from `mappings.py`. A group maps Sigma field names to UDM fields for that kind of event, and the common
-mappings (shared by every kind) are applied to the fields the group doesn't map. "common only" means the rule has no
-group of its own.
+The groups are `process`, `process_creation`, `file`, `network`, `registry`, `registry_rename`, `image_load`,
+`authentication` and `common`, from `mappings.py`. A group maps Sigma field names to UDM fields for that kind of
+event, and the common mappings (shared by every kind) are applied to the fields the group doesn't map. "common only"
+means the rule has no group of its own.
 The `metadata.event_type` filter and the rule's `event_types` key are explained on [Event types](event-types.md).
 
 For rules with `product: windows` and `service: sysmon`, and for more rules with the `secops_sysmon` pipeline, a few
@@ -77,6 +77,39 @@ In an image load rule, the `image_load` group goes in front of the `process` gro
 `principal.process.file.full_path` and `OriginalFileName` to `target.file.exif_info.original_file`. The other fields
 are mapped as in any rule with the `process` group.
 
+## Loaded files, process access and remote threads
+
+The `process` mappings, which image loads, driver loads, process access and remote thread rules have, map:
+
+- `ImageLoaded`, the loaded file, to `target.process.file.full_path`;
+- `SourceImage`, the program that does the access or starts the thread, to `principal.process.file.full_path`;
+- `TargetImage`, the program it is done to, to `target.process.file.full_path`.
+
+Google's [WINDOWS_SYSMON parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)
+and [Microsoft Defender for Endpoint page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/microsoft-defender-endpoint)
+store these files and programs there (Defender also writes a loaded file to `target.file.full_path`). The pages for
+[SentinelOne](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/sentinelone-cf),
+[Cortex XDR](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/pan-cortex-xdr-events) and
+[Symantec EDR](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/symantec-edr) store a module's
+path in `target.process.file.full_path` too, and the
+[CrowdStrike page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/cs-edr) puts the
+`TargetImageFileName` of its `ClassifiedModuleLoad` event there. Sysmon stores a driver load's file elsewhere (see
+[Sysmon](sysmon.md#what-changes)). These mappings haven't been checked on real events, and a parser that isn't listed
+here may store a field elsewhere.
+
+## Process creation
+
+A rule with `category: process_creation` also has the `process_creation` mappings, in front of `process`
+([#108](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/108)):
+
+- `Description` is `target.process.file.exif_info.file_description`;
+- `Product` is `target.process.file.exif_info.product`;
+- `Company` is `target.process.file.exif_info.company`.
+
+The [Microsoft Defender for Endpoint page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/microsoft-defender-endpoint)
+stores a new process's version information there. Sysmon stores it elsewhere (see [Sysmon](sysmon.md#what-changes)).
+No other rule has these mappings. They haven't been checked on real events.
+
 ## Program, file and file name fields
 
 Where `Image`, `TargetFilename` and `OriginalFileName` go depends on the mappings:
@@ -90,9 +123,8 @@ Where `Image`, `TargetFilename` and `OriginalFileName` go depends on the mapping
   `target.file.exif_info.original_file`.
 - In an image load rule, they are as under [Image loads](#image-loads).
 
-`CurrentDirectory` isn't mapped by any group (see [Limitations](limitations.md)). For Sysmon's events,
-`CurrentDirectory`, `OriginalFileName` in a process creation and `Image` in a pipe event are where
-[Sysmon](sysmon.md#what-changes) says.
+`CurrentDirectory` and `PipeName` aren't mapped by any group (see [Limitations](limitations.md)). For Sysmon's events,
+several fields are where [Sysmon](sysmon.md#what-changes) says.
 
 ## PowerShell script and service fields
 

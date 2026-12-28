@@ -28,13 +28,14 @@ the other:
   #51 (a name is only looked up among names of its own kind, and `firewall`, `proxy` and `webserver` are categories,
   not services), #20 (event IDs inside a list of maps are read when the rule has no others), #68 and #69
   (`category: registry_rename` is known, and a registry rename rule gets the `registry_rename` group in front of its
-  others; which rules those are is under "Registry renames" in `docs/field-mappings.md`), and #109 (an image load
-  rule gets the `image_load` group in front of the `process` group). The filter decision never
-  removes field mappings. `tests/test_event_sources_1_0_0.py` checks both against a copy of 1.0.0's tables.
+  others; which rules those are is under "Registry renames" in `docs/field-mappings.md`), #109 (an image load
+  rule gets the `image_load` group in front of the `process` group) and #108 (a process creation rule gets the
+  `process_creation` group in front of the `process` group). The filter decision never removes field mappings.
+  `tests/test_event_sources_1_0_0.py` checks both against a copy of 1.0.0's tables.
 
 `resolve_event_source` returns both. A rule's own top-level `event_types` value replaces them (see
-`SetRuleEventSourceTransformation` in `transformations.py`, which also puts `registry_rename` or `image_load` in front
-for a registry rename or image load rule).
+`SetRuleEventSourceTransformation` in `transformations.py`, which also puts `registry_rename`, `image_load` or
+`process_creation` in front for a registry rename, image load or process creation rule).
 """
 
 import json
@@ -760,14 +761,23 @@ def add_image_load_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tupl
     return field_groups
 
 
+def add_process_creation_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
+    """Put the `process_creation` group in front of `field_groups` when they include `process` and the rule's category
+    is `process_creation` (#108)."""
+    if "process" in field_groups and rule.logsource.category == "process_creation":
+        return ("process_creation", *field_groups)
+    return field_groups
+
+
 def add_front_groups(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
-    """Add the groups that go in front of others: `registry_rename` and `image_load`."""
-    return add_image_load_group(rule, add_registry_rename_group(rule, field_groups))
+    """Add the groups that go in front of others: `registry_rename`, `image_load` and `process_creation`."""
+    return add_process_creation_group(rule, add_image_load_group(rule, add_registry_rename_group(rule, field_groups)))
 
 
 def resolve_field_groups(rule: SigmaRule) -> tuple[str, ...]:
-    """Return the field groups for a rule's field mappings: those of `_log_source_field_groups`, with `registry_rename`
-    or `image_load` in front for a registry rename rule or an image load rule (`add_front_groups`)."""
+    """Return the field groups for a rule's field mappings: those of `_log_source_field_groups`, with `registry_rename`,
+    `image_load` or `process_creation` in front for a registry rename, image load or process creation rule
+    (`add_front_groups`)."""
     return add_front_groups(rule, _log_source_field_groups(rule))
 
 

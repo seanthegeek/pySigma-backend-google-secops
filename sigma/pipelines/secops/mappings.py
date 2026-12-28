@@ -13,6 +13,54 @@ from .hashes import IMPORT_HASH_FIELD
 # checks add the reason to the error. A mapping in an earlier pipeline of the operator's renames the field first, so
 # neither sees it. Neither do they for a Sysmon rule, where the step in `sysmon.py` maps it.
 #
+# The fields that only Google's parser for Sysmon is relied on for (#108): no one UDM field is known to be right for
+# every product's events, so `secops_udm` leaves them unmapped, and `secops_sysmon` maps them (`sysmon.py`, where the
+# page's rows are quoted). Each entry has the UDM field the page gives and, where the page's row is about some events
+# only, which. PipeName has its own reason, because several parsers are known to disagree about it: the pages read on
+# 2026-12-28 store a pipe's name in `target.resource.name` (WINDOWS_SYSMON; SentinelOne's `namedPipe.name`), in
+# `target.file.full_path` (Microsoft Defender for Endpoint: "If the properties.ActionType log field value is equal to
+# NamedPipeEvent, then the properties.AdditionalFields.PipeName log field is mapped to the target.file.full_path UDM
+# field.") and in a label or `additional.fields` (CrowdStrike's `NamedPipeName`, in
+# `about.resource.attribute.labels.NamedPipeName | additional.fields.NamedPipeName`).
+_DRIVER_AND_IMAGE_LOADS = "driver and image loads (EventIDs 6 and 7)"
+
+
+def _sysmon_only_reason(field: str, udm: str, events: str | None = None) -> str:
+    where = f" for Sysmon's {events}" if events else ""
+    only = ", which maps it in rules about those events" if events else ""
+    return (
+        f"secops_udm maps it to no field, and Google's parser for Sysmon stores it in {udm}{where}. If Sysmon for "
+        f"Windows recorded the events, add the secops_sysmon pipeline (-p secops_sysmon){only}. Otherwise write the "
+        f"UDM field your parser fills in the rule, or map {field} to it in a processing pipeline of your own that runs "
+        "before secops_udm"
+    )
+
+
+# The WINDOWS_SYSMON page's `GrantedAccess` row, read 2026-12-28: "If the EventID log field value is equal to 10 and
+# if the GrantedAccess log field value matches the regular expression pattern ^0x0080$ then, the target.resource.name
+# UDM field is set to PROCESS_CREATE_PROCESS." It goes on with one "Else" for each of a few other values, such as
+# "^0x0010$ then, the target.resource.name UDM field is set to PROCESS_VM_READ", and gives no row that stores the
+# number. So a query for a mask such as 0x1410 could only find nothing.
+GRANTED_ACCESS_REASON = (
+    "Google's parser for Sysmon doesn't store the access mask. It writes the name of a right, such as PROCESS_VM_READ, "
+    "in target.resource.name, and only when the mask is one of the few values its page lists, such as 0x0010. So a "
+    "query for a mask such as 0x1410 would find nothing"
+)
+
+# Description, Product and Company in an image load rule, where they are left unmapped (#108). The secops_udm pipeline
+# maps them in process creation rules only, so other rules get the plain message.
+IMAGE_LOAD_UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
+    {
+        field: (
+            f"secops_udm maps {field} only in process creation rules. For a loaded file, Google's parser for Sysmon "
+            f"stores it in target.asset.software.{udm}. If Sysmon for Windows recorded the events, add the "
+            "secops_sysmon pipeline (-p secops_sysmon). Otherwise write the UDM field your parser fills in the rule, "
+            f"or map {field} to it in a processing pipeline of your own that runs before secops_udm"
+        )
+        for field, udm in (("Description", "description"), ("Product", "name"), ("Company", "vendor_name"))
+    }
+)
+
 # CurrentDirectory: Google's parsers store a process's working directory in different places (#109). The
 # WINDOWS_SYSMON page
 # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon) maps it to
@@ -28,6 +76,24 @@ UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
             "(-p secops_sysmon). Otherwise write the UDM field your parser fills in the rule, or map CurrentDirectory "
             "to it in a processing pipeline of your own that runs before secops_udm"
         ),
+        "PipeName": (
+            "SecOps has no single field for a pipe's name, because Google's parsers store it in different places. If "
+            "Sysmon for Windows recorded the events, add the secops_sysmon pipeline (-p secops_sysmon), which maps it "
+            "in rules about pipes (EventIDs 17 and 18). Otherwise write the UDM field your parser fills in the rule, "
+            "or map PipeName to it in a processing pipeline of your own that runs before secops_udm"
+        ),
+        "Signed": _sysmon_only_reason("Signed", 'target.resource.attribute.labels["Signed"]', _DRIVER_AND_IMAGE_LOADS),
+        "SignatureStatus": _sysmon_only_reason(
+            "SignatureStatus", 'target.resource.attribute.labels["SignatureStatus"]', _DRIVER_AND_IMAGE_LOADS
+        ),
+        "CallTrace": _sysmon_only_reason("CallTrace", 'additional.fields["CallTrace"]'),
+        "StartModule": _sysmon_only_reason("StartModule", 'additional.fields["StartModule"]'),
+        "StartFunction": _sysmon_only_reason("StartFunction", 'additional.fields["StartFunction"]'),
+        "StartAddress": _sysmon_only_reason("StartAddress", 'additional.fields["StartAddress"]'),
+        "FileVersion": _sysmon_only_reason(
+            "FileVersion", "target.asset.software.version", "process creations and image loads (EventIDs 1 and 7)"
+        ),
+        "GrantedAccess": GRANTED_ACCESS_REASON,
     }
 )
 
@@ -81,7 +147,38 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             "imphash": IMPORT_HASH_FIELD,
             "Imphash": IMPORT_HASH_FIELD,
         },
+        # For a process creation rule, in front of `process` (#108; `add_process_creation_group`), so no other rule gets
+        # these three. The Microsoft Defender for Endpoint page
+        # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/microsoft-defender-endpoint, read
+        # 2026-12-28) maps a new process's `properties.ProcessVersionInfoFileDescription` to
+        # `target.process.file.exif_info.file_description`, `properties.ProcessVersionInfoProductName` to
+        # `target.process.file.exif_info.product` and `properties.ProcessVersionInfoCompanyName` to
+        # `target.process.file.exif_info.company`, next to `OriginalFileName` below.
+        "process_creation": {
+            "Description": "target.process.file.exif_info.file_description",
+            "Product": "target.process.file.exif_info.product",
+            "Company": "target.process.file.exif_info.company",
+        },
         "process": {
+            # The loaded file of an image or driver load (#108), and the program that does the access or starts the
+            # thread, and the one it is done to. All read 2026-12-28, under
+            # https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/:
+            #   windows-sysmon: "If the EventID log field value is equal to 7 then, ImageLoaded log field is mapped to
+            #   the target.process.file.full_path UDM field.", and for events 8 and 10 SourceImage is mapped to
+            #   `principal.process.file.full_path` and TargetImage to `target.process.file.full_path`.
+            #   microsoft-defender-endpoint: for DeviceImageLoadEvents, `properties.FolderPath` goes to
+            #   `target.process.file.full_path` (and to `target.file.full_path`), and
+            #   `properties.InitiatingProcessFolderPath` to `principal.process.file.full_path`. Its DeviceEvents rows
+            #   put `properties.FolderPath` in `target.process.file.full_path` for a list of action types with
+            #   DriverLoad, OpenProcessApiCall and CreateRemoteThreadApiCall.
+            #   sentinelone-cf: `module.path` and `tgt.process.image.path` to `target.process.file.full_path`.
+            #   pan-cortex-xdr-events: "action_module_path | target.process.file.full_path | Directly mapped".
+            #   symantec-edr: "module.path | target.process.file.full_path | The path to the module."
+            #   cs-edr: "ClassifiedModuleLoad | TargetImageFileName | target.process.file.full_path".
+            # Sysmon's driver loads (event 6) are the exception (`sysmon.py`).
+            "ImageLoaded": "target.process.file.full_path",
+            "SourceImage": "principal.process.file.full_path",
+            "TargetImage": "target.process.file.full_path",
             "CommandLine": "target.process.command_line",
             "Image": "target.process.file.full_path",
             "GrandparentCommandLine": "principal.process.parent_process.command_line",
