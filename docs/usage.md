@@ -254,7 +254,7 @@ The SecOps backend supports the following output formats. Choose one with sigma-
 `output_format` argument of `convert()` in Python:
 
 - `default`: Google SecOps UDM search queries. This is what you get without `-f` or `output_format`.
-- `yara_l`: YARA-L 2.0 rules (in beta).
+- `yara_l`: YARA-L 2.0 rules.
 
 ## Testing whether a field is set
 
