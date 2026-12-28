@@ -1,6 +1,7 @@
 import copy
 import json
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -42,6 +43,7 @@ from sigma.exceptions import (
     SigmaRuleLocation,
     SigmaTransformationError,
 )
+from sigma.pipelines.secops.exclusions import TableExclusion, handed_over
 from sigma.pipelines.secops.field_types import (
     EVENT_VARIABLE_PREFIX,
     FIELD_NAME_RULE,
@@ -84,6 +86,7 @@ from sigma.pipelines.secops.yara_l_sections import (
     event_order_line,
     event_variable,
     every_event_condition,
+    exclusion_is_written,
     field_is_set_line,
     match_line,
     placeholder_line,
@@ -126,8 +129,10 @@ _VARIABLE = re.compile(r"\$\w+")
 # in a data table or reference list, as Google writes it, with "{field}" and "%{id}" still in it
 # (https://docs.cloud.google.com/chronicle/docs/yara-l/reference-list-syntax), and the list's name, which pySigma puts
 # in place of {id}: a reference list, or a data table and its column, in ASCII letters, digits and "_".
-_LOOKUP_EXPRESSION = re.compile(r"\{field\} in (?:(?:regex )?%\{id\}(?: nocase)?|cidr %\{id\})")
-_LOOKUP_NAME = re.compile(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)?")
+_LOOKUP_EXPRESSION = re.compile(
+    r"\{field\} in (?:(?P<regex>regex )?%\{id\}(?P<nocase> nocase)?|(?P<cidr>cidr )%\{id\})"
+)
+_LOOKUP_NAME = re.compile(r"(?P<table>[A-Za-z0-9_]+)(?:\.(?P<column>[A-Za-z0-9_]+))?")
 
 # Where text from a rule's values is written into the query, so that a value can't close its
 # quotes or its /.../ delimiters and add query syntax of its own. On a field whose type in the UDM
@@ -175,7 +180,9 @@ _LOOKUP_NAME = re.compile(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)?")
 # of those, one per member field from the schema, whose text() adds only AND, OR and parentheses (#145).
 # A query expression is the operator's pipeline's text, with the rule's placeholder name in it when the pipeline has no
 # mapping for it. Negated, only a lookup is written (SecOpsBackend._negated_lookup, which matches the whole text and the
-# name against fixed patterns), as a _FunctionCall, or for a grouped alias in YARA-L an _AnyMember of them (#119).
+# name against fixed patterns), as a _FunctionCall, or for a grouped alias in YARA-L an _AnyMember of them (#119). On a
+# repeated field in YARA-L it is written outside the query, from a TableExclusion (#195): yara_l_sections.py writes the
+# names of the table and the column after checking them again, and refuses a table with the name of a variable.
 # Every pattern reaches the query through _regex_literal, the only code that adds the /
 # delimiters, and quoted strings and patterns are checked for line breaks and lone surrogates
 # (_check_value_text in quoting.py).
@@ -844,6 +851,9 @@ class SecOpsBackend(TextQueryBackend):
       meet both parts, and a negated one can't be written on such a field and is refused.
     - A grouped alias such as ip or user is written as its member fields (_AnyMember): in YARA-L always (#145), and in
       a UDM search when the condition says that no member matches or that none is set (#199).
+    - A negated data table lookup on a repeated field, which SecOps would test on one value at a time, is left out of
+      the query and written as a join that covers the whole YARA-L rule (#195, see _negated_lookup). Where the exclusion
+      doesn't hold for the whole rule, and in a UDM search, it is refused.
     - A field reference (|fieldref) is written as a comparison of the two fields, with conditions that keep a field
       that isn't set from counting as equal (#118, see _FieldComparison). Both must be text fields that hold one value,
       they must be two different UDM fields, and |contains, |startswith and |endswith are refused with it (see
@@ -1224,6 +1234,12 @@ class SecOpsBackend(TextQueryBackend):
                 f"The rule {base.label!r} was converted before a correlation rule referred to it: convert the "
                 "correlation rule in one collection with the rules it refers to"
             )
+        if any(self._exclusion_on(state) is not None for state in base.rule.get_conversion_states()):
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"The rule {base.label!r}, which the correlation rule refers to, leaves out events with a data table "
+                "on a field that can hold several values. That needs a match: section that groups by the event's ID, "
+                "and a correlation rule groups by its own fields, so the rule can't be used in a correlation rule"
+            )
         if [query for query, _ in self._slot_queries(base.rule, 1)] != stored:
             raise SigmaTransformationError(
                 f"The query of the rule {base.label!r}, which the correlation rule refers to, isn't what the SecOps "
@@ -1576,7 +1592,8 @@ class SecOpsBackend(TextQueryBackend):
         refused. None of those texts has an OR outside parentheses.
         A query expression (text a pipeline supplies) is written as it is when positive, and the backend can't tell
         whether it has an OR outside parentheses. A negated one is written only when it is a data table or reference
-        list lookup on a field that holds one value (_negated_lookup, #119). Any other text that can't be negated
+        list lookup on a field that holds one value (_negated_lookup, #119), or a data table lookup that can be
+        written outside the query, which gives None here (#195). Any other text that can't be negated
         this way raises SigmaFeatureNotSupportedByBackendError instead of being written without its negation.
 
         In YARA-L a grouped alias (such as $event1.hash) is written as an _AnyMember of the same condition on each of
@@ -1621,7 +1638,8 @@ class SecOpsBackend(TextQueryBackend):
             return _Written(condition.text(negated), "NOT" if negated else "", False)
         if negated:
             if isinstance(cond.value, SigmaQueryExpression):
-                return _Written(self._negated_lookup(cond, state, condition, members), "NOT", False)
+                lookup = self._negated_lookup(cond, state, condition, members)
+                return None if lookup is None else _Written(lookup, "NOT", False)
             # No value type that pySigma 2.4.1 has gets here with this backend's settings. Raising keeps a negation
             # from being silently left out of the query.
             raise SigmaFeatureNotSupportedByBackendError(
@@ -1637,25 +1655,33 @@ class SecOpsBackend(TextQueryBackend):
         state: ConversionState,
         text: str,
         members: tuple[str, ...] | None,
-    ) -> str:
-        """Write a data table or reference list lookup under "not" (#119), or refuse it.
+    ) -> str | None:
+        """Write a data table or reference list lookup under "not" (#119, #195), or refuse it.
 
         cond.value is a query expression, text is what the positive condition would be, and members are the member
         fields a grouped alias is written as in a YARA-L rule (None for any other field, and in the default format).
 
-        It is written only when the expression is a whole lookup the backend knows (_LOOKUP_EXPRESSION and
-        _LOOKUP_NAME) and the field holds one value. SecOps tests a lookup on one value of a repeated field at a time,
-        in a rule and in UDM search, so an event would still match when only some of its values are in the list (#55,
-        D4 and D5). A grouped alias is written only when all its members hold one value: with the alias itself in the
-        default format, where UDM search leaves out an event when any member is in the list (D12), and in YARA-L as
-        the negated lookup on each member, joined with AND.
+        It is accepted only when the expression is a whole lookup the backend knows (_LOOKUP_EXPRESSION and
+        _LOOKUP_NAME). SecOps tests a lookup on one value of a repeated field at a time, in a rule and in UDM search,
+        so with NOT an event would still match when only some of its values are in the list (#55, D4 and D5).
 
-        The errors name the field without the yara_l prefix, so both output formats give the same message.
+        - On a field that holds one value the lookup is written with NOT. So is one on a grouped alias whose members
+          all hold one value: with the alias itself in the default format, where UDM search leaves out an event when
+          any member is in the list (D12), and in YARA-L as the negated lookup on each member, joined with AND.
+        - On a repeated field in YARA-L, the condition is left out of the query, which None says, and a TableExclusion
+          is recorded on state. The rule then gets a join with the data table, which covers the whole rule
+          (yara_l_sections.py). convert_condition decided before anything was written which conditions that is right
+          for (_joinable).
+        - Anything else on such a field is refused, with the reason. In a UDM search that is every such lookup.
+
+        The errors name the field without the yara_l prefix. Both output formats give the same message, except that a
+        UDM search says so when only the format is the reason.
         """
         value = cast(SigmaQueryExpression, cond.value)
         source = getattr(cond, "source", None)
         field = strip_event_variable(cond.field)
-        if _LOOKUP_EXPRESSION.fullmatch(value.expr) is None or _LOOKUP_NAME.fullmatch(value.id) is None:
+        lookup, name = _LOOKUP_EXPRESSION.fullmatch(value.expr), _LOOKUP_NAME.fullmatch(value.id)
+        if lookup is None or name is None:
             raise SigmaFeatureNotSupportedByBackendError(
                 f"A negated query expression on the field {field!r} isn't supported by the SecOps backend. Under "
                 '"not" it writes only a data table or reference list lookup, with exactly the text "{field} in %{id}", '
@@ -1671,8 +1697,14 @@ class SecOpsBackend(TextQueryBackend):
                 "backend can't tell whether it can hold several values",
                 source=source,
             )
-        repeated = next((name for name in names if is_repeated(name, self.udm_schema)), None)
+        repeated = next((member for member in names if is_repeated(member, self.udm_schema)), None)
         if repeated is not None:
+            reason = self._no_join_reason(cond, state, alias, repeated, lookup, name)
+            if reason is None:
+                kind = "regex" if lookup["regex"] else "cidr" if lookup["cidr"] else "text"
+                exclusion = TableExclusion(field, kind, name["table"], name["column"], lookup["nocase"] is not None)
+                setattr(state, self._EXCLUSION_ATTRIBUTE, exclusion)
+                return None
             subject = (
                 f"the field {field!r}, which can hold several values"
                 if alias is None
@@ -1680,7 +1712,7 @@ class SecOpsBackend(TextQueryBackend):
             )
             raise SigmaFeatureNotSupportedByBackendError(
                 f"A negated lookup can't be written on {subject}: SecOps tests one value at a time, so an event would "
-                "still match when only some of its values are in the list",
+                f"still match when only some of its values are in the list. {reason}",
                 source=source,
             )
         if members is None:
@@ -1690,6 +1722,50 @@ class SecOpsBackend(TextQueryBackend):
             for member in members
         )
         return _AnyMember(parts, False).text(True)
+
+    def _no_join_reason(
+        self,
+        cond: ConditionFieldEqualsValueExpression,
+        state: ConversionState,
+        alias: str | None,
+        repeated: str,
+        lookup: re.Match[str],
+        name: re.Match[str],
+    ) -> str | None:
+        """Why a negated lookup on a repeated field can't be written as a join with a data table, or None if it can.
+
+        alias is the grouped alias the condition is on, if any, and repeated the repeated field, or the first such
+        member of the alias. lookup and name are the matches of the expression and of the list's name.
+        """
+        if alias is not None:
+            return f"Name one member field in the rule instead, such as {repeated!r}"
+        if value_kind(repeated, self.udm_schema) != "string":
+            return "Only on a field that holds text can the backend leave out such an event"
+        if name["column"] is None:
+            return (
+                f"Only with a data table can the backend leave out such an event, and {name[0]!r} names no column, as "
+                "in table.column, so it is a reference list"
+            )
+        if lookup["regex"] and lookup["nocase"]:
+            return (
+                "The backend can leave out such an event by joining the data table, but there SecOps doesn't accept "
+                '"nocase" with a regular expression: remove it from the expression in the pipeline, and start the '
+                "patterns in the data table with (?i) to ignore letter case"
+            )
+        joinable: tuple[object, ...] = getattr(state, self._JOINABLE_ATTRIBUTE, ())
+        if not any(cond is other for other in joinable):
+            return (
+                "The backend can leave out such an event only for the whole rule, as in 'selection and not filter', "
+                "and here the exclusion is only one of several ways to match, as in 'selection or not filter'"
+            )
+        if len(joinable) > 1:
+            return "The backend can leave out such events with only one lookup in a rule, and this rule has several"
+        if self._in_search(cond.field):
+            return (
+                "No UDM search is known that leaves out such an event, but a YARA-L rule can: use the output format "
+                "yara_l"
+            )
+        return None
 
     @staticmethod
     def _check_negatable(
@@ -2658,8 +2734,21 @@ class SecOpsBackend(TextQueryBackend):
         each, and then finish_query with the same state. The result is kept on the state for finish_query (see
         _WRITTEN_ATTRIBUTE). The backend's own writers don't call this method for the parts of a condition; if
         something did, the outermost call would still set the state last.
+
+        Before anything is written, this finds the data table exclusions that hold for the whole condition (_joinable),
+        for _negated_lookup. That happens only for the first call with a state, so a call for a part of the condition
+        can't take the part for the whole. A rule that would have nothing but such an exclusion is refused, because a
+        rule needs a condition that an event meets. In a correlation rule there is no place for the exclusion's join,
+        and _check_converted has refused a base rule that has one.
         """
+        if not hasattr(state, self._JOINABLE_ATTRIBUTE):
+            setattr(state, self._JOINABLE_ATTRIBUTE, () if self._event_number is not None else self._joinable(cond))
         written = self._written(cond, state)
+        if written is None and self._exclusion_on(state) is not None:
+            raise SigmaFeatureNotSupportedByBackendError(
+                "The rule has nothing but an exclusion with a data table, on a field that can hold several values. Add "
+                "a condition that says which events the rule is about"
+            )
         setattr(state, self._WRITTEN_ATTRIBUTE, written)
         # pySigma annotates the result as never None, but its own convert_condition returns None for a removed
         # condition, and convert_rule checks for it.
@@ -2667,6 +2756,47 @@ class SecOpsBackend(TextQueryBackend):
 
     # Name of the plain Python attribute of a ConversionState that holds the _Written result of the whole condition.
     _WRITTEN_ATTRIBUTE: ClassVar[str] = "_secops_written"
+
+    # Names of the plain Python attributes of a ConversionState that hold the conditions _joinable found, and the
+    # TableExclusion that _negated_lookup recorded, if any.
+    _JOINABLE_ATTRIBUTE: ClassVar[str] = "_secops_joinable"
+    _EXCLUSION_ATTRIBUTE: ClassVar[str] = "_secops_table_exclusion"
+
+    @classmethod
+    def _exclusion_on(cls, state: ConversionState) -> TableExclusion | None:
+        """The data table exclusion that was left out of the query converted with this state, or None."""
+        return getattr(state, cls._EXCLUSION_ATTRIBUTE, None)
+
+    def _joinable(
+        self, cond: ConditionItem | ConditionFieldEqualsValueExpression | ConditionValueExpression | None
+    ) -> tuple[ConditionFieldEqualsValueExpression, ...]:
+        """The negated lookups on repeated fields that every event the condition matches must pass (#195).
+
+        This is the only place that decides it, from the whole condition tree. Such a lookup can be taken out of the
+        query and written as a join that covers the whole rule. That is so for a condition reached from the top only
+        through the parts of an AND, the parts of an OR that is negated (NOT (a OR b) is (NOT a) AND (NOT b)), and NOT.
+        An AND or OR with only one part left, after a pipeline removed the others, is that part.
+
+        The tuple has the conditions themselves, to be compared by identity: two equal conditions can have different
+        places in the tree. An object that is in the tree more than once, which only a tree built in Python has, isn't
+        in the tuple, because one of its places may be another kind.
+        """
+        found: list[tuple[ConditionFieldEqualsValueExpression, bool]] = []
+
+        def visit(part: Any, negated: bool, always: bool) -> None:
+            if isinstance(part, ConditionNOT):
+                visit(part.args[0], not negated, always)
+            elif isinstance(part, ConditionAND | ConditionOR):
+                args = [arg for arg in part.args if arg is not None]
+                always = always and (len(args) == 1 or isinstance(part, ConditionOR) is negated)
+                for arg in args:
+                    visit(arg, negated, always)
+            elif isinstance(part, ConditionFieldEqualsValueExpression) and isinstance(part.value, SigmaQueryExpression):
+                found.append((part, negated and always and self._is_repeated(part.field)))
+
+        visit(cond, False, True)
+        places = Counter(id(part) for part, _ in found)
+        return tuple(part for part, joinable in found if joinable and places[id(part)] == 1)
 
     def finish_query(self, rule: SigmaRule | SigmaCorrelationRule, query: Any, state: ConversionState) -> Any:
         """Finish the query as pySigma 2.4.1 does, and record its text when it has no OR outside parentheses (#102).
@@ -2676,7 +2806,20 @@ class SecOpsBackend(TextQueryBackend):
         bare_or false and pySigma's finish_query returned exactly its text, so a query template or deferred parts
         that change the text keep the parentheses. The postprocessing steps then leave the parentheses out only
         for a query that still has exactly that text.
+
+        A rule with several conditions, each of which gives a query, is refused when one has a data table exclusion
+        that was left out of the query (#195). pySigma pairs the queries with the states by position after it has
+        dropped the conditions that gave no query (Backend.convert_rule), so the exclusion could go to another query.
         """
+        if (
+            self._exclusion_on(state) is not None
+            and isinstance(rule, SigmaRule)
+            and len(rule.detection.parsed_condition) > 1
+        ):
+            raise SigmaFeatureNotSupportedByBackendError(
+                "A rule with several conditions can't leave out events with a data table on a field that can hold "
+                "several values. Make a rule of each condition"
+            )
         finished = super().finish_query(rule, query, state)
         written = getattr(state, self._WRITTEN_ATTRIBUTE, None)
         if (
@@ -3103,10 +3246,22 @@ class SecOpsBackend(TextQueryBackend):
 
         This is the place where syntactic elements of the target format for the specific query are added,
         e.g. adding query metadata.
-        """
-        backend_query = self.__getattribute__("finalize_query_" + output_format)(rule, query, index, state)
 
-        return backend_query
+        A data table exclusion that _negated_lookup left out of the query is handed to the postprocessing steps on the
+        rule object (exclusions.py), and only while they run. The finished rule must have its lines. Without that check
+        an output format, a pipeline without the YARA-L step or a step that changes the rule would lose the exclusion,
+        and the rule would report the events it is meant to leave out.
+        """
+        exclusion = self._exclusion_on(state)
+        with handed_over(rule, exclusion):
+            finished = self.__getattribute__("finalize_query_" + output_format)(rule, query, index, state)
+        if exclusion is not None and not exclusion_is_written(finished, 1, exclusion):
+            raise SigmaTransformationError(
+                f"The rule leaves out events by the field {exclusion.field!r} with a data table, and the finished text "
+                "doesn't have the lines for it: use the output format yara_l, whose own step must write the rule, and "
+                "no step of a pipeline may change those lines"
+            )
+        return finished
 
     def finalize_query_default(self, rule: SigmaRule, query: Any, index: int, state: ConversionState) -> Any:
         """
