@@ -24,6 +24,7 @@ from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import QueryExpressionPlaceholderTransformation
 from sigma.rule import SigmaRule
+from sigma.types import SigmaCIDRExpression
 from tests.query_oracle import Event, Scalar, UnsupportedQuery, compile_query, disagreements
 
 RULE = """
@@ -267,6 +268,31 @@ def test_the_members_that_hold_one_address_keep_the_function_call():
     ]
     assert _search("ip|cidr: 10.0.0.0/8") == " AND ".join(parts)
     assert _search("ip|cidr: 10.0.0.0/8", "sel") == 'net.ip_in_range_cidr(ip, "10.0.0.0/8")'
+
+
+def test_the_pattern_of_an_excluded_range_is_built_once(monkeypatch: pytest.MonkeyPatch):
+    expanded: list[str] = []
+    expand = SigmaCIDRExpression.expand
+
+    def counted(cidr: SigmaCIDRExpression, wildcard: str = "*") -> list[str]:
+        expanded.append(cidr.cidr)
+        return expand(cidr, wildcard)
+
+    monkeypatch.setattr(SigmaCIDRExpression, "expand", counted)
+    _network_pattern.cache_clear()
+    network = "2001:db8:5c00::/38"
+    pattern = (
+        "/^2001:db8:5c[0-9a-f][0-9a-f]:|^2001:db8:5d[0-9a-f][0-9a-f]:|"
+        "^2001:db8:5e[0-9a-f][0-9a-f]:|^2001:db8:5f[0-9a-f][0-9a-f]:/ nocase"
+    )
+    parts = [
+        f"{member} != {pattern}" if member.startswith("all ") else f'(NOT net.ip_in_range_cidr({member}, "{network}"))'
+        for member in MEMBERS["ip"]
+    ]
+
+    # Eight member fields need the pattern, for each of the two places the rule names the range.
+    assert _search(f"ip|cidr: ['{network}', '{network}']") == " AND ".join(parts + parts)
+    assert expanded == ["2001:db8:5c00::/40", "2001:db8:5d00::/40", "2001:db8:5e00::/40", "2001:db8:5f00::/40"]
 
 
 def test_an_excluded_hash_goes_to_the_members_for_its_algorithm():

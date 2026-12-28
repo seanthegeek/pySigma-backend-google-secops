@@ -302,8 +302,9 @@ conditions with these words look at all the values. A search needs no `any`, bec
 | `null` under `not`, `\|exists: true` or `*` | `target.ip != ""` | `any $event1.target.ip != ""` |
 
 - In a search, `not` with `|cidr` is written as a regular expression that matches the text of the addresses in the
-  range, because `all` can't be used with the function. It reads IPv6 addresses in full and shortened with `::` (see
-  [Google SecOps limitations](limitations.md) for the spellings it doesn't read).
+  range, because the function has no form in a search that says that no address is in the range. It reads IPv6
+  addresses in full and shortened with `::` (see [Google SecOps limitations](limitations.md) for the spellings it
+  doesn't read).
 - SecOps doesn't accept `all` with a [grouped field](grouped-fields.md) such as `ip`, so in a search the exclusion is
   written for each of its member fields.
 - Different values can meet the conditions of a rule. That includes conditions on two fields of one list entry, such as

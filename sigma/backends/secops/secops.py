@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import lru_cache
 from importlib import resources
 from ipaddress import IPv4Network, IPv6Network
 from typing import Any, ClassVar, Literal, NoReturn, TypeVar, cast
@@ -314,6 +315,7 @@ def _regex_literal(pattern: str, source: SigmaRuleLocation | None = None) -> str
 _IPV6_GROUP = "[0-9a-f]{1,4}"
 
 
+@lru_cache(maxsize=1024)
 def _network_pattern(network: IPv4Network | IPv6Network) -> str:
     r"""A regular expression that finds the text of the addresses in a network, and of no others (#199).
 
@@ -328,6 +330,8 @@ def _network_pattern(network: IPv4Network | IPv6Network) -> str:
     an alternative for each pattern that pySigma's SigmaCIDRExpression.expand() gives (_ipv6_pattern). expand() leaves
     out a pattern that a wider one of the same range covers, so it is asked about one part of the range at a time, in
     which the prefix ends with a whole hex digit.
+
+    The pattern of a network is kept, because one condition can need it for several fields.
     """
     if isinstance(network, IPv6Network):
         parts = network.subnets(new_prefix=(network.prefixlen + 3) // 4 * 4)

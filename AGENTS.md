@@ -887,7 +887,12 @@ third. Read the detail page, not only an overview, because overviews leave out e
     `all principal.ip != /^fe[89ab][0-9a-f]:/ nocase` finds nothing. One search with `all` in front of a string with
     `!=` and `nocase`, `= ""`, `!=` and a number, `!=` and an enum name, and `= false` is accepted; which events it
     finds wasn't checked. In a rule, `any $event1.principal.ip = "A"` with
-    `NOT net.ip_in_range_cidr(any $event1.principal.ip, "A/32")` finds nothing on those events, as it should. Google's
+    `NOT net.ip_in_range_cidr(any $event1.principal.ip, "A/32")` finds nothing on those events, as it should. In UDM
+    search, the written-out exclusion of a range on the grouped field `ip` (11 member fields, three of them with
+    `(NOT net.ip_in_range_cidr(...))`) is accepted, finds nothing on events with an address in the range, and finds
+    events when no address is in it. The complete converted search of SigmaHQ's
+    `net_connection_win_regasm_network_activity.yml` is accepted (it found no events, so only acceptance was checked).
+    Google's
     [search best practices page](https://docs.cloud.google.com/chronicle/docs/investigation/udm-search-best-practices)
     documents `any` and `all` in a search, and that a condition without either means `any`.
   - Settled on a SecOps tenant for grouped aliases (#55): UDM search accepts the bare aliases (`hash`, `hostname`,
