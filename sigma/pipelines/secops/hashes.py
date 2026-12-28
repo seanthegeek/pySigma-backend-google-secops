@@ -8,6 +8,10 @@ the value with ``with_hash_algorithm``. ``hash_algorithm`` reads it back.
 The algorithm is kept as a plain Python attribute of the value object, which a rule's YAML can't set. A later step
 that builds a new value object loses it; the value is then treated as a hash of unknown algorithm.
 
+pySigma's ``to_dict()`` doesn't save the attribute, so the hash step gives it the value with ``MD5=``, ``SHA1=`` or
+``SHA256=`` in front again (#191). Converting the saved rule with ``secops_udm`` removes and records the prefix as
+before. An import hash is saved without one, because its field already says what it is.
+
 Google's WINDOWS_SYSMON parser page
 (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon) says: "The KV filter is used
 to extract the IMPHASH from the Hashes log field. IMPHASH extracted field is mapped to the

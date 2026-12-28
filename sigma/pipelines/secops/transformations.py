@@ -244,11 +244,35 @@ def _stripped_hash_value(value: SigmaString, source: SigmaRuleLocation | None, i
             f"The hash value {_shown(str(value))} has nothing after its algorithm prefix, so it can't be searched for",
             source=source,
         )
-    stripped = type(value)()
-    stripped.s = parts
-    stripped._merge_strs()
-    stripped.original = stripped.to_plain()
+    stripped = _string_of(value, parts)
     return with_hash_algorithm(stripped, algorithm) if algorithm is not None else stripped
+
+
+def _string_of(value: SigmaString, parts: list[str | SpecialChars | Placeholder]) -> SigmaString:
+    """A new string value of value's type (|cased or not) made of parts, with neighboring text merged."""
+    string = type(value)()
+    string.s = parts
+    string._merge_strs()
+    string.original = string.to_plain()
+    return string
+
+
+def _saved_hash_value(value: SigmaType) -> SigmaType:
+    """The value to save for a value the hash step has read: with "MD5=", "SHA1=" or "SHA256=" in front again (#191).
+
+    The recorded algorithm is an attribute of the value, which to_dict() doesn't save, so the saved text has to name
+    it. _stripped_hash_value reads the prefix again when the saved rule is converted. The prefix goes after any leading
+    * wildcards, where that function looks for it and where |contains and |endswith, which are applied again to the
+    saved text, still find their *. A value without a recorded algorithm is returned as it is, and so is an import
+    hash, because its field says what it is.
+    """
+    algorithm = hash_algorithm(value)
+    if not isinstance(value, SigmaString) or algorithm is None or algorithm == IMPHASH:
+        return value
+    lead = 0
+    while lead < len(value.s) and value.s[lead] == SpecialChars.WILDCARD_MULTI:
+        lead += 1
+    return _string_of(value, [*value.s[:lead], f"{algorithm.upper()}=", *value.s[lead:]])
 
 
 def _without_empty_text(value: SigmaType) -> SigmaType:
@@ -398,6 +422,9 @@ class RemoveHashAlgoFromValueTransformation(DetectionItemTransformation):
     The pipeline also applies this to IMPORT_HASH_FIELD itself (where imphash and Imphash are mapped, or written
     directly). There an IMPHASH= or IMPHASH| prefix is removed, a prefix that names MD5, SHA1, SHA256 or SHA512
     raises SigmaFeatureNotSupportedByBackendError, and the item keeps its field.
+
+    to_dict() saves a value with a recorded MD5, SHA1 or SHA256 as ALGO=value (_saved_hash_value), so converting the
+    saved rule records the algorithm again (#191).
     """
 
     def apply_detection_item(self, detection_item: SigmaDetectionItem) -> SigmaDetection | None:
@@ -428,20 +455,21 @@ class RemoveHashAlgoFromValueTransformation(DetectionItemTransformation):
             )
             return split
         # Changed in place rather than returned, so pySigma keeps to_plain() working for the item; original_value,
-        # which to_plain() reads, is kept in step with value, as _ConvertNamesToNumbersTransformation does.
+        # which to_plain() reads, holds the same values, but with the algorithm prefix a saved rule needs.
         if imphashes:
             detection_item.field = IMPORT_HASH_FIELD
         detection_item.value = values
-        detection_item.original_value = values.copy()
+        detection_item.original_value = [_saved_hash_value(value) for value in values]
         self.processing_item_applied(detection_item)
         return None
 
     @staticmethod
     def _item_with(item: SigmaDetectionItem, field: str | None, values: list[SigmaType]) -> SigmaDetectionItem:
         """A copy of item with another field and values, keeping its modifiers, linking, negation and source."""
-        # auto_modifiers=False: the values already carry the item's modifiers, which mustn't be applied twice. The
-        # new item's __post_init__ copies the values into original_value, so to_plain() writes the new values.
-        return dataclasses.replace(item, field=field, value=values, auto_modifiers=False)
+        # auto_modifiers=False: the values already carry the item's modifiers, which mustn't be applied twice.
+        new = dataclasses.replace(item, field=field, value=values, auto_modifiers=False)
+        new.original_value = [_saved_hash_value(value) for value in values]
+        return new
 
 
 @dataclass

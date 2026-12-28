@@ -228,7 +228,11 @@ by AttackIQ as `pysigma-backend-secops`.
   `sha512` to it with a pipeline of your own, as
   [Field values](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-values.md#sha-512)
   shows. In YARA-L a hash is compared only with the members for its algorithm (from its prefix, or from its length when
-  it is 32, 40 or 64 hex digits without wildcards), and with all 13 members otherwise. A `|re` pattern on a hash field
+  it is 32, 40 or 64 hex digits without wildcards), and with all 13 members otherwise. After a conversion to the
+  default format, `to_dict()` saves a value whose prefix named MD5, SHA1 or SHA256 with that prefix
+  (`hash|contains: '*MD5=abc*'`), so a YARA-L rule made from the saved rule searches the same fields. Convert the saved
+  rule with `secops_udm`, which removes the prefix
+  ([#191](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/191)). A `|re` pattern on a hash field
   is a regular expression; 1.0.0 matched it as plain text
   ([#87](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/87)). A number, `null` or `|exists` on a
   hash field converts; 1.0.0 failed with an `AttributeError`
