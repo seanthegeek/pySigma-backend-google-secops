@@ -298,8 +298,8 @@ fields, but of Google's 843 default parser pages (read 2026-12-24), only the
 search it:
 
 - Write the UDM field in the rule, such as `principal.process.file.sha512`.
-- Keep `sha512` in the rule, and map it with a processing pipeline of your own that runs before `secops_udm`. Its
-  `priority` must be lower than 20, the priority of `secops_udm`. Save this as `sha512.yml`:
+- Keep `sha512` in the rule, and map it with a [processing pipeline of your own](custom-pipelines.md) that runs before
+  `secops_udm`. Its `priority` must be lower than 20, the priority of `secops_udm`. Save this as `sha512.yml`:
 
 ```yaml
 name: Map sha512 to the UDM field the parser fills

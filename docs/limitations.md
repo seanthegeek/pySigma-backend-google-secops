@@ -57,8 +57,9 @@ can't work around them.
   doesn't need it. Any other rule that tests the field, or a correlation rule that groups by it, is an error, so
   sigma-cli's `-s` option skips the rule
   ([#109](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/109)). For another parser, write the UDM
-  field it fills in the rule, or map `CurrentDirectory` to it in a processing pipeline of your own that runs before
-  `secops_udm`. A rule's `fields` list keeps an unmapped name as written.
+  field it fills in the rule, or map `CurrentDirectory` to it in a
+  [processing pipeline of your own](custom-pipelines.md) that runs before `secops_udm`. A rule's `fields` list keeps
+  an unmapped name as written.
 - **`Image` in a pipe rule needs the `secops_sysmon` pipeline to match Sysmon's events.** With `secops_udm` alone, a
   `category: pipe_created` rule has the `file` mappings, so its `Image` is `principal.process.file.full_path`. Google's
   [WINDOWS_SYSMON parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)
