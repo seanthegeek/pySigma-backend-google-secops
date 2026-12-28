@@ -1,11 +1,11 @@
-# pySigma Google SecOps (Chronicle) Backend (Beta)
+# pySigma Google SecOps (Chronicle) Backend
 
-![Tests](https://github.com/seanthegeek/pySigma-backend-google-secops/actions/workflows/test.yml/badge.svg)
-![Status](https://img.shields.io/badge/Status-pre--release-orange)
-![PyPI version](https://badge.fury.io/py/pysigma-backend-google-secops.svg)
-![Python versions](https://img.shields.io/pypi/pyversions/pysigma-backend-google-secops.svg)
-![pySigma version](https://img.shields.io/badge/pySigma-2.4.1%2B-blue)
-![License](https://img.shields.io/github/license/seanthegeek/pySigma-backend-google-secops.svg)
+[![Tests](https://github.com/seanthegeek/pySigma-backend-google-secops/actions/workflows/test.yml/badge.svg)](https://github.com/seanthegeek/pySigma-backend-google-secops/actions/workflows/test.yml)
+[![PyPI version](https://badge.fury.io/py/pysigma-backend-google-secops.svg)](https://pypi.org/project/pysigma-backend-google-secops/)
+[![PyPI - Downloads](https://img.shields.io/pypi/dm/pysigma-backend-google-secops?color=blue)](https://pypistats.org/packages/pysigma-backend-google-secops)
+[![Python versions](https://img.shields.io/pypi/pyversions/pysigma-backend-google-secops.svg)](https://pypi.org/project/pysigma-backend-google-secops/)
+[![pySigma version](https://img.shields.io/badge/pySigma-2.4.1%2B-blue)](https://github.com/SigmaHQ/pySigma)
+[![License](https://img.shields.io/github/license/seanthegeek/pySigma-backend-google-secops.svg)](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/LICENSE)
 
 ## Overview
 
@@ -22,8 +22,6 @@ It is published on PyPI as `pysigma-backend-google-secops`. The Python modules (
 - **Pipelines**: Provides `secops_udm_pipeline` for query tables and field renames, and `secops_sysmon_pipeline` for
   events recorded by Sysmon for Windows
 - **Output**: Query strings in Google SecOps UDM (Unified Data Model) format and YARA-L 2.0 Detection Rules format
-
-**This backend is currently in development and not yet complete.**
 
 ### Maintainer
 
