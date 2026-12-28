@@ -112,5 +112,6 @@ rule longer than 1,000,000 characters, so the backend rejects one too (see
 is about 82% of that limit. For a longer list, put the values in a SecOps data table and look them up with
 `in %table.column`, as Google's
 [reference lists and data tables page](https://docs.cloud.google.com/chronicle/docs/yara-l/reference-list-syntax)
-describes. See
-[Data table and reference list lookups](data-tables.md) for how a pipeline can write a lookup, and for the limits.
+describes. In a YARA-L rule, look up a single member field, such as `target.process.file.sha256`: a lookup on `hash`
+itself is written 13 times, more than Google allows. See
+[Data table and reference list lookups](data-tables.md#limits) for the limits and for how a pipeline writes a lookup.
