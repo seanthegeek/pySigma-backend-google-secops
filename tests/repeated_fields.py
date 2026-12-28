@@ -1,4 +1,4 @@
-"""Expected text for repeated fields in a YARA-L rule: "all" and "any" in front of the field name (#75, #179).
+"""Expected text for repeated fields: "all" and "any" in front of the field name (#75, #179, #199).
 
 REPEATED names the repeated fields (and fields inside a repeated message) that other test modules use. The list is
 written by hand from the "Label" column of Google's UDM field list page
@@ -11,6 +11,8 @@ import re
 REPEATED = frozenset(
     {
         # The top-level event fields about, intermediary and security_result are repeated.
+        "about.administrative_domain",
+        "about.asset.network_domain",
         "about.file.md5",
         "about.file.sha1",
         "about.file.sha256",
@@ -19,7 +21,8 @@ REPEATED = frozenset(
         "security_result.about.file.sha256",
         "security_result.risk_score",
         "security_result.verdict_info.ml_priority_score",
-        # A noun's security_result, its ip, an asset's ip, and a DNS message's questions and answers are repeated.
+        # A noun's security_result, its ip, an asset's ip, a user's email_addresses, an email's to, and a DNS message's
+        # questions and answers are repeated.
         "principal.security_result.severity",
         "principal.ip",
         "src.ip",
@@ -29,6 +32,11 @@ REPEATED = frozenset(
         "principal.asset.ip",
         "src.asset.ip",
         "target.asset.ip",
+        "intermediary.user.email_addresses",
+        "network.email.to",
+        "principal.user.email_addresses",
+        "security_result.about.user.email_addresses",
+        "target.user.email_addresses",
         "network.dns.answers.data",
         "network.dns.questions.name",
         "network.dns.questions.type",
@@ -50,6 +58,14 @@ def every_value(text: str) -> str:
 def any_value(text: str) -> str:
     """The same for conditions that aren't negated, or that mean "set": they have "any" (#179)."""
     return _marked(text, "any")
+
+
+def search_text(text: str) -> str:
+    """The UDM search for the text of YARA-L conditions: no event variable, and "all" but never "any" (#199).
+
+    Not for a negated |cidr value on a field in REPEATED, which a search writes as a pattern.
+    """
+    return text.replace("$event1.", "").replace("any ", "")
 
 
 def _marked(text: str, word: str) -> str:

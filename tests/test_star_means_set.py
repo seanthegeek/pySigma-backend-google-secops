@@ -52,9 +52,12 @@ def _convert(
 
 
 def _expected(text: str, output_format: str) -> str:
-    """The whole output for a text in which <any>, <all> and <v> stand for the words and the variable of YARA-L."""
-    words = {"<any>": "any ", "<all>": "all ", "<v>": "$event1."}
-    for mark, word in words.items():
+    """The whole output for a text in which <any> and <v> stand for the word and the variable that only YARA-L has.
+
+    <all> stands for "all", which both formats have.
+    """
+    text = text.replace("<all>", "all ")
+    for mark, word in {"<any>": "any ", "<v>": "$event1."}.items():
         text = text.replace(mark, "" if output_format == "default" else word)
     if output_format == "default":
         return text

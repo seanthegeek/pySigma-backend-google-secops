@@ -23,7 +23,7 @@ from sigma.processing.transformations.base import DetectionItemTransformation, S
 from sigma.rule import SigmaDetectionItem, SigmaRule
 from sigma.types import Placeholder, SigmaExpansion, SigmaNumber, SigmaString, SpecialChars
 from tests.pipeline_helpers import RemoveText
-from tests.repeated_fields import any_value, every_value
+from tests.repeated_fields import any_value, every_value, search_text
 
 RULE = """
 title: t
@@ -112,13 +112,13 @@ def test_the_empty_value_gives_the_documented_text(field: str, step: str, output
 
 
 @pytest.mark.parametrize("step", STEPS)
-def test_a_grouped_alias_with_an_empty_value_is_every_member_in_yara_l(step: str):
+def test_a_grouped_alias_with_an_empty_value_is_every_member(step: str):
     members = SecOpsBackend.udm_schema["GroupedFields"]["hostname"]
     positive = every_value("(" + " AND ".join(f'$event1.{m} = "" nocase' for m in members) + ")")
     negated = any_value("(" + " OR ".join(f'$event1.{m} != "" nocase' for m in members) + ")")
     assert _convert("hostname", "'Q'", "sel", "yara_l", step) == _expected(positive, "yara_l")
     assert _convert("hostname", "'Q'", "not sel", "yara_l", step) == _expected(negated, "yara_l")
-    assert _convert("hostname", "'Q'", "sel", "default", step) == _expected('hostname = "" nocase', "default")
+    assert _convert("hostname", "'Q'", "sel", "default", step) == _expected(search_text(positive), "default")
     assert _convert("hostname", "'Q'", "not sel", "default", step) == _expected('hostname != "" nocase', "default")
 
 

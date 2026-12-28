@@ -25,23 +25,35 @@ The common field mappings send several Sigma fields to a grouped field, for exam
 
 ## The default format (UDM search)
 
-A query writes the grouped field as it is: `hash = "abc" nocase`. UDM search accepts it, and a test on a SecOps
-tenant ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)) found that it finds the same
-events as an `OR` of its member fields, that `user != "A"` finds the events where no member equals `A`, and that
-`hostname = ""` finds the events where every member is empty.
+A search writes the grouped field as it is when any member may match: `hash = "abc" nocase`. That finds the same events
+as an `OR` of its member fields, and `hostname != ""` finds the events where some member is set.
+
+When no member may match, or none may be set, the search has a condition for each member
+([#199](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/199)), because `user != "A"` also finds an
+event in which one member is `A` and another isn't, and SecOps doesn't accept
+[`all`](usage.md#fields-that-can-hold-several-values) with a grouped field.
+
+| Rule (`namespace`) | UDM search |
+| --- | --- |
+| `namespace: abc` | `namespace = "abc" nocase` |
+| the same under `not` | `principal.namespace != "abc" nocase AND src.namespace != "abc" nocase AND target.namespace != "abc" nocase` |
+| `namespace: null` | `(principal.namespace = "" AND src.namespace = "" AND target.namespace = "")` |
+| `namespace\|exists: true`, or `null` under `not` | `namespace != ""` |
+
+The conditions on the members are joined as in YARA-L, which the next section describes. A
+[list lookup](data-tables.md) keeps the grouped field, also under `not`.
 
 Google's UDM field list also names eight of the grouped fields (all but `namespace`) as fields of `grouped`, such as
-`grouped.hash`. On the tenant, `grouped.hash = "<hash>"` was accepted but found no events, in UDM search and in a
+`grouped.hash`. On a SecOps tenant, `grouped.hash = "<hash>"` was accepted but found no events, in UDM search and in a
 YARA-L rule. So the pipeline treats a rule that writes `grouped.<name>` as if it wrote `<name>`, in both formats
 ([#148](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/148)). `grouped.namespace` isn't a UDM
 field and is rejected.
 
 ## YARA-L
 
-A YARA-L rule has no field for a grouped field: on the tenant, `$event1.hash` doesn't compile. So in YARA-L the
+A YARA-L rule has no field for a grouped field: on a SecOps tenant, `$event1.hash` doesn't compile. So in YARA-L the
 backend writes a condition on a grouped field as the same condition on each of its member fields
-([#145](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/145)), with the meaning UDM search gives
-it:
+([#145](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/145)):
 
 | Rule (`namespace`) | `events:` line |
 | --- | --- |
@@ -59,19 +71,20 @@ it:
   anchored and escaped as it would be alone
   ([#18](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/18),
   [#28](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/28)). For `hostname: ['a', 'b.c']`, both
-  formats write `/^a$|^b\.c$/ nocase`, on the alias in the default format and on each member in YARA-L. A list whose
-  values are all `|cased` has no `nocase`
+  formats write `/^a$|^b\.c$/ nocase`, on the grouped field in the default format and on each member in YARA-L. A list
+  whose values are all `|cased` has no `nocase`
   ([#29](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/29)).
 - Some lists are written value by value instead, so each value gets its own condition, written as it would be alone (an
   exact match for a string without wildcards). Among them are:
   - a list with a value that isn't a string or a number, such as `null`, or with a value of only `*`, which means that
     [the field is set](usage.md#testing-whether-a-field-is-set), in both formats and on any field.
-    `hostname: ['a', null]` is `(hostname = "a" nocase OR hostname = "")` in the default format;
+    `namespace: ['a', null]` is
+    `(namespace = "a" nocase OR (principal.namespace = "" AND src.namespace = "" AND target.namespace = ""))` in the
+    default format;
   - a list with an empty value (`''`), in both formats. On a grouped field it means that no member is set, which `^$` in
-    a regular expression doesn't say. `hostname: ['', 'b.c']` is `(hostname = "" nocase OR hostname = "b.c" nocase)` in
-    the default format, and the conditions for each value written for each member in YARA-L
+    a regular expression doesn't say
     ([#161](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/161)).
-    In YARA-L this also applies to any other field that can hold several values;
+    This also applies to any other field that can hold several values;
   - a list that mixes `|cased` and other values, in both formats and on any string field, because one regular expression
     either ignores case or doesn't (#29);
   - in YARA-L, a list on a grouped field with a member that holds numbers, an enum or true/false, which can't take a
@@ -85,9 +98,10 @@ it:
 - A grouped field can't be [compared with another field](usage.md#comparing-two-fields) (`|fieldref`), in either format,
   because it stands for several fields.
 - Some members can hold several values in one event, such as `principal.ip`, and others only one, such as
-  `principal.artifact.ip`. In YARA-L the first kind has `any` or `all` in front of the field name, so `ip: 10.0.0.1` has
-  `any $event1.principal.ip = "10.0.0.1" nocase` and `$event1.principal.artifact.ip = "10.0.0.1" nocase` among its
-  conditions, and under `not` the first of them is `all $event1.principal.ip != "10.0.0.1" nocase`. See
+  `principal.artifact.ip`. Only the first kind has `any` or `all` in front of the field name. In YARA-L, `ip: 10.0.0.1`
+  has `any $event1.principal.ip = "10.0.0.1" nocase` and `$event1.principal.artifact.ip = "10.0.0.1" nocase` among its
+  conditions, and under `not` the first of them is `all $event1.principal.ip != "10.0.0.1" nocase`, or in a search
+  `all principal.ip != "10.0.0.1" nocase`. See
   [Fields that can hold several values](usage.md#fields-that-can-hold-several-values)
   ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75),
   [#179](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/179)).
@@ -95,14 +109,13 @@ it:
 
 ### Hash values
 
-On `hash`, a value whose algorithm the backend can tell goes only to the members for that algorithm: four `md5`, four
-`sha1` and five `sha256` fields. The algorithm comes from the value's `MD5=`, `SHA1=` or `SHA256=` prefix (or the
-same name before `|`), or, for a value of only hexadecimal digits without wildcards, from its length (32, 40 or 64).
-Any other value goes to all 13 members. An `IMPHASH=` value, and the Sigma fields `imphash` and `Imphash`, go to
-`target.process.file.file_metadata.pe.import_hash` in both formats. A search for SHA-512 on `hash`, such as a value of
-128 hexadecimal digits, is an error. The
-[Hashes section of Field values](field-values.md#hashes) has the details. This assumes a digest of one algorithm is
-never stored in another algorithm's field.
+Where the members of `hash` are written, a value whose algorithm the backend can tell goes only to the members for that
+algorithm: four `md5`, four `sha1` and five `sha256` fields. The algorithm comes from the value's `MD5=`, `SHA1=` or
+`SHA256=` prefix (or the same name before `|`), or, for a value of only hexadecimal digits without wildcards, from its
+length (32, 40 or 64). Any other value goes to all 13 members. An `IMPHASH=` value, and the Sigma fields `imphash` and
+`Imphash`, go to `target.process.file.file_metadata.pe.import_hash` in both formats. A search for SHA-512 on `hash`,
+such as a value of 128 hexadecimal digits, is an error. The [Hashes section of Field values](field-values.md#hashes) has
+the details. This assumes a digest of one algorithm is never stored in another algorithm's field.
 
 ### Rule size
 

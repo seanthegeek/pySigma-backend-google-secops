@@ -63,8 +63,8 @@ NUMERIC_FIELDS = (INT32, INT64, UINT32, UINT64, FLOAT, DOUBLE, LATITUDE, HOUR)
 PROCESS_ID = "process_id"
 USER = 'principal.user.userid = "alice" nocase'
 # In front of a condition that is about every value of a field that can hold several (#75), and of one that some value
-# has to meet (#179): "all" and "any" in YARA-L, and nothing in the default format. FLOAT and DOUBLE are such fields,
-# because an event can have several security_result entries.
+# has to meet (#179): "all" and "any" in YARA-L, and "all" and nothing in the default format (#199). FLOAT and DOUBLE
+# are such fields, because an event can have several security_result entries.
 ALL, ANY = "<all>", "<any>"
 
 
@@ -84,18 +84,19 @@ def _process_id_texts(text: str, output_format: str) -> tuple[str, str]:
     """The positive and negated text for process_id compared with text, quoted and with nocase.
 
     In YARA-L the grouped alias is written as its member fields (#145): any member for the positive text, none for
-    the negated one.
+    the negated one. The default format writes the members only for the negated text (#199).
     """
+    variable = "" if output_format == "default" else "$event1."
+    members = [variable + member for member in SecOpsBackend.udm_schema["GroupedFields"][PROCESS_ID]]
+    negated = " AND ".join(f'{member} != "{text}" nocase' for member in members)
     if output_format == "default":
-        return f'{PROCESS_ID} = "{text}" nocase', f'{PROCESS_ID} != "{text}" nocase'
-    members = [f"$event1.{member}" for member in SecOpsBackend.udm_schema["GroupedFields"][PROCESS_ID]]
-    positive = "(" + " OR ".join(f'{member} = "{text}" nocase' for member in members) + ")"
-    return positive, " AND ".join(f'{member} != "{text}" nocase' for member in members)
+        return f'{PROCESS_ID} = "{text}" nocase', negated
+    return "(" + " OR ".join(f'{member} = "{text}" nocase' for member in members) + ")", negated
 
 
 def _expected(query: str, output_format: str) -> str:
     for mark, word in ((ALL, "all "), (ANY, "any ")):
-        query = query.replace(mark, "" if output_format == "default" else word)
+        query = query.replace(mark, "" if output_format == "default" and mark == ANY else word)
     if output_format == "default":
         return f'metadata.event_type = "NETWORK_CONNECTION" AND {query_line(query)}'
     return YARA_L.format(query=query_line(_FIELD_NAMES.sub(r"$event1.\1", query)))
@@ -267,20 +268,19 @@ def test_number_is_written_without_quotes(row: str, condition: str, output_forma
 
 
 @pytest.mark.parametrize(
-    ("sel", "positive", "negated"),
+    ("sel", "positive"),
     [
-        (f"{FLOAT}|lt: 0.5", f"({FLOAT} < 0.5 AND {FLOAT} != 0)", f"({FLOAT} >= 0.5 OR {FLOAT} = 0)"),
-        (f"{DOUBLE}|gte: 0", f"({DOUBLE} >= 0 AND {DOUBLE} != 0)", f"({DOUBLE} < 0 OR {DOUBLE} = 0)"),
+        (f"{FLOAT}|lt: 0.5", f"({FLOAT} < 0.5 AND {FLOAT} != 0)"),
+        (f"{DOUBLE}|gte: 0", f"({DOUBLE} >= 0 AND {DOUBLE} != 0)"),
     ],
 )
-def test_a_range_with_0_on_a_field_that_can_hold_several_values(sel: str, positive: str, negated: str) -> None:
-    # The negated form can't be written in YARA-L there and is refused (#75, tests/test_repeated_fields.py).
-    for output_format in ("default", "yara_l"):
-        assert _convert(sel, "sel", output_format) == _expected(positive, output_format)
-        assert _convert(sel, "not not sel", output_format) == _expected(positive, output_format)
-    assert _convert(sel, "not sel", "default") == _expected(negated, "default")
-    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="can't be negated in a YARA-L rule"):
-        _convert(sel, "not sel", "yara_l")
+@FORMATS
+def test_a_range_with_0_on_a_field_that_can_hold_several_values(sel: str, positive: str, output_format: str) -> None:
+    # The negated form can't be written there and is refused (#75, #199, tests/test_repeated_fields.py).
+    assert _convert(sel, "sel", output_format) == _expected(positive, output_format)
+    assert _convert(sel, "not not sel", output_format) == _expected(positive, output_format)
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError, match="can't be negated on the field"):
+        _convert(sel, "not sel", output_format)
 
 
 @FORMATS
@@ -300,7 +300,8 @@ def test_all_modifier_joins_the_values_with_and(condition: str, output_format: s
 @pytest.mark.parametrize("condition", CONDITIONS)
 def test_grouped_field_keeps_the_string_writers(condition: str, output_format: str) -> None:
     # process_id stands for pid and product_specific_process_id fields, which are all strings in the schema, so a
-    # value with a leading zero, which a numeric field rejects, is written as a quoted string, on each member in YARA-L.
+    # value with a leading zero, which a numeric field rejects, is written as a quoted string, on each member where the
+    # members are written.
     positive, negated = _process_id_texts("0443", output_format)
     expected = _under(condition, positive, negated)
     assert _convert("ProcessId: '0443'", condition, output_format) == _expected(expected, output_format)

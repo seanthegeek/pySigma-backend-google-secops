@@ -163,14 +163,14 @@ record type name into its number:
 | `record_type: TXT` | `network.dns.questions.type = 16` |
 | `record_type: [txt, AAAA]` | `(network.dns.questions.type = 16 OR network.dns.questions.type = 28)` |
 | `record_type: 'NULL'` | `network.dns.questions.type = 10` |
-| `record_type: NULL` | `network.dns.questions.type = 0` |
+| `record_type: NULL` | `all network.dns.questions.type = 0` |
 | `record_type: 255` | `network.dns.questions.type = 255` |
 
 **Quote `'NULL'`.** Without quotes, YAML reads `NULL` as "no value", so the rule asks for events whose record type
-isn't set, which is written `= 0`.
+isn't set, which is written `all network.dns.questions.type = 0`.
 
-In YARA-L, a condition on this field has `any` or `all` in front of the field name, except a comparison that adds
-`field != 0`, because an event can have several DNS questions (see
+An event can have several DNS questions, so under `not`, conditions on this field have `all` in front of the field name,
+and in YARA-L the others have `any`, except a comparison that adds `field != 0` (see
 [Fields that can hold several values](usage.md#fields-that-can-hold-several-values)).
 
 The names and numbers are those of IANA's
@@ -235,10 +235,11 @@ field mapped to the grouped field `hash` (`Hashes`, `md5`, `sha1`, `sha256`, and
   `|windash` and `|base64offset`, which keep their prefix: `Hashes|windash: 'MD5=-abc'` is compared with
   `"MD5=-abc"`, and `|base64offset` encodes the prefix with the rest. None of these is checked for SHA-512.
 
-In YARA-L, the prefix also chooses the members of `hash` the value is compared with: `MD5=` the four `md5` fields,
+Where the backend [writes the members of `hash`](grouped-fields.md), in YARA-L and in a search that excludes a hash, the
+prefix also chooses the members the value is compared with: `MD5=` the four `md5` fields,
 `SHA1=` the four `sha1` fields and `SHA256=` the five `sha256` fields. A value without a prefix of only hexadecimal
 digits and no wildcards is told by its length: 32 for MD5, 40 for SHA1 and 64 for SHA256. Any other value is compared
-with all 13 members. See [Grouped fields](grouped-fields.md).
+with all 13 members.
 
 ### SHA-512
 

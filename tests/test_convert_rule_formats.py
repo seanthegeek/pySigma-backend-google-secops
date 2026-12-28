@@ -15,9 +15,9 @@ import pytest
 from sigma.backends.secops import SecOpsBackend
 from sigma.exceptions import (
     SigmaConversionError,
-    SigmaFeatureNotSupportedByBackendError,
     SigmaPolicyError,
     SigmaRuleLocation,
+    SigmaTransformationError,
 )
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.policy import SigmaPolicy
@@ -57,13 +57,14 @@ CORRELATED = expected_rule(
     "#event1 >= 10",
     match="$group_user over 5m",
 )
-# YARA-L refuses this negated comparison, because the field can hold several values in one event. UDM search takes it.
+# YARA-L refuses this false positive, because meta: takes text and numbers. A UDM search has no metadata.
 REFUSED_IN_YARA_L = """
-title: Not a low record type
+title: A false positive that is no text
+falsepositives: [true]
 logsource: {category: test}
 detection:
-  sel: {'network.dns.questions.type|lt': 5}
-  condition: not sel
+  sel: {target.port: 5}
+  condition: sel
 """
 # Two rules for a caller's step that works only on Windows rules.
 WINDOWS = """
@@ -226,12 +227,10 @@ def test_rule_refused_in_one_format_does_not_affect_the_next_call() -> None:
     [refused] = collection(REFUSED_IN_YARA_L).rules
     assert backend.convert_rule(refused, "yara_l") == []
     [refused] = collection(REFUSED_IN_YARA_L).rules
-    assert backend.convert_rule(refused, "default") == [
-        "(network.dns.questions.type >= 5 OR network.dns.questions.type = 0)"
-    ]
+    assert backend.convert_rule(refused, "default") == ["target.port = 5"]
     assert backend.convert_rule(process_rule(), "yara_l") == [RULE]
     [(_, error)] = backend.errors
-    assert isinstance(error, SigmaFeatureNotSupportedByBackendError)
+    assert isinstance(error, SigmaTransformationError)
 
 
 @pytest.mark.parametrize("before", [None, "default", "yara_l"])

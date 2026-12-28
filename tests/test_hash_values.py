@@ -21,7 +21,7 @@ from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import ValueListPlaceholderTransformation
 from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaRule
 from sigma.types import SigmaString
-from tests.repeated_fields import any_value, every_value
+from tests.repeated_fields import any_value, every_value, search_text
 
 RULE = """
 title: Hash values
@@ -44,6 +44,31 @@ def _convert(detection: str, condition: str = "sel", output_format: str = "defau
     queries = SecOpsBackend(secops_udm_pipeline()).convert(SigmaCollection.from_yaml(rule), output_format)
     assert len(queries) == 1
     return queries[0]
+
+
+HASH_MEMBERS: list[str] = SecOpsBackend.udm_schema["GroupedFields"]["hash"]
+
+
+def _members(algorithm: str | None, text: str) -> list[str]:
+    """One comparison for each member of hash that holds algorithm's digests, or for every member for None."""
+    return [
+        f"$event1.{member} {text}"
+        for member in HASH_MEMBERS
+        if algorithm is None or member.rsplit(".", 1)[-1] == algorithm
+    ]
+
+
+def _any(algorithm: str | None, text: str) -> str:
+    return any_value("(" + " OR ".join(_members(algorithm, text)) + ")")
+
+
+def _none(algorithm: str | None, text: str) -> str:
+    return every_value(" AND ".join(_members(algorithm, text)))
+
+
+def _none_in_search(algorithm: str | None, text: str) -> str:
+    """The same in a UDM search, which has the short name hash only where no exclusion is about it (#199)."""
+    return search_text(_none(algorithm, text))
 
 
 @pytest.mark.parametrize(
@@ -70,10 +95,16 @@ def _convert(detection: str, condition: str = "sel", output_format: str = "defau
             "Hashes|contains|all: ['MD5=aa', 'IMPHASH=bb']",
             f"hash = /aa/ nocase AND {IMPORT_HASH} = /bb/ nocase",
         ),
-        ("Hashes|neq: ['MD5=aa', 'IMPHASH=bb']", f'hash != "aa" nocase AND {IMPORT_HASH} != "bb" nocase'),
+        (
+            "Hashes|neq: ['MD5=aa', 'IMPHASH=bb']",
+            f"""{_none_in_search("md5", '!= "aa" nocase')} AND {IMPORT_HASH} != "bb" nocase""",
+        ),
         # A value without a prefix stays with the other hashes when the import hashes are split off.
         ("Hashes: ['IMPHASH=aa', 'bb']", f'(hash = "bb" nocase OR {IMPORT_HASH} = "aa" nocase)'),
-        ("Hashes|neq: ['IMPHASH=aa', 'bb']", f'hash != "bb" nocase AND {IMPORT_HASH} != "aa" nocase'),
+        (
+            "Hashes|neq: ['IMPHASH=aa', 'bb']",
+            f"""{_none_in_search(None, '!= "bb" nocase')} AND {IMPORT_HASH} != "aa" nocase""",
+        ),
     ],
 )
 def test_algorithm_prefix_is_removed_and_imphash_goes_to_its_field(detection: str, query: str):
@@ -83,8 +114,11 @@ def test_algorithm_prefix_is_removed_and_imphash_goes_to_its_field(detection: st
 @pytest.mark.parametrize(
     ("condition", "query"),
     [
-        ("not sel", f'hash != "aa" nocase AND {IMPORT_HASH} != "bb" nocase'),
-        ("sel and not other", f'(hash = "aa" nocase OR {IMPORT_HASH} = "bb" nocase) AND hash != "cc" nocase'),
+        ("not sel", f"""{_none_in_search("md5", '!= "aa" nocase')} AND {IMPORT_HASH} != "bb" nocase"""),
+        (
+            "sel and not other",
+            f'(hash = "aa" nocase OR {IMPORT_HASH} = "bb" nocase) AND ' + _none_in_search("sha1", '!= "cc" nocase'),
+        ),
     ],
 )
 def test_a_split_imphash_condition_is_negated_by_de_morgan(condition: str, query: str):
@@ -114,7 +148,7 @@ def test_a_split_imphash_condition_is_negated_by_de_morgan(condition: str, query
         ("Hashes|re: 'MD5=[a-f0-9]{32}|x'", "hash = /MD5=[a-f0-9]{32}|x/"),
         # #95: a number, null and exists reach the backend unchanged.
         ("Hashes: 12345678", 'hash = "12345678" nocase'),
-        ("Hashes: null", 'hash = ""'),
+        ("Hashes: null", "(" + _none_in_search(None, '= ""') + ")"),
         ("Hashes|exists: true", 'hash != ""'),
         # An expansion isn't a string: each of its values keeps the prefix.
         (
@@ -213,7 +247,6 @@ def test_the_imphash_fields_map_to_the_import_hash_field(field: str, output_form
     assert _convert(f"{field}: '0123abcd'", output_format=output_format) == query
 
 
-HASH_MEMBERS: list[str] = SecOpsBackend.udm_schema["GroupedFields"]["hash"]
 H_VALUES = ProcessingPipeline(
     items=[ProcessingItem(ValueListPlaceholderTransformation())], vars={"h": ["aa", "bb"]}, priority=30
 )
@@ -383,25 +416,9 @@ def _yara_l_rule(line: str) -> str:
     )
 
 
-def _members(algorithm: str | None, text: str) -> list[str]:
-    """One comparison for each member of hash that holds algorithm's digests, or for every member for None."""
-    return [
-        f"$event1.{member} {text}"
-        for member in HASH_MEMBERS
-        if algorithm is None or member.rsplit(".", 1)[-1] == algorithm
-    ]
-
-
-def _any(algorithm: str | None, text: str) -> str:
-    return any_value("(" + " OR ".join(_members(algorithm, text)) + ")")
-
-
-def _none(algorithm: str | None, text: str) -> str:
-    return every_value(" AND ".join(_members(algorithm, text)))
-
-
 YARA_L_IMPORT = f"$event1.{IMPORT_HASH}"
 AA = '"aa" nocase'
+NOT_ABC = '!= "abc" nocase'
 
 
 @pytest.mark.parametrize(
@@ -418,8 +435,8 @@ AA = '"aa" nocase'
         ("Hashes: '_MD5_|abc'", "sel", 'hash = "abc" nocase', _any("md5", '= "abc" nocase')),
         ("Hashes|contains: 'Sha-1=abc'", "sel", "hash = /abc/ nocase", _any("sha1", "= /abc/ nocase")),
         ("Hashes|contains: 'sha-256|abc'", "sel", "hash = /abc/ nocase", _any("sha256", "= /abc/ nocase")),
-        ("Hashes: 'SHA-256=abc'", "not sel", 'hash != "abc" nocase', _none("sha256", '!= "abc" nocase')),
-        ("Hashes: 'SHA_256|abc'", "not sel", 'hash != "abc" nocase', _none("sha256", '!= "abc" nocase')),
+        ("Hashes: 'SHA-256=abc'", "not sel", _none_in_search("sha256", NOT_ABC), _none("sha256", NOT_ABC)),
+        ("Hashes: 'SHA_256|abc'", "not sel", _none_in_search("sha256", NOT_ABC), _none("sha256", NOT_ABC)),
         # A name that has nothing but "-" before "|" names no algorithm; it is removed, as any other text is.
         ("Hashes: '-|abc'", "sel", 'hash = "abc" nocase', _any(None, '= "abc" nocase')),
         (
@@ -443,7 +460,7 @@ AA = '"aa" nocase'
         (
             "Hashes: ['SHA-256=aa', 'imp_hash=bb']",
             "not sel",
-            f'hash != "aa" nocase AND {IMPORT_HASH} != "bb" nocase',
+            f'{_none_in_search("sha256", f"!= {AA}")} AND {IMPORT_HASH} != "bb" nocase',
             f'{_none("sha256", f"!= {AA}")} AND {YARA_L_IMPORT} != "bb" nocase',
         ),
     ],
@@ -545,7 +562,7 @@ SAVED_WITH_THE_ALGORITHM: list[SavedRow] = [
         "hash = /AbC/",
         _any("md5", "= /AbC/"),
     ),
-    ("Hashes|neq: 'MD5=abc'", {"hash|neq": "MD5=abc"}, 'hash != "abc" nocase', _none("md5", '!= "abc" nocase')),
+    ("Hashes|neq: 'MD5=abc'", {"hash|neq": "MD5=abc"}, _none_in_search("md5", NOT_ABC), _none("md5", NOT_ABC)),
     # Wildcards, also at the start of the text after the prefix, and escaped characters.
     ("Hashes: 'MD5=*abc'", {"hash": "*MD5=abc"}, "hash = /abc$/ nocase", _any("md5", "= /abc$/ nocase")),
     ("Hashes: 'MD5=?abc'", {"hash": "MD5=?abc"}, "hash = /^.abc$/ nocase", _any("md5", "= /^.abc$/ nocase")),
@@ -608,7 +625,7 @@ SAVED_WITH_THE_ALGORITHM: list[SavedRow] = [
     (
         "Hashes|neq: ['SHA1=aa', 'IMPHASH=bb']",
         [{"hash|neq": "SHA1=aa", f"{IMPORT_HASH}|neq": "bb"}],
-        f'hash != "aa" nocase AND {IMPORT_HASH} != "bb" nocase',
+        f'{_none_in_search("sha1", f"!= {AA}")} AND {IMPORT_HASH} != "bb" nocase',
         f'{_none("sha1", f"!= {AA}")} AND {YARA_L_IMPORT} != "bb" nocase',
     ),
 ]

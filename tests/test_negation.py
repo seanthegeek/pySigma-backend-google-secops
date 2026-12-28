@@ -672,6 +672,10 @@ def _expected(query: str, output_format: str, proved: bool = True) -> str:
         # target.ip can hold several addresses. "any" makes the call about all of them, so NOT means that none is in the
         # network (#75, #179).
         query = query.replace("net.ip_in_range_cidr(IP", "net.ip_in_range_cidr(any IP")
+    else:
+        # A search has patterns for a negated range on such a field (#199).
+        for network, pattern in {"10.0.0.0/8": r"/^10\./", "192.168.0.0/16": r"/^192\.168\./"}.items():
+            query = query.replace(f'(NOT net.ip_in_range_cidr(IP, "{network}"))', f"all IP != {pattern}")
     written = _fields(query, prefix)
     line = f"({written})" if not proved or has_or_outside_parentheses(written) else written
     if output_format == "default":

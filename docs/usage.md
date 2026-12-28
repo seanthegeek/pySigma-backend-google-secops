@@ -278,37 +278,45 @@ A value that is only `*` means that the field is set, on every field a condition
 
 Some UDM fields can hold several values in one event, such as `target.ip`, or `network.dns.questions.name`, because an
 event can have several DNS questions. In Sigma, a condition on such a field is met when any of its values meets it, and
-`not` means that none of them does. In a YARA-L rule, conditions with only the field name are tested on one value at a
-time, and one value must meet all of them. So a rule that asks for two addresses in `target.ip` would find nothing, and
-`$event1.target.ip != "10.0.0.1"` also matches an event with that address and another one.
+`not` means that none of them does. SecOps tests a condition with only the field name on one value at a time, so
+`target.ip != "10.0.0.1"` also matches an event with that address and another one. In a YARA-L rule, one value must also
+meet all such conditions, so a rule that asks for two addresses in `target.ip` would find nothing.
 
-So on a field that can hold several values, the backend writes `any` or `all` in front of the field name in YARA-L.
-Google's [repeated fields page](https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields) says that
-conditions with these words look at the whole list
+So on a field that can hold several values, the backend writes `all` in front of the field name when no value may match,
+and in a YARA-L rule `any` when some value must. Google's pages on
+[repeated fields in rules](https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields) and on
+[UDM search](https://docs.cloud.google.com/chronicle/docs/investigation/udm-search-best-practices) say that
+conditions with these words look at all the values. A search needs no `any`, because it tests each condition by itself
 ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75),
-[#179](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/179)):
+[#179](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/179),
+[#199](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/199)):
 
-| Rule on `target.ip` | YARA-L |
-| --- | --- |
-| `10.0.0.1` | `any $event1.target.ip = "10.0.0.1" nocase` |
-| the same under `not` | `all $event1.target.ip != "10.0.0.1" nocase` |
-| `['::', '::1']` under `not` | `(all $event1.target.ip != /^::$/ nocase AND all $event1.target.ip != /^::1$/ nocase)` |
-| `\|cidr: 10.0.0.0/8` | `net.ip_in_range_cidr(any $event1.target.ip, "10.0.0.0/8")` |
-| `\|cidr: 10.0.0.0/8` under `not` | `(NOT net.ip_in_range_cidr(any $event1.target.ip, "10.0.0.0/8"))` |
-| `null` | `all $event1.target.ip = ""` |
-| `null` under `not`, `\|exists: true` or `*` | `any $event1.target.ip != ""` |
+| Rule on `target.ip` | UDM search | YARA-L |
+| --- | --- | --- |
+| `10.0.0.1` | `target.ip = "10.0.0.1" nocase` | `any $event1.target.ip = "10.0.0.1" nocase` |
+| the same under `not` | `all target.ip != "10.0.0.1" nocase` | `all $event1.target.ip != "10.0.0.1" nocase` |
+| `['::', '::1']` under `not` | `(all target.ip != /^::$/ nocase AND all target.ip != /^::1$/ nocase)` | `(all $event1.target.ip != /^::$/ nocase AND all $event1.target.ip != /^::1$/ nocase)` |
+| `\|cidr: 10.0.0.0/8` | `net.ip_in_range_cidr(target.ip, "10.0.0.0/8")` | `net.ip_in_range_cidr(any $event1.target.ip, "10.0.0.0/8")` |
+| `\|cidr: 10.0.0.0/8` under `not` | `all target.ip != /^10\./` | `(NOT net.ip_in_range_cidr(any $event1.target.ip, "10.0.0.0/8"))` |
+| `null` | `all target.ip = ""` | `all $event1.target.ip = ""` |
+| `null` under `not`, `\|exists: true` or `*` | `target.ip != ""` | `any $event1.target.ip != ""` |
 
+- In a search, `not` with `|cidr` is written as a regular expression that matches the text of the addresses in the
+  range, because `all` can't be used with the function. It reads IPv6 addresses in full and shortened with `::` (see
+  [Google SecOps limitations](limitations.md) for the spellings it doesn't read).
+- SecOps doesn't accept `all` with a [grouped field](grouped-fields.md) such as `ip`, so in a search the exclusion is
+  written for each of its member fields.
 - Different values can meet the conditions of a rule. That includes conditions on two fields of one list entry, such as
   the name and the type of a DNS question: a rule with both also finds an event in which one question has the name and
   another has the type.
-- `null`, an empty string and `|exists: false` mean that no value is set, so they have `all` without `not`, and `any`
-  with it.
+- `null`, an empty string and `|exists: false` mean that no value is set, so they have `all` without `not`, and not with
+  it.
 - To find events where such a field isn't set, use `null`.
 - A comparison that also adds `field != 0`, such as `network.dns.questions.type|lt: 5`, has neither word, because one
-  value must meet both parts (see [Google SecOps limitations](limitations.md)). Under `not` it is an error in YARA-L.
+  value must meet both parts (see [Google SecOps limitations](limitations.md)). Under `not` it is an error.
 - The line of such a field in `outcome:` can list values that didn't meet any condition.
 - The backend finds these fields in the bundled UDM schema, which takes them from Google's UDM field list. A field with
-  one value never gets the words, because SecOps rejects them there. The `default` format never has them.
+  one value never gets the words, because SecOps rejects them there.
 
 ## Comparing two fields
 

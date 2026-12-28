@@ -69,13 +69,14 @@ def _process_id_texts(text: str, output_format: str) -> tuple[str, str]:
     """The positive and negated text for process_id compared with text, quoted and with nocase.
 
     In YARA-L the grouped alias is written as its member fields (#145): any member for the positive text, none for
-    the negated one.
+    the negated one. The default format writes the members only for the negated text (#199).
     """
+    variable = "" if output_format == "default" else "$event1."
+    members = [variable + member for member in SecOpsBackend.udm_schema["GroupedFields"][PROCESS_ID]]
+    negated = " AND ".join(f'{member} != "{text}" nocase' for member in members)
     if output_format == "default":
-        return f'{PROCESS_ID} = "{text}" nocase', f'{PROCESS_ID} != "{text}" nocase'
-    members = [f"$event1.{member}" for member in SecOpsBackend.udm_schema["GroupedFields"][PROCESS_ID]]
-    positive = "(" + " OR ".join(f'{member} = "{text}" nocase' for member in members) + ")"
-    return positive, " AND ".join(f'{member} != "{text}" nocase' for member in members)
+        return f'{PROCESS_ID} = "{text}" nocase', negated
+    return "(" + " OR ".join(f'{member} = "{text}" nocase' for member in members) + ")", negated
 
 
 def _expected(query: str, output_format: str) -> str:

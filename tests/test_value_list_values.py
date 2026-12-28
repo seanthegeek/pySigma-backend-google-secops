@@ -26,7 +26,7 @@ from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.rule import SigmaRule
 from sigma.types import SigmaNumber
 from tests.query_oracle import Event, disagreements, query_line
-from tests.repeated_fields import any_value, every_value
+from tests.repeated_fields import any_value, every_value, search_text
 
 FIELD = "target.process.command_line"  # an ordinary string field
 ALIAS = "namespace"  # a grouped alias; its members in the bundled schema, in its order:
@@ -60,10 +60,14 @@ def _output(query: str, output_format: str) -> str:
 
 
 def _targets(field: str, output_format: str) -> list[str]:
-    """The names a condition on the field is written for: itself, or in YARA-L each member of the alias."""
-    if output_format == "default":
-        return [field]
-    return [f"$event1.{name}" for name in (MEMBERS if field == ALIAS else (field,))]
+    """The names an exclusion on the field is written for: itself, or each member of the alias."""
+    prefix = "" if output_format == "default" else "$event1."
+    return [prefix + name for name in (MEMBERS if field == ALIAS else (field,))]
+
+
+def _short(field: str, output_format: str) -> str | None:
+    """The alias, where the format has it for "some member matches" and "some member is set": in a search (#199)."""
+    return field if field == ALIAS and output_format == "default" else None
 
 
 # One value of a list: its pattern in the list's regular expression, its text when it is written alone, and whether it
@@ -75,18 +79,21 @@ def _nocase(cased: bool) -> str:
     return "" if cased else " nocase"
 
 
-def _as_list(targets: list[str], values: list[Value]) -> tuple[str, str]:
+def _as_list(targets: list[str], values: list[Value], short: str | None = None) -> tuple[str, str]:
     """The texts for sel and not sel when the values, all cased or none of them, are one regular expression."""
     [cased] = {cased for _, _, cased in values}
-    positive = [f"{target} = /{'|'.join(pattern for pattern, _, _ in values)}/{_nocase(cased)}" for target in targets]
+    positive = [
+        f"{target} = /{'|'.join(pattern for pattern, _, _ in values)}/{_nocase(cased)}"
+        for target in ([short] if short else targets)
+    ]
     negated = [
         "(" + " AND ".join(f"{target} != /{pattern}/{_nocase(cased)}" for pattern, _, _ in values) + ")"
         for target in targets
     ]
-    return positive[0] if len(targets) == 1 else f"({' OR '.join(positive)})", " AND ".join(negated)
+    return positive[0] if len(positive) == 1 else f"({' OR '.join(positive)})", " AND ".join(negated)
 
 
-def _one_by_one(targets: list[str], values: list[Value]) -> tuple[str, str]:
+def _one_by_one(targets: list[str], values: list[Value], short: str | None = None) -> tuple[str, str]:
     """The texts for sel and not sel when each value is a condition of its own."""
     positive, negated = [], []
     for _, alone, cased in values:
@@ -98,9 +105,9 @@ def _one_by_one(targets: list[str], values: list[Value]) -> tuple[str, str]:
         elif alone == '""':
             # No member is set, or some member is.
             positive.append(f"({' AND '.join(equal)})")
-            negated.append(f"({' OR '.join(differ)})")
+            negated.append(f"{short} != {alone}{_nocase(cased)}" if short else f"({' OR '.join(differ)})")
         else:
-            positive.append(f"({' OR '.join(equal)})")
+            positive.append(f"{short} = {alone}{_nocase(cased)}" if short else f"({' OR '.join(equal)})")
             negated += differ
     return f"({' OR '.join(positive)})", " AND ".join(negated)
 
@@ -200,7 +207,7 @@ def _check_under_every_condition(
 @pytest.mark.parametrize("case", ONE_LIST)
 def test_a_list_whose_values_are_all_cased_or_all_not_is_one_list(case: str, field: str, output_format: str):
     section, values = ONE_LIST[case]
-    texts = _as_list(_targets(field, output_format), values)
+    texts = _as_list(_targets(field, output_format), values, _short(field, output_format))
     _check_under_every_condition(_named(section, field), texts, output_format)
 
 
@@ -209,7 +216,7 @@ def test_a_list_whose_values_are_all_cased_or_all_not_is_one_list(case: str, fie
 @pytest.mark.parametrize("case", VALUE_BY_VALUE)
 def test_a_list_of_cased_and_other_values_is_written_value_by_value(case: str, field: str, output_format: str):
     section, values = VALUE_BY_VALUE[case]
-    texts = _one_by_one(_targets(field, output_format), values)
+    texts = _one_by_one(_targets(field, output_format), values, _short(field, output_format))
     _check_under_every_condition(_named(section, field), texts, output_format)
 
 
@@ -219,7 +226,7 @@ def test_a_list_of_cased_and_other_values_is_written_value_by_value(case: str, f
 def test_an_empty_value_keeps_a_list_on_an_alias_only_off_the_list_writers(case: str, field: str, output_format: str):
     section, values = EMPTY[case]
     written = _one_by_one if field == ALIAS else _as_list
-    texts = written(_targets(field, output_format), values)
+    texts = written(_targets(field, output_format), values, _short(field, output_format))
     _check_under_every_condition(_named(section, field), texts, output_format)
 
 
@@ -230,9 +237,15 @@ def test_one_query_of_each_kind_in_full():
     assert _convert(cased, "not sel", "default") == (
         "(target.process.command_line != /^Abc$/ AND target.process.command_line != /^D.*f$/)"
     )
-    empty = {"sel": {"hostname": ["", "b"]}}
-    assert _convert(empty, "sel", "default") == '(hostname = "" nocase OR hostname = "b" nocase)'
-    assert _convert(empty, "not sel", "default") == 'hostname != "" nocase AND hostname != "b" nocase'
+    empty = {"sel": {ALIAS: ["", "b"]}}
+    assert _convert(empty, "sel", "default") == (
+        '((principal.namespace = "" nocase AND src.namespace = "" nocase AND target.namespace = "" nocase) '
+        'OR namespace = "b" nocase)'
+    )
+    assert _convert(empty, "not sel", "default") == (
+        'namespace != "" nocase AND principal.namespace != "b" nocase AND src.namespace != "b" nocase '
+        'AND target.namespace != "b" nocase'
+    )
     # pySigma joins an OR of two sections on one field into one list.
     mixed = {"a": {f"{FIELD}|cased": "Abc"}, "b": {FIELD: "Def"}}
     assert _convert(mixed, "a or b", "default") == (
@@ -250,7 +263,12 @@ def test_one_query_of_each_kind_in_full():
 
 @pytest.mark.parametrize("alias", sorted(SecOpsBackend.udm_schema["GroupedFields"]))
 def test_every_grouped_alias_of_the_schema_writes_an_empty_value_by_itself(alias: str):
-    assert _convert({"sel": {alias: ["", "b"]}}, "sel", "default") == f'({alias} = "" nocase OR {alias} = "b" nocase)'
+    members = SecOpsBackend.udm_schema["GroupedFields"][alias]
+    none_is_set = search_text(every_value(" AND ".join(f'$event1.{member} = "" nocase' for member in members)))
+    none_is_b = search_text(every_value(" AND ".join(f'$event1.{member} != "b" nocase' for member in members)))
+    detection = {"sel": {alias: ["", "b"]}}
+    assert _convert(detection, "sel", "default") == f'(({none_is_set}) OR {alias} = "b" nocase)'
+    assert _convert(detection, "not sel", "default") == f'{alias} != "" nocase AND {none_is_b}'
 
 
 HASH_MEMBERS = SecOpsBackend.udm_schema["GroupedFields"]["hash"]
@@ -274,11 +292,10 @@ def test_a_cased_list_of_hashes_goes_to_the_members_of_each_algorithm_without_no
     assert _convert(cased, "sel", "yara_l") == _output(
         any_value("(" + " OR ".join(f"{member} = /{texts[member]}/" for member in members) + ")"), "yara_l"
     )
-    assert _convert(cased, "not sel", "yara_l") == _output(
-        every_value(" AND ".join(f"({member} != /{texts[member]}/)" for member in members)), "yara_l"
-    )
+    excluded = every_value(" AND ".join(f"({member} != /{texts[member]}/)" for member in members))
+    assert _convert(cased, "not sel", "yara_l") == _output(excluded, "yara_l")
     assert _convert(cased, "sel", "default") == f"hash = /^{MD5}$|^{SHA1}$/"
-    assert _convert(cased, "not sel", "default") == f"(hash != /^{MD5}$/ AND hash != /^{SHA1}$/)"
+    assert _convert(cased, "not sel", "default") == search_text(excluded)
 
 
 def test_a_cased_and_another_hash_are_each_routed_by_themselves():
@@ -312,8 +329,8 @@ ALL_CASES = {**ONE_LIST, **VALUE_BY_VALUE, **EMPTY}
 @pytest.mark.parametrize(("field", "output_format"), [(FIELD, "default"), (FIELD, "yara_l"), (ALIAS, "yara_l")])
 @pytest.mark.parametrize("case", ALL_CASES)
 def test_the_query_matches_the_events_the_rule_matches(case: str, field: str, output_format: str, condition: str):
-    # In the default format an alias is one field, whose meaning over its members the oracle's query side can't read;
-    # its texts are compared above.
+    # A search has the alias itself in some conditions, whose meaning over its members the oracle's query side can't
+    # read; its texts are compared above.
     collection = _collection({"sel": _named(ALL_CASES[case][0], field), "other": OTHER}, condition)
     [query] = SecOpsBackend(secops_udm_pipeline()).convert(collection, output_format)
     if output_format == "yara_l":
@@ -411,9 +428,10 @@ def test_the_error_for_a_number_has_the_numbers_own_location():
 
 
 def test_a_list_with_a_value_that_isnt_a_string_or_a_number_is_written_value_by_value():
-    detection = {"sel": {"hostname": ["a", "b", None]}}
+    detection = {"sel": {ALIAS: ["a", "b", None]}}
     assert _convert(detection, "sel", "default") == (
-        '(hostname = "a" nocase OR hostname = "b" nocase OR hostname = "")'
+        '(namespace = "a" nocase OR namespace = "b" nocase OR '
+        '(principal.namespace = "" AND src.namespace = "" AND target.namespace = ""))'
     )
     # The numbers of such a list are checked when they are written, so an earlier value's error comes first.
     line_break = (

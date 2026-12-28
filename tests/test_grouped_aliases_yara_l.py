@@ -3,8 +3,9 @@
 A YARA-L rule has no field for a grouped alias: on a SecOps tenant $event1.hash doesn't compile, and
 $event1.grouped.hash compiles but finds no events (#55, G8 and G9). So in YARA-L the backend writes a condition on an
 alias as the same condition on each member field from the schema's GroupedFields: an OR for a value any member may
-match, and for null, an empty string and exists: false an AND, which is what UDM search gives the alias (#55, U2, U3
-and M2). The default format keeps the bare alias, which UDM search accepts (U1).
+match, and for null, an empty string and exists: false an AND, which is what UDM search gives a positive condition on
+the alias (#55, U2 and M2). A UDM search has the bare alias, which it accepts (U1), except where no member may match or
+none may be set (#199): tests/test_search_exclusions.py has those.
 
 The expected text is built from those rules (the helpers below), not copied from the backend's output.
 """
@@ -137,11 +138,6 @@ def test_each_shape_in_and_and_or(shape: str):
     positive_in_or = f"({positive})" if shape == "all" else positive
     assert _yara_l(sel, "sel or other") == _rule_text(f"({positive_in_or} OR {OTHER})")
     assert _yara_l(sel, "not sel or other") == _rule_text(f"(({negated}) OR {OTHER})")
-
-
-def test_the_default_format_keeps_the_alias():
-    collection = SigmaCollection.from_yaml(RULE.format(sel="namespace: abc", condition="not sel"))
-    assert SecOpsBackend(secops_udm_pipeline()).convert(collection) == ['namespace != "abc" nocase']
 
 
 def test_hash_in_a_process_creation_rule():

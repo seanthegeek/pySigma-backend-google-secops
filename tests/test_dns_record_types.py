@@ -34,8 +34,8 @@ detection:
 
 FIELD = "network.dns.questions.type"
 # In front of a condition that is about every value of the field, and of one that some value has to meet: "all" and
-# "any" in YARA-L, because an event can have several questions and answers (#75, #179), and nothing in the default
-# format.
+# "any" in YARA-L, because an event can have several questions and answers (#75, #179). The default format has "all"
+# too, and nothing for the second (#199).
 ALL, ANY = "<all>", "<any>"
 NAME = f'{ANY}network.dns.questions.name = "a" nocase'
 ANSWERS = "network.dns.answers.data"
@@ -57,7 +57,7 @@ def _convert(
 
 def _expected(query: str, output_format: str, prepend_metadata: bool = True) -> str:
     for mark, word in ((ALL, "all "), (ANY, "any ")):
-        query = query.replace(mark, "" if output_format == "default" else word)
+        query = query.replace(mark, "" if output_format == "default" and mark == ANY else word)
     if output_format == "default":
         return f'metadata.event_type = "NETWORK_DNS" AND {query_line(query)}' if prepend_metadata else query
     query = query_line(re.sub(r"\b(network\.\w+(?:\.\w+)*)", r"$event1.\1", query))
