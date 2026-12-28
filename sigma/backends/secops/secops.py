@@ -5,8 +5,9 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import lru_cache
 from importlib import resources
-from ipaddress import IPv6Network
+from ipaddress import IPv4Network, IPv6Network
 from typing import Any, ClassVar, Literal, NoReturn, TypeVar, cast
 
 from sigma.backends.secops.correlation import (
@@ -161,16 +162,17 @@ _LOOKUP_NAME = re.compile(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)?")
 #   (SecOpsBackend._string_field_number_text). A list on an enum, numeric or bool field never gets there: each value
 #   goes to that field's typed writer;
 # - a |cidr value: SecOpsBackend.convert_condition_field_eq_val_cidr, which writes the network
-#   in Python's notation and rejects an IPv6 scope ID;
+#   in Python's notation and rejects an IPv6 scope ID; negated in a UDM search on a repeated field, _network_pattern
+#   (#199), which writes a pattern from the parsed network, never from the rule's text;
 # - a |fieldref value is the name of a field and is written as one: SecOpsBackend._field_comparison, through
 #   escape_and_quote_field like the condition's own field, after finding it in the UDM schema (#118).
 # For a single field condition (not a value list), _field_condition puts the written value into a
 # _Comparison, _BoolComparison, _AnyOf, _AllOf, _FieldComparison or _FunctionCall, whose text() adds only the checked
 # field names, fixed operators (AND and OR between the parts of an _AnyOf, _AllOf or _FieldComparison), the fixed
 # literals true, false and "", "nocase", parentheses (around an _AnyOf, _AllOf or _FieldComparison, and "(NOT ...)"
-# for a negated function call), and in YARA-L the word "all" or "any" in front of a repeated field (_Field.modified,
-# #75). In YARA-L a condition on a grouped alias is an _AnyMember of those, one per member field from the schema, whose
-# text() adds only AND, OR and parentheses (#145).
+# for a negated function call), and in front of a repeated field the word "all", or in YARA-L "any" (_Field.modified,
+# #75, #199). In YARA-L, and in a UDM search when no member may match, a condition on a grouped alias is an _AnyMember
+# of those, one per member field from the schema, whose text() adds only AND, OR and parentheses (#145).
 # A query expression is the operator's pipeline's text, with the rule's placeholder name in it when the pipeline has no
 # mapping for it. Negated, only a lookup is written (SecOpsBackend._negated_lookup, which matches the whole text and the
 # name against fixed patterns), as a _FunctionCall, or for a grouped alias in YARA-L an _AnyMember of them (#119).
@@ -309,6 +311,78 @@ def _regex_literal(pattern: str, source: SigmaRuleLocation | None = None) -> str
     return f"/{pattern}/"
 
 
+# One group of an IPv6 address, as _ipv6_pattern writes it: one to four hex digits. nocase covers capital letters.
+_IPV6_GROUP = "[0-9a-f]{1,4}"
+
+
+@lru_cache(maxsize=1024)
+def _network_pattern(network: IPv4Network | IPv6Network) -> str:
+    r"""A regular expression that finds the text of the addresses in a network, and of no others (#199).
+
+    It is what an exclusion of the network is written with in a UDM search on a repeated field (see _FunctionCall). The
+    pattern comes from the parsed network and holds nothing of the rule's text. It compares text, so it reads only
+    these spellings: an IPv4 address in decimal without leading zeros, and an IPv6 address without leading zeros,
+    either in full (fe80:0:0:0:0:0:0:1) or with "::" as RFC 5952 shortens it (fe80::1). An IPv6 address that ends in
+    an IPv4 one (::ffff:192.0.2.1) isn't one of them.
+
+    An IPv4 pattern has the octets that the prefix fixes and a list of the values that a partly fixed octet can have:
+    172.16.0.0/14 is ^172\.(16|17|18|19)\. and 0.0.0.0/0 is ^[0-9]+\., which finds no IPv6 address. An IPv6 pattern has
+    an alternative for each pattern that pySigma's SigmaCIDRExpression.expand() gives (_ipv6_pattern). expand() leaves
+    out a pattern that a wider one of the same range covers, so it is asked about one part of the range at a time, in
+    which the prefix ends with a whole hex digit.
+
+    The pattern of a network is kept, because one condition can need it for several fields.
+    """
+    if isinstance(network, IPv6Network):
+        parts = network.subnets(new_prefix=(network.prefixlen + 3) // 4 * 4)
+        patterns = [_ipv6_pattern(text, part) for part in parts for text in SigmaCIDRExpression(str(part)).expand()]
+        return "|".join(dict.fromkeys(patterns))
+    fixed, bits = divmod(network.prefixlen, 8)
+    octets = network.network_address.packed
+    texts = [str(octet) for octet in octets[:fixed]]
+    if bits:
+        texts.append("(" + "|".join(map(str, range(octets[fixed], octets[fixed] + 2 ** (8 - bits)))) + ")")
+    return "^" + (r"\.".join(texts) or "[0-9]+") + ("$" if len(texts) == 4 else r"\.")
+
+
+def _ipv6_pattern(text: str, network: IPv6Network) -> str:
+    """One of expand()'s patterns for an IPv6 network, whose prefix ends with a whole hex digit, as a regex.
+
+    "?" is one hex digit and "*" one group, except that:
+
+    - a "*" at the end, with no "::" before it, is the rest of the address, so nothing is written for it;
+    - "*" as the only text after "::", as in 2001:db8::*, is any number of groups. pySigma's docstring says that such a
+      pattern also matches addresses outside the network, because it can't say how many groups "::" stands for. All the
+      groups that the prefix fixes there are 0, so the regex limits the number of groups after "::" where more of them
+      would be an address outside the network. When the prefix fixes only the first digits of a group, one more group
+      can follow: that one, with only its free digits.
+    """
+    if text == "*":
+        return ":"  # ::/0. Every IPv6 address has a ":", and no IPv4 address has.
+    if "." in text:
+        # Python 3.13 and later write one address of ::ffff:0:0/96 as ::ffff:192.0.2.1, and earlier ones in hex digits.
+        last = int(network.network_address) & 0xFFFFFFFF
+        text = f"::ffff:{last >> 16:x}:{last & 0xFFFF:x}"
+    before, compressed, after = text.partition("::")
+    if not compressed and text.endswith("*"):
+        return "^" + text[:-1].replace("?", "[0-9a-f]")
+    if after != "*":
+        return "^" + text.replace("?", "[0-9a-f]").replace("*", _IPV6_GROUP) + "$"
+    start = f"^{before}::"
+    fixed, digits = divmod(network.prefixlen // 4, 4)
+    free = 8 - fixed
+    # The most groups that can follow "::" in any address, because it stands for at least two.
+    most = 6 - (before.count(":") + 1 if before else 0)
+    if most < free or (most == free and not digits):
+        return start
+    if not digits:
+        return f"{start}({_IPV6_GROUP}(:{_IPV6_GROUP}){{0,{free - 1}}})?$"
+    return (
+        f"{start}({_IPV6_GROUP}(:{_IPV6_GROUP}){{0,{free - 2}}})?$|"
+        f"{start}[0-9a-f]{{1,{4 - digits}}}(:{_IPV6_GROUP}){{{free - 1}}}$"
+    )
+
+
 # The operator that gives a comparison the opposite meaning. A negated comparison is written with
 # its opposite, so the backend writes NOT only in front of a function call, which has no operator.
 _OPPOSITE_OPERATOR = {"=": "!=", "!=": "=", "<": ">=", ">=": "<", ">": "<=", "<=": ">"}
@@ -316,34 +390,38 @@ _OPPOSITE_OPERATOR = {"=": "!=", "!=": "=", "<": ">=", ">=": "<", ">": "<=", "<=
 
 @dataclass(frozen=True)
 class _Field:
-    """The text of a field name in a condition, and whether the condition is about several values (#75).
+    """The text of a field name in a condition, and whether the condition is about several values (#75, #199).
 
-    repeated is true only in YARA-L, on a field that can hold several values in one event (SecOpsBackend._is_repeated).
-    There, conditions with the bare name are tested on one value at a time, and one value has to satisfy all of them.
-    "any" in front of the name makes a condition hold when some value of the list satisfies it, and "all" when every
-    value does, whatever the other conditions are about
-    (https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields). So:
+    repeated is true on a field that can hold several values in one event (SecOpsBackend._is_repeated). in_search is
+    true in a UDM search and false in a YARA-L rule.
 
-    - "some value is A" is any f = "A". Two such conditions joined with AND can be met by two values, as in Sigma
-      (#179);
-    - "no value is A" is all f != "A". f != "A" and NOT f = "A" also match an event that has A and another value, as a
-      test on a SecOps tenant showed (#55);
+    A condition with the bare name is tested on one value at a time. "any" in front of the name makes a condition hold
+    when some value of the list satisfies it, and "all" when every value does, whatever the other conditions are about
+    (https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields for rules, and
+    https://docs.cloud.google.com/chronicle/docs/investigation/udm-search-best-practices for searches). So:
+
+    - "some value is A" is any f = "A". In a rule, one value has to satisfy all the conditions with the bare name, and
+      with "any" two such conditions can be met by two values, as in Sigma (#179). In a search each condition is
+      tested by itself, so the bare name already means "any", and "any" isn't written;
+    - "no value is A" is all f != "A". f != "A" and NOT f = "A" also match an event that has A and another value, in a
+      rule and in a search, as tests on a SecOps tenant showed (#55);
     - "some value is set" is any f != "", and "no value is set" is all f = "", because f = "" matches when any one
       value is empty.
 
     An _AllOf uses the bare name, because its two comparisons must be about the same value. AGENTS.md ("Repeated
     fields") lists what else does.
 
-    modified() is the only code that writes "all" or "any". A field that holds one value never gets them: SecOps answers
-    "cannot apply any/all on non-repeated fields" (#55). UDM search accepts "all", but the backend doesn't write it
-    there, because != already means that no value matches (#55).
+    modified() is the only code that writes "all" or "any". A field that holds one value never gets them: in a rule
+    SecOps answers "cannot apply any/all on non-repeated fields" (#55).
     """
 
     name: str
-    repeated: bool = False
+    repeated: bool
+    in_search: bool
 
     def modified(self, modifier: Literal["all", "any"]) -> str:
-        return f"{modifier} {self.name}" if self.repeated else self.name
+        written = self.repeated and not (modifier == "any" and self.in_search)
+        return f"{modifier} {self.name}" if written else self.name
 
 
 @dataclass(frozen=True)
@@ -401,8 +479,8 @@ class _AnyOf:
     it is field != "A" AND field != "B" without parentheses, like any other negated condition: the
     callers put a negated condition in parentheses where it is one part of an OR (see
     SecOpsBackend._grouped_in and _or_written), and an AND needs none. The values are query
-    text that has already been quoted. On a repeated field in YARA-L each field name has "any" in front, or "all" when
-    negated (see _Field).
+    text that has already been quoted. On a repeated field each field name has "all" in front when negated, and in
+    YARA-L "any" when not (see _Field).
     """
 
     field: _Field
@@ -423,11 +501,13 @@ class _AllOf:
     wherever it is placed, inside an AND or an OR. Where a caller adds parentheses around a negated condition (as a
     part of an OR, see SecOpsBackend._grouped_in and _or_written), the text gets a second pair.
 
-    On a repeated field in YARA-L one value has to satisfy both comparisons, so the field name is written bare, without
+    On a repeated field one value has to satisfy both comparisons, so in YARA-L the field name is written bare, without
     "any": (any f < 1024 AND any f != 0) would also match an event that has only the values 0 and 2000. As a result,
-    two such conditions joined with AND have to be met by the same value, a known limit (#179, docs/limitations.md).
-    The negated text can't be written there: it would have to say that each value is at least 1024 or 0, and "all"
-    applies to one comparison, not to an OR of two. SecOpsBackend._field_written refuses it before calling text().
+    two such conditions joined with AND have to be met by the same value, a known limit (#179, docs/limitations.md). A
+    UDM search tests each comparison by itself, so there the text does match such an event, another known limit.
+    The negated text can't be written on such a field in either format: it would have to say that each value is at least
+    1024 or 0, and "all" applies to one comparison, not to an OR of two. SecOpsBackend._field_written refuses it before
+    calling text().
 
     comparisons has the operator and the number of each comparison.
     """
@@ -489,33 +569,42 @@ class _FunctionCall:
     in both formats. not_token is the backend's NOT keyword.
 
     On a repeated field in YARA-L the call has "any" in front of the field name (see _Field), so it is true when some
-    value is in the range, and with NOT, when none is.
+    value is in the range, and with NOT, when none is. In a UDM search the call is tested on one value at a time, with
+    NOT and with "any" too (#55), so there a negated |cidr condition on a repeated field is written without the call, as
+    all field != /pattern/ (#199). excluded has the field and the network for that, and is None everywhere else. See
+    _network_pattern for the spellings of an address that the pattern reads.
     """
 
     call: str
     not_token: str
+    excluded: tuple[_Field, IPv4Network | IPv6Network] | None = None
 
     def text(self, negated: bool) -> str:
+        if negated and self.excluded is not None:
+            field, network = self.excluded
+            pattern = _regex_literal(_network_pattern(network))
+            return _Comparison(field, "=", pattern, nocase=isinstance(network, IPv6Network)).text(True)
         return f"({self.not_token} {self.call})" if negated else self.call
 
 
 @dataclass(frozen=True)
 class _AnyMember:
-    """A condition on a grouped alias in YARA-L, written as the same condition on each of the alias's member fields.
+    """A condition on a grouped alias, written as the same condition on each of the alias's member fields.
 
     UDM search searches every member field of a grouped alias such as hash or user, but a YARA-L rule has no such
     field (#145): on a tenant $event1.hash doesn't compile, and $event1.grouped.hash compiles but finds no events
-    (#55, G8 and G9). parts are the member conditions, each written by _field_condition for its member.
+    (#55, G8 and G9). In a search the members are written only for a condition that says that no member matches or that
+    none is set, because != on an alias is tested on one value at a time and "all" isn't accepted with one (#199, see
+    SecOpsBackend._member_fields). parts are the member conditions, each written by _field_condition for its member.
 
     - every is false for a condition that holds when any member matches: positive (p1 OR p2 ...) in its own
       parentheses; negated p1' AND p2' ... without them, as a negated _AnyOf is written. In UDM search,
-      hash = "<sha256>" nocase finds the same events as an OR of its sha256 members (#55, U2), and user != "A" finds
-      events where no member equals A (U3).
+      hash = "<sha256>" nocase finds the same events as an OR of its sha256 members (#55, U2).
     - every is true for null, an empty string and exists: false, which hold when no member is set: positive
       (p1 AND p2 ...), negated (p1' OR p2' ...), both in their own parentheses. In UDM search hostname = "" finds
       events where every member is empty, and hostname != "" events where some member is set (#55, M2).
 
-    Each part decides for itself whether it needs "all" or "any" (_Field), because the members of one alias differ:
+    Each part decides for itself whether it gets "all" or "any" (_Field), because the members of one alias differ:
     principal.ip can hold several values and principal.artifact.ip one.
 
     None of these texts has an OR outside parentheses.
@@ -742,16 +831,19 @@ class SecOpsBackend(TextQueryBackend):
       = "" and != "", on an enum field = and != of its first name, and on a numeric field = 0 and != 0), a
       condition on a bool field with the opposite literal (= true and = false), a comparison that also needs
       field != 0 (an _AllOf) by De Morgan's law as the opposite comparisons joined with OR, a negated |cidr value
-      as (NOT net.ip_in_range_cidr(...)), and a negated value list on a string field as one != regex per value,
+      as (NOT net.ip_in_range_cidr(...)), or in a UDM search on a field that can hold several values as != with a
+      pattern (#199), and a negated value list on a string field as one != regex per value,
       joined with AND (an OR of values written value by value, as on an enum, numeric or bool field, is an AND of
       its negated values instead). A condition with no opposite form can't be written.
-    - In YARA-L, a condition on a field that can hold several values in one event has "any" in front of the field name
-      (any $event1.target.ip = "A"), so that different values can meet a rule's conditions (#179), and a negated one
-      "all" (all $event1.target.ip != "A"), so that no value may match. A |cidr value has "any" inside the call, negated
-      or not. null, an empty string and exists: false have "all" without a negation, because they mean that no value
-      is set (#75, see _Field and _is_repeated). A comparison that also needs field != 0 has neither word, because one
-      value must meet both parts, and a negated one can't be written on such a field and is refused. The default format
-      has neither word: in UDM search != on such a field means that no value matches (#55).
+    - A negated condition on a field that can hold several values in one event has "all" in front of the field name
+      (all target.ip != "A"), so that no value may match (#75, #199). null, an empty string and exists: false have
+      "all" without a negation, because they mean that no value is set (see _Field and _is_repeated). In YARA-L the
+      other conditions have "any" (any $event1.target.ip = "A"), so that different values can meet a rule's conditions
+      (#179), and a |cidr value has "any" inside the call, negated or not. A UDM search tests each condition by itself,
+      so there "any" isn't written. A comparison that also needs field != 0 has neither word, because one value must
+      meet both parts, and a negated one can't be written on such a field and is refused.
+    - A grouped alias such as ip or user is written as its member fields (_AnyMember): in YARA-L always (#145), and in
+      a UDM search when the condition says that no member matches or that none is set (#199).
     - A field reference (|fieldref) is written as a comparison of the two fields, with conditions that keep a field
       that isn't set from counting as equal (#118, see _FieldComparison). Both must be text fields that hold one value,
       they must be two different UDM fields, and |contains, |startswith and |endswith are refused with it (see
@@ -1480,7 +1572,7 @@ class SecOpsBackend(TextQueryBackend):
         about the negation, and this method writes it with the opposite operator (for an _AnyOf, != joined with AND; for
         an _AllOf, the opposite of each comparison joined with OR; for a _FieldComparison, that and a condition for
         each field that isn't set), a _BoolComparison with the opposite literal, or a function call with NOT in front of
-        it. On a repeated field in YARA-L those texts also have "all" or "any" (see _Field), and a negated _AllOf is
+        it. On a repeated field those texts also have "all", or in YARA-L "any" (see _Field), and a negated _AllOf is
         refused. None of those texts has an OR outside parentheses.
         A query expression (text a pipeline supplies) is written as it is when positive, and the backend can't tell
         whether it has an OR outside parentheses. A negated one is written only when it is a data table or reference
@@ -1488,7 +1580,8 @@ class SecOpsBackend(TextQueryBackend):
         this way raises SigmaFeatureNotSupportedByBackendError instead of being written without its negation.
 
         In YARA-L a grouped alias (such as $event1.hash) is written as an _AnyMember of the same condition on each of
-        its member fields (_member_condition, #145). The condition is first written for the alias itself, so a value
+        its member fields (_member_condition, #145), and in a UDM search too when no member may match
+        (_no_member_may_match, #199). The condition is first written for the alias itself, so a value
         the backend rejects is rejected with the alias's name, in both output formats.
 
         An expansion (|windash, |base64offset) stands for an OR of its values. Positive, it is written as that OR,
@@ -1517,7 +1610,7 @@ class SecOpsBackend(TextQueryBackend):
         # builds during conversion, such as one value of a windash expansion, has no "source" attribute.
         self._check_field_name(cond.field, source=source)
         condition = self._field_condition(cond, state)
-        members = self._member_fields(cond.field, cond.value)
+        members = self._member_fields(cond.field, cond.value, self._no_member_may_match(cond.value, negated))
         if members is not None:
             condition = self._member_condition(cond, state, members)
         if isinstance(
@@ -1603,7 +1696,7 @@ class SecOpsBackend(TextQueryBackend):
         cond: ConditionFieldEqualsValueExpression,
         condition: _Comparison | _BoolComparison | _AnyOf | _AllOf | _FieldComparison | _FunctionCall | _AnyMember,
     ) -> None:
-        """Refuse a negated condition that YARA-L can't express on a repeated field: an _AllOf (see there).
+        """Refuse a negated condition that SecOps can't express on a repeated field: an _AllOf (see there).
 
         The error names the field as the rule's condition does, so a grouped alias and not its member.
         """
@@ -1611,26 +1704,31 @@ class SecOpsBackend(TextQueryBackend):
         if any(isinstance(part, _AllOf) and part.field.repeated for part in parts):
             comparison = cast(SigmaCompareExpression, cond.value)
             raise SigmaFeatureNotSupportedByBackendError(
-                f"The comparison |{comparison.op.name.lower()}: {comparison.number} can't be negated in a YARA-L rule "
-                f"on the field {strip_event_variable(cond.field)!r}, which can hold several values: its range includes "
-                "0, the value SecOps reads for a field that isn't set, and YARA-L can't say that every value is either "
-                "outside the range or 0",
+                f"The comparison |{comparison.op.name.lower()}: {comparison.number} can't be negated on the "
+                f"field {strip_event_variable(cond.field)!r}, which can hold several values: its range includes 0, the "
+                "value SecOps reads for a field that isn't set, and a SecOps query can't say that every value is "
+                "either outside the range or 0",
                 source=getattr(cond, "source", None),
             )
 
     def _is_repeated(self, field: str) -> bool:
         """Whether a condition on this field name needs "all" or "any" to be about its whole list (see _Field).
 
-        True only for a name with the event variable $event1. in front, which the yara_l pipeline adds, whose UDM field
-        can hold several values in one event (is_repeated in field_types.py). A name without it is written in a UDM
-        search, where the backend writes neither word. A grouped alias gives False: each of its members is asked about
-        by itself. In a correlation rule the name still has $event1. here; _field_text replaces it afterwards.
+        True for a UDM field that can hold several values in one event (is_repeated in field_types.py), in both output
+        formats; in YARA-L the name has the event variable $event1. in front. A grouped alias gives False: each of its
+        members is asked about by itself. In a correlation rule the name still has $event1. here; _field_text replaces
+        it afterwards.
         """
-        return field.startswith(EVENT_VARIABLE_PREFIX) and is_repeated(strip_event_variable(field), self.udm_schema)
+        return is_repeated(strip_event_variable(field), self.udm_schema)
 
     def _field_of(self, field: str) -> _Field:
-        """The checked text of a field name for a condition, with whether it needs "all" or "any" (_is_repeated)."""
-        return _Field(self.escape_and_quote_field(field), self._is_repeated(field))
+        """The checked text of a field name for a condition, with what _Field needs to choose "all" or "any"."""
+        return _Field(self.escape_and_quote_field(field), self._is_repeated(field), self._in_search(field))
+
+    @staticmethod
+    def _in_search(field: str) -> bool:
+        """Whether the name is written in a UDM search: in a YARA-L rule the yara_l pipeline put $event1. in front."""
+        return not field.startswith(EVENT_VARIABLE_PREFIX)
 
     def _grouped_alias(self, field: str) -> str | None:
         """The grouped alias a field name stands for, without the event variable, or None for any other field.
@@ -1641,13 +1739,21 @@ class SecOpsBackend(TextQueryBackend):
         name = field.partition(".")[2] if field.startswith("$") else field
         return name if name in self.udm_schema["GroupedFields"] else None
 
-    def _member_fields(self, field: str, value: Any = None) -> tuple[str, ...] | None:
-        """The member fields a grouped alias stands for in a YARA-L rule, with the event variable in front, or None.
+    def _member_fields(
+        self, field: str, value: Any = None, no_member_may_match: bool = False
+    ) -> tuple[str, ...] | None:
+        """The member fields that a condition on a grouped alias is written with, or None to write the name as it is.
 
-        Only a name with an event variable in front ($event1.hash, which the yara_l pipeline writes) whose rest is a
-        key of the schema's GroupedFields has members; they are that key's list, in the schema's order. In the
-        default format a name has no event variable and the alias is written as it is: UDM search accepts it (#55,
-        U1), and a YARA-L rule doesn't (#145). Every other name gives None.
+        They are the alias's list in the schema's GroupedFields, in its order, each with the event variable that the
+        name has in front. This is the only place that decides whether an alias is written as its members:
+
+        - in a YARA-L rule ($event1.hash, which the yara_l pipeline writes), always: a rule has no field for an alias
+          (#145);
+        - in a UDM search, only when no_member_may_match is true (see _no_member_may_match). There alias != "A" also
+          finds an event in which one member is A and another isn't, and SecOps doesn't accept "all" with an alias
+          (#55, #199). For any other condition the search has the alias, which UDM search accepts (#55, U1).
+
+        A name that isn't an alias gives None.
 
         For the alias hash, a value whose algorithm _hash_value_algorithm finds goes only to the members for that
         algorithm: those whose name ends in .md5, .sha1 or .sha256. This assumes a digest of one algorithm is never
@@ -1655,15 +1761,35 @@ class SecOpsBackend(TextQueryBackend):
         algorithm no member has.
         """
         name = self._grouped_alias(field)
-        if name is None or not field.startswith("$"):
+        in_rule = field.startswith("$")
+        if name is None or not (in_rule or no_member_may_match):
             return None
-        variable = field.partition(".")[0]
+        variable = field.partition(".")[0] + "." if in_rule else ""
         members = self.udm_schema["GroupedFields"][name]
         if name == _HASH_ALIAS and value is not None:
             algorithm = self._hash_value_algorithm(value)
             routed = [member for member in members if member.rsplit(".", 1)[-1] == algorithm]
             members = routed or members
-        return tuple(f"{variable}.{member}" for member in members)
+        return tuple(variable + member for member in members)
+
+    @classmethod
+    def _no_member_may_match(cls, value: Any, negated: bool) -> bool:
+        """Whether a condition on a grouped alias says something about every member: that none matches, or none is set.
+
+        That is a negated condition, or null, an empty string and exists: false without a negation. Negated, those
+        three say that some member is set, which alias != "" already means in a UDM search (#55, M2). A query expression
+        is the pipeline's text, and _negated_lookup decides how a negated one is written.
+        """
+        return not isinstance(value, SigmaQueryExpression) and negated != cls._means_not_set(value)
+
+    @staticmethod
+    def _means_not_set(value: Any) -> bool:
+        """Whether a value asks that the field isn't set: null, an empty string or exists: false."""
+        return (
+            isinstance(value, SigmaNull)
+            or (isinstance(value, SigmaString) and not value.s)
+            or (isinstance(value, SigmaExists) and not value)
+        )
 
     @staticmethod
     def _hash_value_algorithm(value: Any) -> str | None:
@@ -1698,7 +1824,7 @@ class SecOpsBackend(TextQueryBackend):
         state: ConversionState,
         members: tuple[str, ...],
     ) -> _AnyMember | str:
-        """Write a condition on a grouped alias in YARA-L as the same condition on each member (see _AnyMember).
+        """Write a condition on a grouped alias as the same condition on each member (see _AnyMember).
 
         A query expression is text the backend can't take apart: each member's text is put in parentheses and they
         are joined with OR, ((t1) OR (t2)); _negated_lookup writes the negated form. Every other value gives an
@@ -1706,16 +1832,10 @@ class SecOpsBackend(TextQueryBackend):
         or raises), so a member whose type has a writer in _TYPED_WRITERS gets that writer. null, an empty string and
         exists: false hold when no member is set, and the others when any member matches (#55, M2).
         """
-        value = cond.value
         parts = [self._field_condition(self._member_cond(cond, member), state) for member in members]
-        if isinstance(value, SigmaQueryExpression):
+        if isinstance(cond.value, SigmaQueryExpression):
             return "(" + " OR ".join(f"({part})" for part in parts) + ")"
-        every = (
-            isinstance(value, SigmaNull)
-            or (isinstance(value, SigmaString) and not value.s)
-            or (isinstance(value, SigmaExists) and not value)
-        )
-        return _AnyMember(tuple(cast(Any, parts)), every)
+        return _AnyMember(tuple(cast(Any, parts)), self._means_not_set(cond.value))
 
     def _field_condition(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
@@ -1771,7 +1891,9 @@ class SecOpsBackend(TextQueryBackend):
                 SigmaRegularExpressionFlag.IGNORECASE in value.flags,
             )
         if isinstance(value, SigmaCIDRExpression):
-            return _FunctionCall(self.convert_condition_field_eq_val_cidr(cond, state), self.not_token)
+            call = self.convert_condition_field_eq_val_cidr(cond, state)
+            by_pattern = field.repeated and field.in_search
+            return _FunctionCall(call, self.not_token, (field, value.network) if by_pattern else None)
         if isinstance(value, SigmaCompareExpression):
             return _Comparison(field, self.compare_operators[value.op], str(value.number))
         if isinstance(value, SigmaNull):
@@ -1801,7 +1923,7 @@ class SecOpsBackend(TextQueryBackend):
         stands for one value:
 
         - nocase needs text, and how SecOps compares other kinds of fields with each other isn't known;
-        - a grouped alias such as user stands for several fields. In YARA-L this is asked about the alias before
+        - a grouped alias such as user stands for several fields. This is asked about the alias before
           _field_written turns to its members, so both output formats give the same error;
         - how SecOps compares a field that can hold several values with another field isn't known.
 
@@ -1954,14 +2076,14 @@ class SecOpsBackend(TextQueryBackend):
           (_refused_condition, #94);
         - on a grouped alias, in both formats, a value is the empty string. On an alias it means that no member is
           set (#55, M2), which "^$" in a regular expression doesn't say, so it is written as it is alone (#161);
-        - on a repeated field in YARA-L (_is_repeated), a value is the empty string. There too it means that no value is
+        - on a repeated field (_is_repeated), a value is the empty string. There too it means that no value is
           set, while "^$" matches when any one value is empty (#75);
-        - on a grouped alias in YARA-L (_member_fields), which _list_written writes member by member: a member has a
-          kind in _TYPED_WRITERS, for the same reason as above.
+        - on a grouped alias, which _list_written writes member by member in YARA-L and when negated: a member has a
+          kind in _TYPED_WRITERS, for the same reason as above. In the bundled schema none has.
 
         In every case the whole list is written value by value, not only the value that caused it. Otherwise it is one
-        list (one per member on an alias in YARA-L), which keeps a rule with a long list of hashes short, against the
-        length SecOps accepts (MAX_RULE_CHARACTERS).
+        list (one per member on an alias that is written as its members), which keeps a rule with a long list of hashes
+        short, against the length SecOps accepts (MAX_RULE_CHARACTERS).
 
         On a string field, or a grouped alias whose members are all strings, each number of a list that pySigma's
         version allows gets the checks a single number gets (_string_field_number_text), before any of the list is
@@ -1993,7 +2115,7 @@ class SecOpsBackend(TextQueryBackend):
             self._is_empty_string(arg.value) for arg in args
         ):
             return False
-        members = self._member_fields(field)
+        members = self._member_fields(field, no_member_may_match=True)
         if members is not None and any(self._typed_field_type(member) is not None for member in members):
             return False
         return self._typed_field_type(field) is None
@@ -2716,19 +2838,19 @@ class SecOpsBackend(TextQueryBackend):
     def _list_written(self, cond: ConditionOR | ConditionAND, state: ConversionState, negated: bool) -> _Written:
         """Write a value list, or the opposite of one when negated is true.
 
-        On any field but a grouped alias in YARA-L, this is convert_condition_as_in_expression
+        On any field that isn't written as the members of a grouped alias, this is convert_condition_as_in_expression
         (field = /^a$|^b$/ nocase) or, negated, convert_condition_as_in_not_expression
         ((field != /^a$/ nocase AND field != /^b$/ nocase)). A list of |cased values has no nocase, on any field and
         in either form; decide_convert_condition_as_in_expression keeps a list that mixes |cased and other values
-        away from here (#29). On an alias in YARA-L (_member_fields), each member gets
-        a list of the values routed to it (on hash, a value with a known algorithm goes only to that algorithm's
+        away from here (#29). On an alias in YARA-L, or in a UDM search when negated (_member_fields), each member
+        gets a list of the values routed to it (on hash, a value with a known algorithm goes only to that algorithm's
         members; any other value goes to every member): positive, the members' lists joined with OR in parentheses,
         (m1 = /^a$|^b$/ nocase OR m2 = /^a$|^b$/ nocase); negated, the members' negated lists joined with AND. In
         each list every value is anchored and escaped as it is alone. None of these texts has an OR outside
         parentheses.
         """
         first = cast(ConditionFieldEqualsValueExpression, cond.args[0])
-        members = self._member_fields(first.field)
+        members = self._member_fields(first.field, no_member_may_match=negated)
         if members is None:
             if negated:
                 return _Written(self.convert_condition_as_in_not_expression(cond, state), "NOT", False)
@@ -2737,7 +2859,7 @@ class SecOpsBackend(TextQueryBackend):
         args = cast(list[ConditionFieldEqualsValueExpression], cond.args)
         # Each member gets the values routed to it (for hash, by algorithm, see _member_fields); a member no value
         # is routed to is left out.
-        routed = [set(self._member_fields(arg.field, arg.value) or members) for arg in args]
+        routed = [set(self._member_fields(arg.field, arg.value, negated) or members) for arg in args]
         pairs = list(zip(args, routed, strict=True))
         lists = [
             type(cond)([self._member_cond(arg, member) for arg, targets in pairs if member in targets])
@@ -2808,7 +2930,8 @@ class SecOpsBackend(TextQueryBackend):
         network with an IPv6 scope ID is rejected. Python's ipaddress module
         accepts almost any text after the "%" of a scope ID and keeps it in str(network), so
         the scope ID could close the template's quotes. Other networks are written as digits,
-        hex digits, ".", ":" and "/".
+        hex digits, ".", ":" and "/". _field_condition calls this before it hands the network to
+        _FunctionCall, so a pattern (_network_pattern) is only made from a network that passed.
         """
         cidr = cast(SigmaCIDRExpression, cond.value)
         source = getattr(cond, "source", None)
@@ -2820,7 +2943,7 @@ class SecOpsBackend(TextQueryBackend):
                 "write into a query",
                 source=source,
             )
-        field = _Field(self._field_text(cond.field), self._is_repeated(cond.field))
+        field = _Field(self._field_text(cond.field), self._is_repeated(cond.field), self._in_search(cond.field))
         return self.cidr_expression.format(field=field.modified("any"), value=str(cidr.network))
 
     _KEYWORD_ERROR: ClassVar[str] = (
@@ -2912,8 +3035,8 @@ class SecOpsBackend(TextQueryBackend):
 
         Overridden since UDM doesn't support IN operator - we use eq_token with regex.
         We also separate each expression with AND instead of using | regex in one expression. A |cased value is
-        written without nocase (#29). On a repeated field in YARA-L each comparison has "all" in front of the field
-        name, so that no value of the field may match any value of the list (#75, see _Field).
+        written without nocase (#29). On a repeated field each comparison has "all" in front of the field
+        name, so that no value of the field may match any value of the list (#75, #199, see _Field).
         """
         # Check here, before any value is written (see the in-list method).
         first_arg = cast(ConditionFieldEqualsValueExpression, cond.args[0])

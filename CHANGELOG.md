@@ -169,8 +169,8 @@ by AttackIQ as `pysigma-backend-secops`.
   every regular expression character escaped. So `Image|endswith: ['\a.exe', '\b.exe']` is
   `/\\a\.exe$|\\b\.exe$/ nocase`, which doesn't match `C:\a.exe.bak`; `Image: ['a.exe', 'b.exe']` is
   `/^a\.exe$|^b\.exe$/ nocase`, in which `.` is only a dot; and `EventID: [4624, 4625]` is `/^4624$|^4625$/ nocase`,
-  which doesn't match `14624`. An empty string in a list is `^$`. A negated list is one `!=` per value, each written the
-  same way.
+  which doesn't match `14624`. An empty string in a list is `^$`, except on a field that can hold several values, where
+  it gets a condition of its own (#75, #199). A negated list is one `!=` per value, each written the same way.
 - A value of only `*` (`'*'`, `'**'`, `|contains: ''`) means that the field is set, on every field a condition can use
   and in both output formats ([#187](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/187)). It is
   written like `|exists: true`, for example `principal.hostname != ""` or `target.port != 0`, and under `not` as
@@ -184,8 +184,8 @@ by AttackIQ as `pysigma-backend-secops`.
   `target.process.command_line = "Abc" OR target.process.command_line = "Def" nocase`.
 - An empty value in a list on a grouped field means that no member is set, as it does alone, in both formats
   ([#161](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/161)). 1.0.0 wrote
-  `hostname: ['', 'b']` as `hostname = /|b/ nocase`, which matches any host name. It is now
-  `(hostname = "" nocase OR hostname = "b" nocase)`, and in YARA-L both conditions are written for
+  `hostname: ['', 'b']` as `hostname = /|b/ nocase`, which matches any host name. Each value is now a condition of its
+  own: `= ""` for each member field, joined with AND, or `hostname = "b" nocase`, which in YARA-L is also written for
   each member field.
 - Timestamp modifiers (`|minute`, `|hour`, `|day`, `|week`, `|month` and `|year`) raise
   `SigmaFeatureNotSupportedByBackendError` in UDM search and YARA-L, also in lists, under `not` and in comparisons
@@ -200,10 +200,13 @@ by AttackIQ as `pysigma-backend-secops`.
   `user`) is written as its member fields, because a rule has no field for the alias: `$event1.hash` doesn't compile
   ([#145](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/145)). A condition matches when any
   member matches, joined with OR; a negated one is an AND of the negated member conditions; `null`, `''` and
-  `|exists: false` need every member empty, as UDM search treats the alias. A value list written as one
+  `|exists: false` need every member empty. A value list written as one
   regular expression is written once per member, each value anchored and escaped as it is alone (#18, #28). Some lists,
   such as one with an empty value (#161) or one that mixes `|cased` and other values (#29), are written value by value
-  instead. The `default` format keeps the alias, which UDM search accepts. See
+  instead. The `default` format keeps the grouped field where any member may match (`user = "a" nocase`), and also
+  writes the member fields where none may match or none may be set, because `user != "a"` finds an event in which only
+  some members differ, and SecOps doesn't accept `all` with a grouped field
+  ([#199](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/199)). See
   [Grouped fields](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/grouped-fields.md).
 - `grouped.<alias>` (for example `grouped.hash` in a rule's detection or `fields`) is read as the grouped field
   `<alias>` in both formats, because SecOps accepts `grouped.hash` but finds no events with it
@@ -227,11 +230,11 @@ by AttackIQ as `pysigma-backend-secops`.
   SHA-512, write the UDM field that the log source's parser fills, such as `principal.process.file.sha512`, or map
   `sha512` to it with a pipeline of your own, as
   [Field values](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-values.md#sha-512)
-  shows. In YARA-L a hash is compared only with the members for its algorithm (from its prefix, or from its length when
-  it is 32, 40 or 64 hex digits without wildcards), and with all 13 members otherwise. After a conversion to the
-  default format, `to_dict()` saves a value whose prefix named MD5, SHA1 or SHA256 with that prefix
-  (`hash|contains: '*MD5=abc*'`), so a YARA-L rule made from the saved rule searches the same fields. Convert the saved
-  rule with `secops_udm`, which removes the prefix
+  shows. In YARA-L, and in a search that excludes it (#199), a hash is compared only with the members for its algorithm
+  (from its prefix, or from its length when it is 32, 40 or 64 hex digits without wildcards), and with all 13 members
+  otherwise. After a conversion to the default format, `to_dict()` saves a value whose prefix named MD5, SHA1 or SHA256
+  with that prefix (`hash|contains: '*MD5=abc*'`), so a YARA-L rule made from the saved rule searches the same fields.
+  Convert the saved rule with `secops_udm`, which removes the prefix
   ([#191](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/191)). A `|re` pattern on a hash field
   is a regular expression; 1.0.0 matched it as plain text
   ([#87](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/87)). A number, `null` or `|exists` on a
@@ -264,29 +267,32 @@ by AttackIQ as `pysigma-backend-secops`.
   `|base64offset` value becomes an AND of its negated values. Each negated condition is then written with the
   opposite operator (`=` and `!=`, `<` and `>=`, `>` and `<=`; for `|exists` and `null`, `= ""` and `!= ""`, or on an
   enum field `=` and `!=` of its first name), and a negated `|cidr` value as
-  `(NOT net.ip_in_range_cidr(field, "..."))`. A negated query expression (the text a placeholder pipeline puts in for
-  `|expand`) raises `SigmaFeatureNotSupportedByBackendError`, because the backend has no way to write
-  its opposite. A keyword (a value without a field name) of any value type other than a query expression, including
-  one with `|windash`, `|lt`, `|fieldref` or `null`, raises `SigmaFeatureNotSupportedByBackendError` with one message,
-  negated or not. Every feature the backend can't express (keywords, some field references, a negated query
-  expression, a negated `EventType`, some correlation rules and the like) is reported as a
-  `SigmaFeatureNotSupportedByBackendError` with the rule's file named once in the message, so sigma-cli's `-s` option
-  skips the rule and converts the rest
+  `(NOT net.ip_in_range_cidr(field, "..."))`, except in a UDM search on a field that can hold several values. A negated
+  query expression (the text a placeholder pipeline puts in for `|expand`) raises
+  `SigmaFeatureNotSupportedByBackendError`, because the backend has no way to write its opposite. A keyword (a value
+  without a field name) of any value type other than a query expression, including one with `|windash`, `|lt`,
+  `|fieldref` or `null`, raises `SigmaFeatureNotSupportedByBackendError` with one message, negated or not. Every feature
+  the backend can't express (keywords, some field references, a negated query expression, a negated `EventType`, some
+  correlation rules and the like) is reported as a `SigmaFeatureNotSupportedByBackendError` with the rule's file named
+  once in the message, so sigma-cli's `-s` option skips the rule and converts the rest
   ([#136](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/136),
   [#151](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/151)).
   A condition that a pipeline removes (for example with pySigma's `DropDetectionItemTransformation`) is left out of
   the query whether or not it is negated, as pySigma's base backend does, and so is an `and` or `or` whose
   conditions were all removed. A SecOps tenant accepts `NOT` in front of `net.ip_in_range_cidr(...)` in UDM search
-  and YARA-L ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). In YARA-L, a condition on
-  a field that can hold several values, such as `target.ip`, is written with `any`
-  (`any $event1.target.ip = "10.0.0.1" nocase`), so different values can meet the conditions of a rule, and a negated
-  one with `all` (`all $event1.target.ip != "10.0.0.1" nocase`), so no value may match. A `|cidr` value is
-  `net.ip_in_range_cidr(any $event1.target.ip, "...")`, with `NOT` in front when negated, and `null`, an empty string
-  and `|exists: false` are `all $event1.target.ip = ""`. An empty string in a value list gets a condition of its own
-  there. A comparison that also adds `field != 0`, such as `|lt: 5` on a numeric field, has neither word, and with
-  `not` it is an error on such a field, because YARA-L can't express it
+  and YARA-L ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)). A negated condition on a
+  field that can hold several values, such as `target.ip`, is written with `all` in both formats
+  (`all target.ip != "10.0.0.1" nocase`), so no value may match, and `null`, an empty string and `|exists: false` are
+  `all target.ip = ""`. In a UDM search, a negated `|cidr` value on such a field is a regular expression for the
+  addresses in the range: `all target.ip != /^10\./` for `10.0.0.0/8`. In YARA-L, the other conditions on such a field
+  are written with `any` (`any $event1.target.ip = "10.0.0.1" nocase`), so different values can meet the conditions of a
+  rule, and a `|cidr` value is `net.ip_in_range_cidr(any $event1.target.ip, "...")`, with `NOT` in front when negated. A
+  comparison that also adds `field != 0`, such as `|lt: 5` on a numeric field, has neither word, and with `not` it is an
+  error on such a field, because SecOps can't express it
   ([#75](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/75),
-  [#179](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/179)).
+  [#179](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/179),
+  [#199](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/199)). See
+  [Fields that can hold several values](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/usage.md#fields-that-can-hold-several-values).
 - `|re` values no longer have every backslash doubled, so `\d+` is written as `/\d+/` instead of `/\\d+/`
   ([#27](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/27)). Each backslash pair is kept as
   written, and a backslash is added only before a `/` or `"` that isn't already escaped. A pattern with `\Q...\E`

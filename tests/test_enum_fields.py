@@ -51,7 +51,7 @@ YARA_L = (
 PROTOCOL = "network.ip_protocol"
 DIRECTION = "network.direction"
 # In front of a condition that is about every value of a field that can hold several (#75), and of one that some value
-# has to meet (#179): "all" and "any" in YARA-L, and nothing in the default format.
+# has to meet (#179): "all" and "any" in YARA-L, and "all" and nothing in the default format (#199).
 ALL, ANY = "<all>", "<any>"
 USER = 'principal.user.userid = "alice" nocase'
 
@@ -72,7 +72,7 @@ def _with_prefix(text: str, output_format: str) -> str:
 
 def _expected(query: str, output_format: str) -> str:
     for mark, word in ((ALL, "all "), (ANY, "any ")):
-        query = query.replace(mark, "" if output_format == "default" else word)
+        query = query.replace(mark, "" if output_format == "default" and mark == ANY else word)
     query = _with_prefix(query, output_format)
     if output_format == "default":
         return f'metadata.event_type = "NETWORK_CONNECTION" AND {query_line(query)}'

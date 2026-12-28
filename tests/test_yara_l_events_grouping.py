@@ -90,6 +90,9 @@ def _fields(text: str, output_format: str) -> str:
         # target.ip can hold several addresses. "any" makes the call about all of them, so NOT means that none is in the
         # network (#75, #179).
         text = text.replace("net.ip_in_range_cidr(IP", "net.ip_in_range_cidr(any IP")
+    else:
+        # A search has a pattern for a negated range on such a field (#199).
+        text = text.replace('(NOT net.ip_in_range_cidr(IP, "10.0.0.0/8"))', r"all IP != /^10\./")
     text = re.sub(r"\b(IMG|USER|PORT|IP|PROTO)\b", lambda match: prefix + FIELDS[match[1]], text)
     return text.replace("metadata.event_type", prefix + "metadata.event_type")
 

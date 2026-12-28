@@ -61,10 +61,6 @@ REPEATED_MEMBERS = frozenset(
         "about.user.userid",
     }
 )
-# Number and bool fields. What <, >= and so on, and = with a bool, mean for several values in a UDM search wasn't
-# checked on a tenant, so the default format's events have at most one value for these. For several values, NOT
-# net.ip_in_range_cidr(...) wasn't checked either: the evaluator assumes it means that no value is in the range.
-_UNSETTLED_IN_SEARCH = ("network.dns.questions.type", "security_result.verdict_info.pwn")
 
 
 def _is_text(field: str) -> bool:
@@ -102,7 +98,8 @@ def _item(rng: random.Random) -> tuple[str, Any]:
             ("|contains", lambda: rng.choice(["a", "b", ""])),
             ("|startswith", lambda: "a"),
             ("|windash", lambda: "-a"),
-            # On an alias in a search, "^$" could mean one empty member, which the default format doesn't say.
+            # A pattern that matches empty text would match every event on an alias, most of whose members aren't set,
+            # while the alias in a search holds only the values that are.
             ("|re", lambda: rng.choice(["^a", "b$"] if field in ALIASES else ["^a", "b$", "^a?$"])),
             ("|re|i", lambda: "^a"),
         ]
@@ -142,17 +139,16 @@ def random_rule(rng: random.Random) -> dict[str, Any]:
 def random_event(rng: random.Random, output_format: str) -> Event:
     """An event with no, one or several values for each field.
 
-    In YARA-L a list can hold the zero value next to others: an entry of a repeated message without the field. What
-    "f = ''" means for such a list in a UDM search wasn't checked on a tenant, so the default format's events have none.
-    For the same reason a number and a bool field has at most one value there (_UNSETTLED_IN_SEARCH).
+    A list can hold the zero value next to others: an entry of a repeated message without the field. The number field's
+    lists have none in a search, because of the known limit of a comparison with an extra "!= 0" there
+    (docs/limitations.md): 0 meets "< 5" and another value meets "!= 0".
     """
     event: Event = {}
     for field, values in ONE_VALUE.items():
         event[field] = rng.choice([zero_value(field), *values])
     for field, values in SEVERAL_VALUES.items():
-        most = 1 if output_format == "default" and field in _UNSETTLED_IN_SEARCH else 3
-        zero = [zero_value(field)] if output_format == "yara_l" else []
-        event[field] = [rng.choice([*zero, *values]) for _ in range(rng.randint(0, most))]
+        zero = [] if output_format == "default" and field == "network.dns.questions.type" else [zero_value(field)]
+        event[field] = [rng.choice([*zero, *values]) for _ in range(rng.randint(0, 3))]
     for alias, members in ALIASES.items():
         set_members = rng.sample(members, 2)
         for member in members:
@@ -165,7 +161,8 @@ def random_event(rng: random.Random, output_format: str) -> Event:
             else:
                 event[member] = rng.choice(values) if count else ""
     if output_format == "default":
-        # A search on an alias looks at the values of all its members, and "" means that none is set (#55, U2, U3, M2).
+        # A search on an alias looks at the values of all its members, and != "" finds an event where one is set (#55,
+        # U2 and M2).
         for alias, members in ALIASES.items():
             found: list[Scalar] = []
             for member in members:
@@ -185,7 +182,7 @@ def compare_rule(rule: dict[str, Any], rng: random.Random, output_format: str, e
     """Convert one rule and test it on random events. Returns how it went.
 
     - "same": the rule and the query agree on every event;
-    - "refused": the negated comparison that YARA-L can't express on a repeated field.
+    - "refused": the negated comparison that SecOps can't express on a repeated field.
 
     Any difference raises AssertionError. In YARA-L so does a repeated field without "any" or "all", except the number
     field, whose comparisons with an extra "!= 0" have neither. All of those are ranges that start above 0, because the
@@ -196,10 +193,7 @@ def compare_rule(rule: dict[str, Any], rng: random.Random, output_format: str, e
     try:
         [converted] = SecOpsBackend(secops_udm_pipeline()).convert(collection, output_format)
     except SigmaFeatureNotSupportedByBackendError as error:
-        assert output_format == "yara_l" and "can't be negated in a YARA-L rule on the field" in str(error), (
-            rule,
-            error,
-        )
+        assert "can't be negated on the field 'network.dns.questions.type'" in str(error), (rule, error)
         return "refused"
     line = _line(converted, output_format)
     query = compile_query(line)

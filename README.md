@@ -119,7 +119,7 @@ Details are in these pages:
 - [Field mappings](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md): how the field mapping groups are chosen.
 - [Field values](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-values.md): how the backend converts the values of particular Sigma fields, one section per field.
 - [Correlation rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/correlation-rules.md): converting Sigma correlation rules to YARA-L, and what is refused.
-- [Grouped fields](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/grouped-fields.md): grouped fields such as `hash` and `user`, and how YARA-L writes them as their member fields.
+- [Grouped fields](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/grouped-fields.md): grouped fields such as `hash` and `user`, and when the backend writes them as their member fields.
 - [Map fields](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/map-fields.md): values found by a key, such as `additional.fields["key"]`, and how to map Sigma fields to them.
 - [Enum fields](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/enum-fields.md): fields that hold one name from a fixed list.
 - [Data table and reference list lookups](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/data-tables.md): lists kept outside the rule, written from a `|expand` placeholder, also under `not`.

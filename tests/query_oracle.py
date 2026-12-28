@@ -14,7 +14,7 @@ value, and "" when the event doesn't have the key (#111).
 A grouped alias (such as hash or user) stands for several member fields. The callers name the aliases they use and
 their members (`aliases`); events hold the members' values. On the Sigma side a condition on an alias holds when it
 holds for any member, except null, an empty string and exists: false, which hold when they hold for every member:
-the meaning UDM search gives an alias on a SecOps tenant (#55, U2, U3 and M2).
+the meaning UDM search gives a positive condition on an alias on a SecOps tenant (#55, U2 and M2).
 
 On the Sigma side a string made only of "*" means the same as exists: true (#187). A converted rule already has exists
 in its place, so only a tree parsed from an unconverted rule tests that.
@@ -36,8 +36,12 @@ it tells by the event variable:
   field: on a tenant (#55) `any ... = 0` finds events where a numeric list isn't set, but on events where a text list
   isn't set neither `any ... = /^/` nor `all ... != /^/` finds anything. So a test here doesn't show what SecOps does
   with a pattern that matches empty text on a text list that isn't set.
-- In a UDM search each condition is tested by itself: != means that no value matches (tenant, #55), and any other
-  condition matches when any value does. Only != and = were checked on a tenant.
+- In a UDM search a condition with "all" looks at the event's whole list too. Any other condition is tested on one value
+  at a time and holds when some value meets it, != included. Each condition is tested by itself, so two values can meet
+  two conditions, and NOT in front of a function call holds when some value makes the call false. That was seen on a
+  SecOps tenant for = and != and for net.ip_in_range_cidr (#55, #199), not for <, <=, > and >=. "any" is refused in a
+  search, because the backend never writes it there. So are NOT in front of anything but one condition, and "all" with
+  a grouped alias, which SecOps doesn't accept.
 
 A comparison of two text fields (|fieldref, #118) is about fields that hold one value. On the Sigma side a field that
 isn't set equals nothing. On the query side an unset field reads as "". So `a = b` holds here when both are unset, and
@@ -194,6 +198,11 @@ def _sigma_string_matches(value: SigmaString, text: str, cased: bool) -> bool:
 Aliases = dict[str, tuple[str, ...]]
 
 EVENT_VARIABLE = "$event1."
+
+# The names that stand for several fields in a UDM search.
+GROUPED_ALIASES = frozenset(
+    {"domain", "email", "file_path", "hash", "hostname", "ip", "namespace", "process_id", "user"}
+)
 
 
 def _is_only_stars(value: object) -> bool:
@@ -363,8 +372,10 @@ def _tokens(query: str, variable: str) -> tuple[list[re.Match[str]], bool]:
     if len(with_variable) > 1:
         raise UnsupportedQuery(f"Some fields have an event variable and some don't in {query!r}")
     in_rule = True in with_variable
-    if not in_rule and any(token["m"] or token["cm"] for token in tokens):
-        raise UnsupportedQuery(f'The backend writes no "any" or "all" in a UDM search: {query!r}')
+    if not in_rule and any("any" in (token["m"], token["cm"]) for token in tokens):
+        raise UnsupportedQuery(f'The backend writes no "any" in a UDM search: {query!r}')
+    if any(token["m"] == "all" and token["f"] in GROUPED_ALIASES for token in tokens):
+        raise UnsupportedQuery(f'SecOps doesn\'t accept "all" with a grouped alias: {query!r}')
     return tokens, in_rule
 
 
@@ -387,8 +398,13 @@ def _field_comparison(match: re.Match[str], unset_differs: bool) -> _Node:
     return _Node(test, frozenset(names))
 
 
-def _condition(match: re.Match[str], in_rule: bool, unset_is_empty: bool, unset_differs: bool) -> _Node:
-    """One condition. unset_is_empty and unset_differs are as for compile_query."""
+def _condition(
+    match: re.Match[str], in_rule: bool, unset_is_empty: bool, unset_differs: bool, negated: bool = False
+) -> _Node:
+    """One condition. unset_is_empty and unset_differs are as for compile_query.
+
+    negated is for a search only: NOT in front of the condition, which is about each value and not about the list.
+    """
     if match["other"]:
         return _field_comparison(match, unset_differs)
     name = _without_variable(match["cf"] or match["f"])
@@ -399,8 +415,7 @@ def _condition(match: re.Match[str], in_rule: bool, unset_is_empty: bool, unset_
         return (all if modifier == "all" else any)(_compare(match, value) for value in values)
 
     def in_search(copy: Event, original: Event) -> bool:
-        # "No value matches" for !=, which "some value doesn't match" isn't.
-        return (all if match["op"] == "!=" else any)(_compare(match, value) for value in values_of(name, original))
+        return any(_compare(match, value) is not negated for value in values_of(name, original))
 
     def one_value(copy: Event, original: Event) -> bool:
         held = copy[name]
@@ -508,6 +523,11 @@ def compile_query(
         token = peek()
         if token is not None and token["kw"] == "NOT":
             take()
+            if not in_rule:
+                atom = take()
+                if atom["kw"] or atom["lp"] or atom["rp"] or atom["m"] or atom["other"]:
+                    raise UnsupportedQuery(f"The backend writes NOT only in front of a function call: {query!r}")
+                return _condition(atom, in_rule, unset_is_empty, unset_differs, negated=True)
             inner = parse_not()
             return _Node(lambda copy, event: not inner.test(copy, event), inner.bare)
         if token is not None and token["lp"]:

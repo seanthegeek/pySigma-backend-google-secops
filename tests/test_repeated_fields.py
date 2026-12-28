@@ -1,4 +1,4 @@
-"""Conditions on fields that can hold several values in one event, in YARA-L (#75, #179).
+"""Conditions on fields that can hold several values in one event (#75, #179, #199).
 
 A UDM field is one when Google's UDM field list marks it, or any part of its name, "repeated": target.ip, and
 network.dns.questions.name, because an event can have several questions. In a YARA-L rule, one value of such a field has
@@ -6,7 +6,8 @@ to meet every condition on it, and $event1.target.ip != "A" also finds an event 
 a condition holds when some value meets it, and "not" means that none does. So the backend writes "any" in front of the
 field name, which looks at the whole list, and for a negated condition "all"
 (https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields). null has "all" without "not", because it means
-that no value is set. The default format has neither word.
+that no value is set. A UDM search tests each condition by itself, on one value at a time, so there the default format
+writes "all" too, but not "any" (#199). tests/test_search_exclusions.py has more searches, with the grouped aliases.
 
 The expected text is written out here, and the queries are also compared with the rules' meaning on events that hold
 lists (tests/query_oracle.py), for the rules below and for random ones (tests/random_rules.py).
@@ -48,6 +49,7 @@ from tests.correlation_helpers import collection, correlation, expected_rule, ne
 from tests.query_oracle import Event, Scalar, UnsupportedQuery, compile_query, disagreements, query_line, sigma_matches
 from tests.random_rules import ALIASES, compare_many
 from tests.repeated_fields import REPEATED as REPEATED_FIELDS
+from tests.repeated_fields import search_text
 from tests.yara_l_checker import rule_problems
 
 RULE = """
@@ -141,11 +143,14 @@ def test_a_text_field(shape: str, field: str):
 
 
 @pytest.mark.parametrize("shape", TEXT_SHAPES)
-def test_the_default_format_never_has_all_or_any(shape: str):
+@pytest.mark.parametrize("field", [REPEATED, IN_A_REPEATED_MESSAGE, BOTH, ONE_VALUE])
+def test_a_text_field_in_a_search_has_all_and_never_any(field: str, shape: str):
     sel, positive, negated = TEXT_SHAPES[shape]
-    for condition, text in (("sel", positive), ("not sel", negated)):
-        expected = text.format(f=REPEATED, a="", y="")
-        assert _convert(sel.format(f=REPEATED), condition, "default") == expected
+    if shape == "cidr" and field != ONE_VALUE:
+        negated = r"{a}{f} != /^10\./"
+    for condition, text in (("sel", positive), ("not sel", negated), ("not not sel", positive)):
+        expected = text.format(f=field, a="all " if field != ONE_VALUE else "", y="")
+        assert _convert(sel.format(f=field), condition, "default") == expected
 
 
 @pytest.mark.parametrize("field", [REPEATED, ONE_VALUE])
@@ -157,11 +162,13 @@ def test_a_list_with_an_empty_string(field: str):
     if field == REPEATED:
         assert _convert(sel) == _rule_text(f'(all {f} = "" nocase OR any {f} = "a" nocase)')
         assert _convert(sel, "not sel") == _rule_text(f'any {f} != "" nocase AND all {f} != "a" nocase')
+        assert _convert(sel, "sel", "default") == f'(all {field} = "" nocase OR {field} = "a" nocase)'
+        assert _convert(sel, "not sel", "default") == f'{field} != "" nocase AND all {field} != "a" nocase'
     else:
         assert _convert(sel) == _rule_text(f"{f} = /^$|^a$/ nocase")
         assert _convert(sel, "not sel") == _rule_text(f"({f} != /^$/ nocase AND {f} != /^a$/ nocase)")
-    assert _convert(sel, "sel", "default") == f"{field} = /^$|^a$/ nocase"
-    assert _convert(sel, "not sel", "default") == f"({field} != /^$/ nocase AND {field} != /^a$/ nocase)"
+        assert _convert(sel, "sel", "default") == f"{field} = /^$|^a$/ nocase"
+        assert _convert(sel, "not sel", "default") == f"({field} != /^$/ nocase AND {field} != /^a$/ nocase)"
 
 
 ENUM, ONE_ENUM = "security_result.action", "network.ip_protocol"
@@ -226,8 +233,7 @@ def test_an_enum_a_number_and_a_bool_field(sel: str, positive: str, negated: str
         converted = _convert(sel, condition)
         assert converted == _rule_text(text.replace("{f}", field))
         assert rule_problems(converted) == []
-        default = text.replace("{f}", field).replace("$event1.", "").replace("all ", "").replace("any ", "")
-        assert _convert(sel, condition, "default") == default
+        assert _convert(sel, condition, "default") == search_text(text.replace("{f}", field))
 
 
 IP_MEMBERS = {  # The members of the alias ip in the schema's order, and whether each can hold several values.
@@ -302,12 +308,13 @@ def test_a_condition_on_one_field_doesnt_change_the_next():
 
 def _refusal(field: str, comparison: str) -> str:
     return (
-        f"The comparison |{comparison} can't be negated in a YARA-L rule on the field {field!r}, which can hold "
-        "several values: its range includes 0, the value SecOps reads for a field that isn't set, and YARA-L can't say "
-        "that every value is either outside the range or 0"
+        f"The comparison |{comparison} can't be negated on the field {field!r}, which can hold "
+        "several values: its range includes 0, the value SecOps reads for a field that isn't set, and a SecOps query "
+        "can't say that every value is either outside the range or 0"
     )
 
 
+@pytest.mark.parametrize("output_format", ["default", "yara_l"])
 @pytest.mark.parametrize(
     ("sel", "condition", "comparison"),
     [
@@ -320,9 +327,11 @@ def _refusal(field: str, comparison: str) -> str:
         ("security_result.risk_score|gte: 0", "not sel", "gte: 0"),
     ],
 )
-def test_a_negated_comparison_that_also_needs_not_0_is_refused(sel: str, condition: str, comparison: str):
+def test_a_negated_comparison_that_also_needs_not_0_is_refused(
+    sel: str, condition: str, comparison: str, output_format: str
+):
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
-        _convert(sel, condition)
+        _convert(sel, condition, output_format)
     assert str(error.value) == _refusal(sel.partition("|")[0], comparison)
 
 
@@ -331,9 +340,8 @@ def test_a_comparison_that_also_needs_not_0_is_written_when_it_isnt_negated():
     f = f"$event1.{NUMBER}"
     for condition in ("sel", "not not sel"):
         assert _convert(f"{NUMBER}|lt: 5", condition) == _rule_text(f"({f} < 5 AND {f} != 0)")
+        assert _convert(f"{NUMBER}|lt: 5", condition, "default") == f"({NUMBER} < 5 AND {NUMBER} != 0)"
     assert _convert(f"{NUMBER}|lt: [5, 6]") == _rule_text(f"(({f} < 5 AND {f} != 0) OR ({f} < 6 AND {f} != 0))")
-    # The default format has no such limit.
-    assert _convert(f"{NUMBER}|lt: 5", "not sel", "default") == f"({NUMBER} >= 5 OR {NUMBER} = 0)"
 
 
 def test_the_refusal_names_the_rule_file_and_is_collected(tmp_path: Path):
@@ -368,9 +376,10 @@ def test_the_refusal_names_an_alias_and_not_its_member():
     assert backend.convert(SigmaCollection.from_yaml(rules.format(condition="sel")), "yara_l") == [
         _rule_text(f"(({port} < 5 AND {port} != 0) OR ({number} < 5 AND {number} != 0))")
     ]
-    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
-        backend.convert(SigmaCollection.from_yaml(rules.format(condition="not sel")), "yara_l")
-    assert str(error.value) == _refusal("namespace", "lt: 5")
+    for output_format in ("yara_l", "default"):
+        with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
+            backend.convert(SigmaCollection.from_yaml(rules.format(condition="not sel")), output_format)
+        assert str(error.value) == _refusal("namespace", "lt: 5")
 
 
 def test_a_schema_without_repeated_fields_gives_neither_word():
@@ -778,24 +787,21 @@ def test_one_value_has_to_meet_two_such_comparisons():
 def test_random_rules_mean_what_their_queries_mean(output_format: str):
     # A larger run: python -c 'from tests.random_rules import compare_many; print(compare_many(7, 50000, "yara_l"))'
     counts = compare_many(75, 1500, output_format)
-    if output_format == "default":
-        assert counts == {"same": 1500}
-    else:
-        # compare_rule() raises for any difference. Only the negated comparison YARA-L can't express is left out.
-        assert set(counts) == {"same", "refused"} and counts["same"] > 1400
+    # compare_rule() raises for any difference. Only the negated comparison SecOps can't express is left out.
+    assert set(counts) == {"same", "refused"} and counts["same"] > 1400
 
 
 @pytest.mark.parametrize(
     ("query", "message"),
     [
-        ('all a.b = "x"', 'The backend writes no "any" or "all" in a UDM search: \'all a.b = "x"\''),
+        ('any a.b = "x"', 'The backend writes no "any" in a UDM search: \'any a.b = "x"\''),
         (
             '$event1.a.b = "x" AND c.d = "y"',
             'Some fields have an event variable and some don\'t in \'$event1.a.b = "x" AND c.d = "y"\'',
         ),
     ],
 )
-def test_the_evaluator_refuses_all_and_any_outside_a_rule(query: str, message: str):
+def test_the_evaluator_refuses_any_in_a_search_and_mixed_event_variables(query: str, message: str):
     with pytest.raises(UnsupportedQuery) as error:
         compile_query(query)
     assert str(error.value) == message
