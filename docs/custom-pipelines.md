@@ -16,7 +16,8 @@ conversion with another `-p`. You don't have to change this package.
 
 You don't need one when:
 
-- **Sysmon for Windows recorded the events.** Add the [`secops_sysmon` pipeline](sysmon.md).
+- **This package has a pipeline for the product that recorded the events.** Add that one, such as
+  [`secops_sysmon`](sysmon.md) for Sysmon for Windows. Write your own steps only for what it doesn't cover.
 - **Only one rule needs the change.** Write the UDM field in the rule itself, for example
   `target.process.file.full_path|endswith: '\cmd.exe'`. `secops_udm` leaves the names of UDM fields as they are.
 - **You only want to leave out the event type filter.** Use the [`prepend_metadata` option](usage.md#backend-options).
@@ -38,14 +39,20 @@ sigma-cli runs the pipelines in the order of their `priority`, lowest first, wha
 | Maps a Sigma field, or changes a value that `secops_udm` [converts](field-values.md) | below 20 | Sigma names, such as `CommandLine` |
 | Replaces a mapping of `secops_sysmon` | below 10 | Sigma names |
 | Adds a condition on a UDM field | any | |
-| Changes other values, or fills in a placeholder | any | Sigma names below 20, UDM names above |
+| Fills in an `expand` placeholder with values | below 10 | Sigma names |
+| Writes a [data table lookup](data-tables.md) for a placeholder | any | Sigma names below 20, UDM names above |
+| Changes other values | any | Sigma names below 20, UDM names above |
 
 - **The first mapping wins.** Once your step has renamed a field, `secops_udm` no longer finds its Sigma name, so it
   leaves yours in place.
 - **`secops_udm` checks every field name** against the UDM fields it knows, and a name that isn't one is an error. It
   can't check what a later step adds, so a typing mistake there ends up in the query.
-- **Never write `$event1.`** in front of a field. The `yara_l` output format adds it after all your steps, so one
-  pipeline works for both formats.
+- **Fill in values early.** `secops_sysmon` and `secops_udm` read some values, such as `EventID` and `Hashes`. A value
+  filled in after them can lose the event type filter or give a query that finds nothing, without an error.
+- **Never write `$event1.`** in front of a field in a step under `transformations:`. The `yara_l` output format adds it
+  after those steps, so one pipeline works for both formats. Steps under `postprocessing:` change the finished text,
+  where `$event1.` is already written, so a query template that names a field works for one format only. To add a
+  condition, use `add_condition`, as [below](#add-a-condition-to-every-query).
 
 ## Map a field
 
@@ -114,8 +121,8 @@ priority: 10
 transformations:
   - id: short_host_names
     type: replace_string
-    regex: '\.corp\.example\.com$'
-    replacement: ''
+    regex: '^([\w-]+)\.corp\.example\.com$'
+    replacement: '\1'
     field_name_conditions:
       - type: include_fields
         fields:
@@ -124,6 +131,11 @@ transformations:
 
 `field_name_conditions` limits the step to conditions on these fields. The names are Sigma names, because the step runs
 before `secops_udm`. With a priority above 20 they would be UDM names, here `target.hostname`.
+
+Let the regular expression match only what you mean to change. This one changes complete host names and leaves a value
+with a wildcard alone. One that matched `.corp.example.com` by itself would turn
+`DestinationHostname|endswith: .corp.example.com` into a condition that every event with a host name meets, without an
+error.
 
 ## In Python
 

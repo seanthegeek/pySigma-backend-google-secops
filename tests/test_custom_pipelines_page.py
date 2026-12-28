@@ -27,7 +27,7 @@ def _pipeline_file(name: str, folder: Path) -> str:
     return str(path)
 
 
-def _converted(name: str, folder: Path, logsource: str, *conditions: str) -> str:
+def _converted(name: str, folder: Path, logsource: str, *conditions: str, output_format: str = "default") -> str:
     """The query of a rule converted with secops_udm and the page's pipeline, given in that order on purpose."""
     resolver = ProcessingPipelineResolver({"secops_udm": secops_udm_pipeline})
     pipeline = resolver.resolve(["secops_udm", _pipeline_file(name, folder)], "secops")
@@ -41,7 +41,7 @@ detection:
 {selection}
   condition: selection
 """
-    return SecOpsBackend(pipeline).convert(SigmaCollection.from_yaml(rule))[0]
+    return SecOpsBackend(pipeline).convert(SigmaCollection.from_yaml(rule), output_format)[0]
 
 
 def test_the_page_maps_fields_for_one_product(tmp_path: Path):
@@ -71,3 +71,47 @@ def test_the_page_changes_the_values_of_one_field(tmp_path: Path):
         'metadata.event_type = "NETWORK_CONNECTION" AND target.hostname = "srv1" nocase AND '
         'principal.hostname = "srv1.corp.example.com" nocase'
     )
+
+
+@pytest.mark.parametrize(
+    ("condition", "query"),
+    [
+        ("DestinationHostname|endswith: .corp.example.com", r"/\.corp\.example\.com$/"),
+        ("DestinationHostname|endswith: srv1.corp.example.com", r"/srv1\.corp\.example\.com$/"),
+        ("DestinationHostname|contains: srv1.corp.example.com", r"/srv1\.corp\.example\.com/"),
+    ],
+)
+def test_the_page_leaves_values_with_wildcards_alone(tmp_path: Path, condition: str, query: str):
+    assert _converted("Short host names", tmp_path, "category: network_connection", condition) == (
+        f'metadata.event_type = "NETWORK_CONNECTION" AND target.hostname = {query} nocase'
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "logsource", "condition", "lines"),
+    [
+        ("Acme firewall", "product: acme", "Zone: dmz", ['$event1.additional.fields["zone"] = "dmz" nocase']),
+        (
+            "Windows Security log",
+            "product: windows, service: security",
+            "EventID: 4625",
+            [
+                '$event1.metadata.event_type = "USER_LOGIN"',
+                '$event1.metadata.log_type = "WINEVTLOG" nocase AND '
+                '$event1.metadata.product_event_type = "4625" nocase',
+            ],
+        ),
+        (
+            "Short host names",
+            "category: network_connection",
+            "DestinationHostname: srv1.corp.example.com",
+            ['$event1.metadata.event_type = "NETWORK_CONNECTION"', '$event1.target.hostname = "srv1" nocase'],
+        ),
+    ],
+)
+def test_the_page_pipelines_also_work_in_yara_l(
+    tmp_path: Path, name: str, logsource: str, condition: str, lines: list[str]
+):
+    rule = _converted(name, tmp_path, logsource, condition, output_format="yara_l")
+    events = rule.split("  events:\n")[1].split("\n\n")[0]
+    assert events == "\n".join(f"    {line}" for line in lines)
