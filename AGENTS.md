@@ -553,8 +553,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      `grouped.namespace` is left as it is and the next step rejects it;
   8. checks field names against the UDM schema, and the names `|fieldref` refers to. For a field in
      `UNMAPPED_FIELD_REASONS` (`CurrentDirectory`, `PipeName`, `GrantedAccess` and others) the error says why it isn't
-     mapped (#109, #108), and in an image load rule it says so for `Description`, `Product` and `Company` too
-     (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`). A mapping in an earlier pipeline of the operator's, or step 5, renames the
+     mapped (#109, #108), in an image load rule it says so for `Description`, `Product` and `Company` too
+     (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`), and in an `image_load` or `driver_load` category for `Signature`
+     (`LOAD_UNMAPPED_FIELD_REASONS`). A mapping in an earlier pipeline of the operator's, or step 5, renames the
      field first, so it isn't refused;
   9. on a field whose name ends in `integrity_level_rid` (`IntegrityLevel`, or the UDM field written directly), turns
      the six integrity level names and seven `S-1-16-` SIDs into the number UDM stores, ignoring case
@@ -736,8 +737,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - `validators.py`: UDM field-name checks;
   - `errors.py`: `InvalidUDMFieldError`, a `SigmaTransformationError` that names the field, and the rule file when
     the rule was loaded from a file, and says why for a field in `UNMAPPED_FIELD_REASONS`, or with the reason the
-    pipeline gives (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`). The correlation checks
-    (`_checked_udm_field`) add the same reason.
+    pipeline gives (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`, `LOAD_UNMAPPED_FIELD_REASONS`). The correlation
+    checks (`_checked_udm_field`) add only the `UNMAPPED_FIELD_REASONS` reasons, not these per-rule ones.
 - `udm_field_schema.json`: the UDM field schema. `utils/get_field_schema_from_docs.py` generates it from Google's
   UDM field list page (`--html FILE` reads a saved copy, `--output FILE` writes elsewhere). It stops without
   writing anything when the page lacks the sections or tables it expects, and when an enumerated type's first row

@@ -45,6 +45,7 @@ from .field_types import INTEGER_MAXIMUMS
 from .hashes import IMPHASH, IMPORT_HASH_FIELD, KNOWN_ALGORITHMS, hash_algorithm, with_hash_algorithm
 from .mappings import (
     IMAGE_LOAD_UNMAPPED_FIELD_REASONS,
+    LOAD_UNMAPPED_FIELD_REASONS,
     dns_record_types,
     enum_mappings,
     get_field_mappings,
@@ -538,10 +539,14 @@ class EnsureValidUDMFieldsTransformation(DetectionItemTransformation):
     udm_schema: dict
 
     def apply(self, rule: SigmaRule | SigmaCorrelationRule) -> None:
-        # An image load rule says more about some of the fields it can't use (#108).
+        # Image load and driver load rules say more about some of the fields they can't use (#108).
         source = getattr(rule, _EVENT_SOURCE_ATTRIBUTE, None)
         is_image_load = isinstance(source, EventSource) and "image_load" in source.field_groups
-        self._reasons = IMAGE_LOAD_UNMAPPED_FIELD_REASONS if is_image_load else {}
+        is_load = isinstance(rule, SigmaRule) and rule.logsource.category in ("image_load", "driver_load")
+        self._reasons = {
+            **(IMAGE_LOAD_UNMAPPED_FIELD_REASONS if is_image_load else {}),
+            **(LOAD_UNMAPPED_FIELD_REASONS if is_load else {}),
+        }
         super().apply(rule)
 
     def apply_detection_item(self, detection_item: SigmaDetectionItem) -> None:

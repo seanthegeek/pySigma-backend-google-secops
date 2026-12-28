@@ -65,8 +65,11 @@ All other rules are left alone, such as those for Linux or macOS, for `service: 
   change in every rule the pipeline changes, also where the page gives only the event in the row.
 - **`ImageLoaded` needs a rule about one kind of load.** The page stores it in
   `principal.process.file.full_path` for a driver load and in `target.process.file.full_path` for an image load. So a
-  Sysmon rule about anything else, such as `EventID: [6, 7]` or no EventID at all, is an error. In a rule's `fields`,
-  such a rule keeps `target.process.file.full_path`.
+  Sysmon rule with a condition on it about anything else, such as `EventID: [6, 7]` or no EventID at all, is an error.
+- **`ImageLoaded` outside a condition can miss driver loads.** In a Sysmon rule with the `process`
+  [field mappings](field-mappings.md) that isn't limited to one of EventIDs 6 and 7, such as `EventID: [6, 7]`,
+  `ImageLoaded` in the rule's `fields` (so also in the YARA-L `outcome:` line) and in the `group-by`, aliases and
+  `field` of a correlation rule becomes `target.process.file.full_path`, which is wrong for a driver load.
 - **Booleans on `Signed` and `Initiated` become text**, because labels and `additional.fields` hold text:
   `Signed: true` is `target.resource.attribute.labels["Signed"] = "true" nocase`.
 - **The page stores no `Description`, `Product`, `Company` or `FileVersion` whose value is `-`**, which Sysmon writes

@@ -5,7 +5,8 @@ Field mappings are chosen as in version 1.0.0, apart from the changes the [chang
 1. The rule's own `event_types` key, if it has one: each type's group, from the table `EVENT_TYPE_FIELD_GROUPS` in
    `sigma/pipelines/secops/event_types.py`. Types not in that table have no group. A
    [registry rename](#registry-renames) rule also gets `registry_rename` in front, an
-   [image load](#image-loads) rule `image_load`, and a [process creation](#process-creation) rule `process_creation`.
+   [image load](#image-loads) rule `image_load`, and a [process creation](#process-creation) rule with the `process`
+   group `process_creation`.
 2. Otherwise the category, the service or the product, the first found in the first table below. Each name is looked
    up only among names of its own kind.
 3. Otherwise the EventIDs in sections whose names start with `sel`: in each, the first top-level `EventID` item with a
@@ -91,15 +92,20 @@ store these files and programs there (Defender also writes a loaded file to `tar
 [SentinelOne](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/sentinelone-cf),
 [Cortex XDR](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/pan-cortex-xdr-events) and
 [Symantec EDR](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/symantec-edr) store a module's
-path in `target.process.file.full_path` too, and the
-[CrowdStrike page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/cs-edr) puts the
-`TargetImageFileName` of its `ClassifiedModuleLoad` event there. Sysmon stores a driver load's file elsewhere (see
-[Sysmon](sysmon.md#what-changes)). These mappings haven't been checked on real events, and a parser that isn't listed
-here may store a field elsewhere.
+path in `target.process.file.full_path` too.
+
+The [CrowdStrike page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/cs-edr) is different, so
+don't count on these mappings for CrowdStrike's module loads. It lists what changed in parser versions released after 10
+December 2026. It puts the loaded file of `ModuleLoadV3DetectInfo`, `NetworkModuleLoadAttempt` and
+`SuspiciousCredentialModuleLoad` events in `target.file.names` (`target.file.full_path` in earlier versions), and lists
+the `target.process.file.full_path` of `ClassifiedModuleLoad` events as removed. Sysmon stores a driver load's file
+elsewhere too (see [Sysmon](sysmon.md#what-changes)). These mappings haven't been checked on real events, and a parser
+that isn't listed here may store a field elsewhere.
 
 ## Process creation
 
-A rule with `category: process_creation` also has the `process_creation` mappings, in front of `process`
+A rule with `category: process_creation` also has the `process_creation` mappings, in front of `process`, when it has
+the `process` mappings (a rule's own `event_types` can leave them out)
 ([#108](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/108)):
 
 - `Description` is `target.process.file.exif_info.file_description`;

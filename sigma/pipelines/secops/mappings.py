@@ -9,19 +9,6 @@ from .hashes import IMPORT_HASH_FIELD
 # TODO: Add mappings/transformations for LogonType to Authentication.Mechanism enum conversion for logon events
 
 
-# Sigma fields that are left unmapped on purpose, and why. `InvalidUDMFieldError` (`errors.py`) and the correlation
-# checks add the reason to the error. A mapping in an earlier pipeline of the operator's renames the field first, so
-# neither sees it. Neither do they for a Sysmon rule, where the step in `sysmon.py` maps it.
-#
-# The fields that only Google's parser for Sysmon is relied on for (#108): no one UDM field is known to be right for
-# every product's events, so `secops_udm` leaves them unmapped, and `secops_sysmon` maps them (`sysmon.py`, where the
-# page's rows are quoted). Each entry has the UDM field the page gives and, where the page's row is about some events
-# only, which. PipeName has its own reason, because several parsers are known to disagree about it: the pages read on
-# 2026-12-28 store a pipe's name in `target.resource.name` (WINDOWS_SYSMON; SentinelOne's `namedPipe.name`), in
-# `target.file.full_path` (Microsoft Defender for Endpoint: "If the properties.ActionType log field value is equal to
-# NamedPipeEvent, then the properties.AdditionalFields.PipeName log field is mapped to the target.file.full_path UDM
-# field.") and in a label or `additional.fields` (CrowdStrike's `NamedPipeName`, in
-# `about.resource.attribute.labels.NamedPipeName | additional.fields.NamedPipeName`).
 _DRIVER_AND_IMAGE_LOADS = "driver and image loads (EventIDs 6 and 7)"
 
 
@@ -44,7 +31,9 @@ def _sysmon_only_reason(field: str, udm: str, events: str | None = None) -> str:
 GRANTED_ACCESS_REASON = (
     "Google's parser for Sysmon doesn't store the access mask. It writes the name of a right, such as PROCESS_VM_READ, "
     "in target.resource.name, and only when the mask is one of the few values its page lists, such as 0x0010. So a "
-    "query for a mask such as 0x1410 would find nothing"
+    "query for a mask such as 0x1410 would find nothing. If another program recorded the events, write the UDM field "
+    "its parser fills in the rule, or map GrantedAccess to it in a processing pipeline of your own that runs before "
+    "secops_udm (and before secops_sysmon, if you use it)"
 )
 
 # Description, Product and Company in an image load rule, where they are left unmapped (#108). The secops_udm pipeline
@@ -61,6 +50,31 @@ IMAGE_LOAD_UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
     }
 )
 
+# Signature in an image load or driver load rule, where it is left unmapped (#108). Antivirus rules use the name for
+# something else, so other rules get the plain message.
+LOAD_UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
+    {
+        "Signature": _sysmon_only_reason(
+            "Signature", 'target.resource.attribute.labels["Signature"]', _DRIVER_AND_IMAGE_LOADS
+        )
+    }
+)
+
+# Sigma fields that are left unmapped on purpose, and why. `InvalidUDMFieldError` (`errors.py`) and the correlation
+# checks add the reason to the error. A mapping in an earlier pipeline of the operator's renames the field first, so
+# neither sees it. Nor do they see a field that the Sysmon step (`sysmon.py`) has mapped, which it does for some of
+# these only in rules about the events its row names, and for GrantedAccess never.
+#
+# The fields that only Google's parser for Sysmon is relied on for (#108): no one UDM field is known to be right for
+# every product's events, so `secops_udm` leaves them unmapped, and `secops_sysmon` maps them (`sysmon.py`, where the
+# page's rows are quoted). Each entry has the UDM field the page gives and, where the page's row is about some events
+# only, which. PipeName has its own reason, because several parsers are known to disagree about it: the pages read on
+# 2026-12-28 store a pipe's name in `target.resource.name` (WINDOWS_SYSMON; SentinelOne's `namedPipe.name`), in
+# `target.file.full_path` (Microsoft Defender for Endpoint: "If the properties.ActionType log field value is equal to
+# NamedPipeEvent, then the properties.AdditionalFields.PipeName log field is mapped to the target.file.full_path UDM
+# field.") and in `additional.fields` (CrowdStrike's `NamedPipeName`; its page gives
+# `about.resource.attribute.labels.NamedPipeName` for parser versions released before 2026-12-10).
+#
 # CurrentDirectory: Google's parsers store a process's working directory in different places (#109). The
 # WINDOWS_SYSMON page
 # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon) maps it to
@@ -174,8 +188,11 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             #   sentinelone-cf: `module.path` and `tgt.process.image.path` to `target.process.file.full_path`.
             #   pan-cortex-xdr-events: "action_module_path | target.process.file.full_path | Directly mapped".
             #   symantec-edr: "module.path | target.process.file.full_path | The path to the module."
-            #   cs-edr: "ClassifiedModuleLoad | TargetImageFileName | target.process.file.full_path".
-            # Sysmon's driver loads (event 6) are the exception (`sysmon.py`).
+            # Not covered: the cs-edr page, a list of changes between parser versions, puts the loaded file
+            # (`TargetFileName`) of ModuleLoadV3DetectInfo, NetworkModuleLoadAttempt and SuspiciousCredentialModuleLoad
+            # in `target.file.names` (`target.file.full_path` before 2026-12-10), and lists the
+            # `target.process.file.full_path` of ClassifiedModuleLoad's `TargetImageFileName` as removed.
+            # Sysmon's driver loads (event 6) are another exception (`sysmon.py`).
             "ImageLoaded": "target.process.file.full_path",
             "SourceImage": "principal.process.file.full_path",
             "TargetImage": "target.process.file.full_path",
