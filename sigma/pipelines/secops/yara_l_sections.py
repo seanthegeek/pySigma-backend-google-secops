@@ -395,7 +395,8 @@ def _group_name_too_long(text: str) -> SigmaFeatureNotSupportedByBackendError:
 
 
 def _checked_variable(name: str) -> str:
-    """$<name>, for a name that variable_name() or AGGREGATES gave."""
+    """$<name>, for a name that variable_name() or AGGREGATES gave, or one of the fixed names of a data table exclusion
+    (_EVENT_ID and _LISTED)."""
     if not _VARIABLE_NAME.fullmatch(name):
         raise SigmaTransformationError(f"{name!r} isn't a YARA-L variable name")
     return f"${name}"

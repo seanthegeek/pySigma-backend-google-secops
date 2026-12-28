@@ -209,9 +209,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       only that exact text, so a callback or postprocessing step that changes it is an error.
     - Tests: `tests/yara_l_checker.py` reads a whole rule and lists what is wrong with its form (section order,
       undeclared or repeated variables, an event that isn't joined or isn't in `condition:`, and so on). The only code
-      of this package it uses is `is_repeated()`, to report an `all` or `any` that isn't in front of a repeated field.
-      It doesn't report a missing one. The backend that `new_backend` in `tests/correlation_helpers.py` returns checks
-      every YARA-L rule it writes this way, so use it for new correlation tests.
+      of this package it uses is `is_repeated()`, to report an `all` or `any` that isn't in front of a repeated field
+      (it doesn't report a missing one), and to find the repeated message that the field of a data table exclusion is
+      in, whose other fields a line may not name without `any` or `all`. The backend that `new_backend` in
+      `tests/correlation_helpers.py` returns checks every YARA-L rule it writes this way, so use it for new correlation
+      tests.
   - Condition writers: one recursive writer, `_written`, writes the whole condition tree, with `_and_written`,
     `_or_written`, `_field_written` and `_negation_of`. Each returns a `_Written`: the text, the operator at its
     top level, which tells the caller where to add parentheses, and `bare_or`, whether the text has an OR outside
@@ -271,7 +273,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - Data table exclusions (#195): in YARA-L, a negated data table lookup on a repeated field is left out of the query
     and written as a join with the table, grouped by the event's ID: `$event_id = $event1.metadata.id`,
     `$listed = $event1.<field>`, the join of `$listed` with `%table.column`, `$event_id over 5m` in `match:` and
-    `and #table = 0` in `condition:` (#55, D13 to D23).
+    `and #table = 0` in `condition:` (#55, D13 to D24).
     - `_joinable` is the only code that decides which lookups that is right for. `convert_condition` calls it on the
       whole condition tree before anything is written. The join covers the whole rule, so it takes only lookups that
       every matching event must pass: those reached from the top through the parts of an AND, the parts of a negated OR,
@@ -1032,8 +1034,8 @@ third. Read the detail page, not only an overview, because overviews leave out e
     no SQL). In UDM search, `NOT file_path in %table.column` leaves out an event when one member is in the table, and a
     Windows path in the table must have single backslashes (D12).
   - Settled on a SecOps tenant for joining an event with a data table to leave it out, `#table = 0` in `condition:`
-    (#55, D13 to D23, #195, D13 and D14 2026-12-27, the others 2026-12-28; the backend writes the forms of D14, D16, D18
-    and D20):
+    (#55, D13 to D24, #195, D13 and D14 2026-12-27, the others 2026-12-28; the backend writes the forms of D14, D16,
+    D18, D20 and D24):
     - Grouped by the joined field itself, the rule tests one value at a time (D13). Grouped by `metadata.id`, it leaves
       out an event when any value of the field is in the table (D14), and still reports one whose field isn't set (D15).
     - `nocase` works after `$x = %table.column` (D16).
@@ -1044,6 +1046,10 @@ third. Read the detail page, not only an overview, because overviews leave out e
       starts with `(?i)` ignores case (D20).
     - A complete rule with an event type line, ordinary conditions with `all ... !=`, the join with `nocase`, `match:`,
       `$risk_score = max(80)`, an `array_distinct` line and the condition compiles (D21).
+    - A complete rule that the converter wrote compiles (D24): an event type line, a line with an `OR` in parentheses
+      joined to `all $event1.target.ip != /^127\./ nocase`, the three join lines with `nocase`,
+      `$event_id over 5m` in `match:`, `$risk_score = max(80)`, two `array_distinct` lines and
+      `$event1 and #table = 0`.
     - The same table can be used with `in` on one column and in the join on another, and `#table` counts only the joined
       rows (D22): an event with an address in the joined column is left out, and events without it are still reported
       (D23).

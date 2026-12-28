@@ -199,7 +199,7 @@ a rule with such an exclusion.
 
 - Google treats a rule with a data table join as a
   [multi-event rule](https://docs.cloud.google.com/chronicle/docs/investigation/data-tables), also when it is about one
-  event. It gives one detection for each event.
+  event.
 - Such a rule
   [can't run in real time, and SecOps doesn't fetch every event sample](https://docs.cloud.google.com/chronicle/docs/investigation/data-tables#limitations)
   of its detections.

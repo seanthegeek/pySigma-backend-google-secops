@@ -549,15 +549,38 @@ def test_the_name_of_the_field_is_compared_in_whole_parts():
     assert str(excinfo.value) == _hides("target.ip", "target.ip")
 
 
+def _converted_with(text: str) -> list[str]:
+    """The rule whose query a callback replaced with text. The checker doesn't read such text, so it isn't asked."""
+    return SecOpsBackend(secops_udm_pipeline() + _pipeline()).convert(
+        _rules(), "yara_l", callback=_callback(lambda query: text)
+    )
+
+
+@pytest.mark.parametrize("modifier", ["any", "ANY", "All"])
+def test_any_and_all_are_read_in_any_letter_case(modifier: str):
+    text = f'{modifier} $event1.target.ip = "x"'
+    assert _converted_with(text) == [_joined_rule(f"({text})")]
+
+
+@pytest.mark.parametrize("text", ['$EVENT1.target.ip = "x"', '%t.many $event1.target.ip = "x"'])
+def test_other_text_in_front_of_the_field_does_not_hide_it(text: str):
+    # A word that only ends in "any" isn't "any". That text isn't valid YARA-L, and is refused to be safe.
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
+        _converted_with(text)
+    assert str(excinfo.value) == _hides("target.ip", "target.ip")
+
+
 def _other_lookup(expression: str) -> ProcessingPipeline:
     """A step that writes the placeholder others with its own text."""
     step = QueryExpressionPlaceholderTransformation(expression=expression, include=["others"], mapping=MAPPING)
     return ProcessingPipeline([ProcessingItem(step)])
 
 
-def test_a_join_that_the_pipeline_writes_itself_is_refused():
+# A word that only ends in "in" isn't "in". That text isn't valid YARA-L, and is refused to be safe.
+@pytest.mark.parametrize("expression", ["{field} = %{id}", "{field} = $admin %{id}"])
+def test_a_join_that_the_pipeline_writes_itself_is_refused(expression: str):
     # A row would have to match both joins, so the exclusion would miss events.
-    backend = new_backend(_other_lookup("{field} = %{id}"), _pipeline())
+    backend = new_backend(_other_lookup(expression), _pipeline())
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         backend.convert(_rules("source and not filter"), "yara_l")
     assert str(excinfo.value) == (
@@ -603,6 +626,18 @@ def test_a_table_named_like_a_variable_is_refused(name: str):
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
         _backend(mapping={}).convert(rules, "yara_l")
     assert str(excinfo.value) == expected
+
+
+@pytest.mark.parametrize("variable", ["$sigma_lists", "$Sigma_Lists", "#sigma_lists", "#SIGMA_LISTS"])
+def test_a_table_named_like_a_variable_in_the_pipelines_text_is_refused(variable: str):
+    # The backend writes no such variable itself.
+    backend = new_backend(_other_lookup("{field} = " + variable), _pipeline())
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
+        backend.convert(_rules("source and not filter"), "yara_l")
+    assert str(excinfo.value) == (
+        "The data table 'sigma_lists' has the name of a variable of the YARA-L rule, so the rule can't count the rows "
+        "of the table: give the table another name"
+    )
 
 
 @pytest.mark.parametrize("name", ["field_target_ip", "event2", "event", "events", "group_ip", "_t", "env"])
