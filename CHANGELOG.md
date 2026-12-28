@@ -268,13 +268,14 @@ by AttackIQ as `pysigma-backend-secops`.
   opposite operator (`=` and `!=`, `<` and `>=`, `>` and `<=`; for `|exists` and `null`, `= ""` and `!= ""`, or on an
   enum field `=` and `!=` of its first name), and a negated `|cidr` value as
   `(NOT net.ip_in_range_cidr(field, "..."))`, except in a UDM search on a field that can hold several values. A negated
-  query expression (the text a placeholder pipeline puts in for `|expand`) raises
-  `SigmaFeatureNotSupportedByBackendError`, because the backend has no way to write its opposite. A keyword (a value
-  without a field name) of any value type other than a query expression, including one with `|windash`, `|lt`,
-  `|fieldref` or `null`, raises `SigmaFeatureNotSupportedByBackendError` with one message, negated or not. Every feature
-  the backend can't express (keywords, some field references, a negated query expression, a negated `EventType`, some
-  correlation rules and the like) is reported as a `SigmaFeatureNotSupportedByBackendError` with the rule's file named
-  once in the message, so sigma-cli's `-s` option skips the rule and converts the rest
+  query expression (the text a placeholder pipeline puts in for `|expand`) is converted when it is a data table or
+  reference list lookup on a field that holds one value. Any other negated query expression raises
+  `SigmaFeatureNotSupportedByBackendError`. A keyword (a value without a field name) of any value type other than a
+  query expression, including one with `|windash`, `|lt`, `|fieldref` or `null`, raises
+  `SigmaFeatureNotSupportedByBackendError` with one message, negated or not. Every feature the backend can't express
+  (keywords, some field references, most negated query expressions, a negated `EventType`, some correlation rules and
+  the like) is reported as a `SigmaFeatureNotSupportedByBackendError` with the rule's file named once in the message, so
+  sigma-cli's `-s` option skips the rule and converts the rest
   ([#136](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/136),
   [#151](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/151)).
   A condition that a pipeline removes (for example with pySigma's `DropDetectionItemTransformation`) is left out of
@@ -739,6 +740,13 @@ by AttackIQ as `pysigma-backend-secops`.
   depended on what was converted before it, and a field with no mapping for a rule could be accepted
   ([#32](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/32)). Each rule now gets only its own
   field mappings.
+- `AccessMask` is mapped to `principal.process.access_mask`, where Google's
+  [WINEVTLOG parser](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/winevtlog) page puts the
+  mask of events such as 4656 and 4663. 1.0.0 mapped it to `target.process.access_mask`. A mask written in hexadecimal,
+  such as `'0x10000'`, becomes its number (65536), also on any other field ending in `access_mask`; 1.0.0 wrote it as a
+  quoted string. Other text, such as a value with wildcards, and a number above the largest the field can hold are
+  errors ([#100](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/100)). See
+  [Field values](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-values.md#accessmask).
 - `IntegrityLevel` values are written as the number UDM stores in `target.process.integrity_level_rid`: the names
   Untrusted, Low, Medium, High, System and Protected and the SIDs `S-1-16-0` to `S-1-16-20480` become 0, 4096, 8192,
   12288, 16384 and 20480 (and 8448 for `S-1-16-8448`), whatever the case, on that field or on any other field ending

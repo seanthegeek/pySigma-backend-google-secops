@@ -85,6 +85,8 @@ has `all` in front of the field name, and in YARA-L the others have `any`, excep
   [the field is set](usage.md#testing-whether-a-field-is-set), and a `|re`, `|cidr`, boolean or field reference value.
 - `IntegrityLevel` (`target.process.integrity_level_rid`) is a numeric field: its names and SIDs become numbers, as
   [Field values](field-values.md#integritylevel) describes.
+- `AccessMask` (`principal.process.access_mask`) is a numeric field too: hexadecimal text such as `'0x10000'` becomes
+  its number, as [Field values](field-values.md#accessmask) describes.
 - `record_type` (`network.dns.questions.type`) is a numeric field too: DNS record type names become numbers, as
   [Field values](field-values.md#record_type) describes.
 - A list of values on a numeric field is written as separate `=` conditions, not as one regular expression: a

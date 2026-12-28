@@ -541,15 +541,20 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      numbers and strings of plain digits that stand for the same number once (an exact whole number only; a float
      is never merged). `''`, `*` alone, `null`, `|exists` and comparisons are passed on and are never merged; any other
      string is an error;
-  9. on `network.dns.questions.type` only (`record_type`, or the UDM field written directly), turns DNS record type
+  9. on a field whose name ends in `access_mask` (`AccessMask`, or the UDM field written directly), turns text made
+     of `0x` or `0X` and ASCII hex digits into its number (`ConvertAccessMaskTransformation`, #100). A hex number above
+     the largest uint64 is an error, found from the number of hex digits before the number is made. It handles other
+     values as step 8 does. A converted number a `SigmaNumber` can't hold exactly (above 2^53) is stored as its digits
+     (`_number_value`), which the backend writes on a numeric field as they are;
+  10. on `network.dns.questions.type` only (`record_type`, or the UDM field written directly), turns DNS record type
      names from IANA's registry into their numbers, ignoring case (`ConvertDnsRecordTypeTransformation`, using
-     `dns_record_types` in `mappings.py`, #98). It handles other values as step 8 does, because both are subclasses of
-     `_ConvertNamesToNumbersTransformation`;
-  10. converts enum values (`ConvertEnumValueTransformation`, using `enum_mappings` in `mappings.py`, which has only
+     `dns_record_types` in `mappings.py`, #98). It handles other values as step 8 does, because the classes of steps 8,
+     9 and 10 are all subclasses of `_ConvertNamesToNumbersTransformation`;
+  11. converts enum values (`ConvertEnumValueTransformation`, using `enum_mappings` in `mappings.py`, which has only
      `network.direction`, Sysmon's `Initiated`): a boolean is looked up as `"true"` or `"false"` (#89), a plain string
      ignoring case, and a `|cased` string or `|re` pattern by its exact text. Any other value type goes on to the
      backend;
-  11. in string values of the field `hash` (mapped from `Hashes`, `md5`, `sha1` and `sha256`, or written as `hash` or
+  12. in string values of the field `hash` (mapped from `Hashes`, `md5`, `sha1` and `sha256`, or written as `hash` or
      `grouped.hash`), removes the algorithm prefix (`RemoveHashAlgoFromValueTransformation`, #110), working on the
      value's parts so wildcards, `|cased` and escapes are kept (#15): `ALGO|value` keeps the part after the last `|`,
      and `MD5=`, `SHA1=`, `SHA256=` and `IMPHASH=` (after any leading `*`) are removed. A name is read in any case and
@@ -958,6 +963,10 @@ third. Read the detail page, not only an overview, because overviews leave out e
     leave out an event when any address is in a table, but returns only the selected columns (D11; the backend writes
     no SQL). In UDM search, `NOT file_path in %table.column` leaves out an event when one member is in the table, and a
     Windows path in the table must have single backslashes (D12).
+  - Settled on a SecOps tenant for access masks (#55, #100, 2026-12-28): Windows events 4656, 4663, 4674 and 5140
+    store `AccessMask` in `principal.process.access_mask`, and none sets `target.process.access_mask`. `0x10000` is
+    stored as 65536 (checked on 4663). In some 4674 events `principal.process.access_mask` is 0, and one of these had
+    the mask as text with Windows' `%%` codes in `additional.fields["AccessMask"]`.
   - Confirmed by the maintainer: a YARA-L `meta:` key can't repeat, so the backend writes one line per key and joins
     several values in that line with a comma and a space (`", "`).
 - **Sigma** (the input format): the [Sigma specification](https://github.com/SigmaHQ/sigma-specification) is the
@@ -1315,7 +1324,8 @@ These rules come from bugs that reviews found in this package.
   `group-by` entries, or when the names to look up have more than `MAX_LOOK_UP_CHARACTERS` (10,000,000) characters,
   added up over its base rules (`_check_look_up_size`), and only the first `MAX_LOOKED_UP_FIELDS` (100) of its own
   `fields` are looked up. Each look-up is one pipeline run on a copy of the base rule, one for each reference from a
-  correlation rule.
+  correlation rule. The access mask step makes no number from hexadecimal text with more significant digits than a
+  uint64 has (`ConvertAccessMaskTransformation`), because Python can't write an int of more than 4300 digits as text.
 - **Regular expressions:** pySigma 2.x compiles every rule regex with the RE2 engine by default (`SigmaPolicy`),
   which rejects syntax RE2 doesn't support, such as lookarounds and backreferences. RE2 doesn't reject patterns that
   would backtrack heavily in other engines; those pass through to the query unchanged. The one place this package
@@ -1328,7 +1338,7 @@ These rules come from bugs that reviews found in this package.
   `_RULE_NAME_OTHER_CHARS` and `_ATTACK_TECHNIQUE` in `sigma/pipelines/secops/postprocessing.py`, `_EVENT_VARIABLE`,
   `_VARIABLE_NAME`, `_VARIABLE_NAME_OTHER_CHARS`, `_TIMESPAN`, the match window that `match_line`
   checks and the event-type condition that `is_event_type_condition` builds from an event variable in
-  `sigma/pipelines/secops/yara_l_sections.py`, `_PLAIN_NUMBER`, `_HASH_PREFIX` and `_SHA512_DIGITS` in
+  `sigma/pipelines/secops/yara_l_sections.py`, `_PLAIN_NUMBER`, `_HEX_NUMBER`, `_HASH_PREFIX` and `_SHA512_DIGITS` in
   `sigma/pipelines/secops/transformations.py`, and `_INTEGER_TEXT` and `_DECIMAL_TEXT` in
   `sigma/backends/secops/secops.py`.
 - **Escaping:** the code that writes text from a rule's values into the query, all in

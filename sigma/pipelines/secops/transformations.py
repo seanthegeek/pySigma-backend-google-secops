@@ -41,6 +41,7 @@ from .event_types import (
     field_groups_for_event_types,
     resolve_event_source,
 )
+from .field_types import INTEGER_MAXIMUMS
 from .hashes import IMPHASH, IMPORT_HASH_FIELD, KNOWN_ALGORITHMS, hash_algorithm, with_hash_algorithm
 from .mappings import (
     dns_record_types,
@@ -122,7 +123,7 @@ _SEARCH_FOR_SHA512 = (
     "principal.process.file.sha512"
 )
 _HASH_HAS_NO_SHA512 = f"the grouped field hash covers only MD5, SHA1 and SHA256 fields. {_SEARCH_FOR_SHA512}"
-# The most characters of a rule's text an error message about a hash value repeats.
+# The most characters of a rule's text that an error message about a hash value or an access mask repeats.
 _SHOWN_CHARACTERS = 64
 
 
@@ -806,23 +807,34 @@ _SIDS = tuple(key.upper() for key in integrity_level_rids if key.startswith("s-1
 _MAX_MERGED_DIGITS = 20
 
 
+def _number_value(number: int) -> SigmaType:
+    """The value for a converted number: a SigmaNumber, or its digits as text when a SigmaNumber would change it.
+
+    pySigma's SigmaNumber keeps a number as a float when a float can't hold it exactly, which only a number above 2^53
+    can be (SigmaNumber in sigma/types.py), and the backend rejects such a float. It writes a string of decimal digits
+    on a numeric field digit for digit, and a saved rule keeps the string.
+    """
+    value = SigmaNumber(number)
+    return value if isinstance(value.number, int) else SigmaString(str(number))
+
+
 @dataclass
 class _ConvertNamesToNumbersTransformation(DetectionItemTransformation):
-    """Turns the names a rule writes for a numeric UDM field into the numbers the field holds.
+    """Turns the text a rule writes for a numeric UDM field, such as a name, into the number the field holds.
 
-    A subclass says which fields it applies to (`_applies_to`), gives the table of lower-case names and their numbers
-    (`_table`) and words the error for any other string (`_error_message`). `_applies_to` is given the field name after
-    the field mappings.
+    A subclass says which fields it applies to (`_applies_to`), reads the number that a text stands for
+    (`_number_for_text`) and words the error for any other string (`_error_message`). `_applies_to` is given the field
+    name after the field mappings.
 
-    Only a plain ASCII string is looked up, without regard to case. A string of plain decimal digits, an empty string
-    and `*` alone (`_is_only_stars`), the last two cased or not, are passed on: the backend writes `*` alone as
-    `|exists: true` (`StarToExistsTransformation`). Any other string raises `SigmaTransformationError`: another name,
-    any other value with a wildcard (also from `|contains`, `|startswith` and `|endswith`), a placeholder, a `|cased`
-    string, a quoted number with a leading zero or a sign, and non-ASCII text. Values that are not strings (numbers,
-    `null`, `|exists`, comparisons, regular expressions, `|cidr`, booleans, field references, expansions) are left
-    alone, so the backend writes them or gives its own error.
+    Only a plain ASCII string is read. A string of plain decimal digits, an empty string and `*` alone
+    (`_is_only_stars`), the last two cased or not, are passed on: the backend writes `*` alone as `|exists: true`
+    (`StarToExistsTransformation`). Any other string raises `SigmaTransformationError`: a text the subclass doesn't
+    read, any other value with a wildcard (also from `|contains`, `|startswith` and `|endswith`), a placeholder, a
+    `|cased` string, a quoted number with a leading zero or a sign, and non-ASCII text. Values that are not strings
+    (numbers, `null`, `|exists`, comparisons, regular expressions, `|cidr`, booleans, field references, expansions) are
+    left alone, so the backend writes them or gives its own error. A converted number is stored by `_number_value`.
 
-    Names, numbers and strings of plain digits that stand for the same number are written once, in the order they
+    Read texts, numbers and strings of plain digits that stand for the same number are written once, in the order they
     first appear, also with `|all`. Only an exact whole number merges: a float is never merged, so a number above 2^53
     that pySigma read inexactly still reaches the backend's error. A string of plain digits is compared by its
     whole-number value, and one too large for the field still reaches the backend's own error. `''`, `*`
@@ -834,12 +846,12 @@ class _ConvertNamesToNumbersTransformation(DetectionItemTransformation):
         """Whether this transformation converts values on the field."""
 
     @abstractmethod
-    def _table(self) -> Mapping[str, int]:
-        """The names a rule may write, in lower case, and the number each one stands for."""
+    def _number_for_text(self, plain: str) -> int | None:
+        """The number a plain ASCII string that isn't plain decimal digits stands for, or None when it has none."""
 
     @abstractmethod
     def _error_message(self, plain: str, field: str) -> str:
-        """The error for a string that is neither a name in the table nor a number."""
+        """The error for a string that is neither plain decimal digits nor read by `_number_for_text`."""
 
     @staticmethod
     def _number_of(value: SigmaType) -> int | None:
@@ -877,12 +889,12 @@ class _ConvertNamesToNumbersTransformation(DetectionItemTransformation):
                 results.append(value)
                 continue
             plain = value.to_plain()
-            # An exact type check: SigmaCasedString is a subclass of SigmaString, and it is rejected, not looked up.
-            # The parts clause can't change an outcome for either table: a wildcard or placeholder shows in the plain
+            # An exact type check: SigmaCasedString is a subclass of SigmaString, and it is rejected, not read.
+            # The parts clause can't change an outcome for any subclass: a wildcard or placeholder shows in the plain
             # text as `*`, `?` or `%`, which no name or number has. It stays as a defence. The `isascii()` clause does
             # matter for the DNS record types: the Kelvin sign (U+212A) lower-cases to `k`, so without it the Kelvin
-            # sign followed by `EY` would be looked up as `key`. No integrity level name or SID has a `k`, so it can't
-            # change an outcome there.
+            # sign followed by `EY` would be looked up as `key`. No integrity level name or SID has a `k`, and an
+            # access mask is read with ASCII characters only, so it can't change an outcome for those.
             is_plain = type(value) is SigmaString and all(isinstance(part, str) for part in value.s) and plain.isascii()
             if is_plain and _PLAIN_NUMBER.fullmatch(plain):
                 number = self._number_of(value)
@@ -893,19 +905,19 @@ class _ConvertNamesToNumbersTransformation(DetectionItemTransformation):
                     seen.add(number)
                 results.append(value)
                 continue
-            named = self._table().get(plain.lower()) if is_plain else None
+            named = self._number_for_text(plain) if is_plain else None
             if named is None:
                 raise SigmaTransformationError(self._error_message(plain, field), source=detection_item.source)
             modified = True
             if named not in seen:
                 seen.add(named)
-                results.append(SigmaNumber(named))
+                results.append(_number_value(named))
         if not modified:
             return None
-        # A converted item is saved with numbers, so it may only keep modifiers pySigma accepts on a number when the
-        # saved rule is read back: `all` and `neq`. `expand` is dropped: the value was converted, so it had no
-        # placeholders and `expand` changed nothing, but pySigma rejects it on a number. Another modifier can also
-        # leave a plain string to convert (`|base64`, in pySigma 2.4.1), so any other modifier is refused.
+        # A converted item is saved with numbers (or their digits), so it may only keep modifiers pySigma accepts on a
+        # number when the saved rule is read back: `all` and `neq`. `expand` is dropped: the value was converted, so it
+        # had no placeholders and `expand` changed nothing, but pySigma rejects it on a number. Another modifier can
+        # also leave a plain string to convert (`|base64`, in pySigma 2.4.1), so any other modifier is refused.
         modifiers = [modifier for modifier in detection_item.modifiers if modifier is not SigmaExpandModifier]
         unexpected = [m.__name__ for m in modifiers if m not in (SigmaAllModifier, SigmaNegateModifier)]
         if unexpected:
@@ -924,7 +936,19 @@ class _ConvertNamesToNumbersTransformation(DetectionItemTransformation):
 
 
 @dataclass
-class ConvertIntegrityLevelTransformation(_ConvertNamesToNumbersTransformation):
+class _ConvertTableNamesTransformation(_ConvertNamesToNumbersTransformation):
+    """A conversion whose texts are names listed in a table (`_table`), looked up without regard to case."""
+
+    @abstractmethod
+    def _table(self) -> Mapping[str, int]:
+        """The names a rule may write, in lower case, and the number each one stands for."""
+
+    def _number_for_text(self, plain: str) -> int | None:
+        return self._table().get(plain.lower())
+
+
+@dataclass
+class ConvertIntegrityLevelTransformation(_ConvertTableNamesTransformation):
     """Turns integrity level names and SIDs into the numbers UDM stores, on fields named `integrity_level_rid`.
 
     Sigma rules write `IntegrityLevel: High` or `S-1-16-12288`, but the UDM field is a number (12288), and the backend
@@ -951,11 +975,59 @@ class ConvertIntegrityLevelTransformation(_ConvertNamesToNumbersTransformation):
         )
 
 
+_ACCESS_MASK_FIELD = "access_mask"
+# A number written in hexadecimal: 0x or 0X, then ASCII hex digits.
+_HEX_NUMBER = re.compile(r"0[xX][0-9a-fA-F]+")
+# The largest access mask: every access_mask field in the schema is a uint64.
+_MAX_ACCESS_MASK = INTEGER_MAXIMUMS["uint64"]
+
+
+@dataclass
+class ConvertAccessMaskTransformation(_ConvertNamesToNumbersTransformation):
+    """Turns an access mask written in hexadecimal, such as `0x10000`, into its number on fields named `access_mask`.
+
+    Sigma rules write `AccessMask: '0x10000'`, but the UDM field is a number (65536), and the backend writes only
+    numbers on a number field (#100). The check keys on the field name's last dot-separated part after the field
+    mappings, so `AccessMask`, `principal.process.access_mask` and `target.process.access_mask` are all converted.
+
+    Only the whole mask is read: `0x` or `0X` followed by ASCII hex digits, leading zeros allowed. A number above the
+    largest uint64 is an error. What else is read, left alone, merged and rejected is described on
+    `_ConvertNamesToNumbersTransformation`. So `['0x10', 16]` gives one `= 16`.
+    """
+
+    def _applies_to(self, field: str) -> bool:
+        return field.rsplit(".", 1)[-1] == _ACCESS_MASK_FIELD
+
+    def _number_for_text(self, plain: str) -> int | None:
+        if not _HEX_NUMBER.fullmatch(plain) or self._is_too_large(plain):
+            return None
+        return int(plain, 16)
+
+    @staticmethod
+    def _is_too_large(plain: str) -> bool:
+        """Whether a hex number is above the largest access mask, found from its digits without making the number.
+
+        The largest uint64 is all `f`, so every number with no more digits than it, leading zeros aside, fits. Python
+        refuses to write an int of more than 4300 digits as text, so a huge one is never made.
+        """
+        return len(plain[2:].lstrip("0")) > len(f"{_MAX_ACCESS_MASK:x}")
+
+    def _error_message(self, plain: str, field: str) -> str:
+        if _HEX_NUMBER.fullmatch(plain) and self._is_too_large(plain):
+            reason = f"it is larger than {_MAX_ACCESS_MASK}, the largest value the field can hold"
+        else:
+            reason = (
+                "write a whole access mask as a number or in hexadecimal, such as 0x10000, without wildcards or the "
+                "cased modifier"
+            )
+        return f"The value {_shown(plain)} can't be used on {field!r}: {reason}"
+
+
 _DNS_RECORD_TYPE_FIELD = "network.dns.questions.type"
 
 
 @dataclass
-class ConvertDnsRecordTypeTransformation(_ConvertNamesToNumbersTransformation):
+class ConvertDnsRecordTypeTransformation(_ConvertTableNamesTransformation):
     """Turns DNS record type names into their numbers on `network.dns.questions.type`.
 
     Sigma rules write `record_type: TXT`, but the UDM field is a number (16), and the backend writes only numbers on a
