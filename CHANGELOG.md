@@ -646,8 +646,8 @@ by AttackIQ as `pysigma-backend-secops`.
   - **Field mappings are chosen separately from the filter, with 1.0.0's lookup**, so a rule that no longer gets a filter
     keeps its field mappings. They come from the log source's category, service or product, or else from the
     `EventID` values of sections whose names start with `sel`, with 1.0.0's tables, and the field groups of several
-    event IDs are merged in sorted order (see #3 above). The only changes are those #51, #20, #68 and #69 below
-    require. A test checks every log source and event-ID combination 1.0.0 knew, and partly known, unknown,
+    event IDs are merged in sorted order (see #3 above). The only changes are those that entries below
+    describe. A test checks every log source and event-ID combination 1.0.0 knew, and partly known, unknown,
     `or`-joined and random sets of event IDs, against a copy of 1.0.0's tables.
 
   In SigmaHQ's rules (commit 9688134), 231 rules change in each output format, all only in the event-type filter:
@@ -766,6 +766,18 @@ by AttackIQ as `pysigma-backend-secops`.
   Now one pipeline step, `secops_event_type_field_mappings`, maps every field. The step `secops_common_field_mappings`
   is gone, which matters only to a pipeline of your own that names it. A field compared with `|fieldref` that isn't a
   UDM field after mapping is reported as `InvalidUDMFieldError`, whichever of the two it is.
+- Rules on a process's or a file's program and names look in the UDM fields that hold them
+  ([#109](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/109)):
+  - `OriginalFileName` is `target.process.file.exif_info.original_file` in a process rule, and
+    `target.file.exif_info.original_file` in an image load or file rule (1.0.0: `target.process.file.names` and
+    `target.file.names`);
+  - `TargetFilename` in a file rule is `target.file.full_path` (1.0.0: `target.file.names`);
+  - `Image` in a file or image load rule is the program that acts, `principal.process.file.full_path` (1.0.0:
+    `target.process.file.full_path`);
+  - `CurrentDirectory` is an error, because SecOps has no single field for it (1.0.0:
+    `target.process.file.full_path`, the program's own path).
+
+  See [Field mappings](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md#program-file-and-file-name-fields).
 - Registry rename rules convert, and look for the old name where Google stores it. `category: registry_rename` had no
   registry field mappings, so a rule for it that used `TargetObject` or `NewName` failed with `InvalidUDMFieldError`
   ([#68](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/68)), and `TargetObject` was always
@@ -803,7 +815,8 @@ by AttackIQ as `pysigma-backend-secops`.
   ([#118](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/118)). `User|fieldref: ParentUser` is
   `(target.user.userid = principal.user.userid nocase AND target.user.userid != "")`, and `not` and `|neq` also find
   events where either field isn't set. Fields that don't hold text, grouped fields, fields that can hold several values,
-  two Sigma fields that map to one UDM field (such as `Image` and `CurrentDirectory` in a `process_creation` rule), and
+  two Sigma fields that map to one UDM field (such as `ParentImage` and `ParentProcessImage` in a `process_creation`
+  rule), and
   `|contains`, `|startswith`, `|endswith`, `|windash` and `|base64offset` with `|fieldref` are refused. See
   [Usage](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/usage.md#comparing-two-fields).
 - YARA-L rules have an `outcome:` section between `events:` and `condition:`

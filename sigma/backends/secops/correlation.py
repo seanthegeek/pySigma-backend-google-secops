@@ -38,6 +38,7 @@ from sigma.exceptions import (
     SigmaTransformationError,
 )
 from sigma.pipelines.secops.field_types import INTEGER_MAXIMUMS, INTEGER_MINIMUMS, UDMFieldType, udm_field_type
+from sigma.pipelines.secops.mappings import UNMAPPED_FIELD_REASONS
 from sigma.pipelines.secops.postprocessing import YaraLPostprocessingTransformation
 from sigma.pipelines.secops.yara_l_sections import (
     AGGREGATES,
@@ -664,6 +665,8 @@ def _checked_udm_field(use: FieldUse, names: Sequence[str], udm_schema: dict[str
     field_type = udm_field_type(name, udm_schema)
     if field_type is None:
         reason = "didn't map it to one" if name == use.name else f"maps it to {name!r}, which isn't one either"
+        if name == use.name and (why := UNMAPPED_FIELD_REASONS.get(name)):
+            reason += f": {why}"
         raise SigmaFeatureNotSupportedByBackendError(f"{described} isn't a UDM field, and the pipeline {reason}")
     return field_type
 

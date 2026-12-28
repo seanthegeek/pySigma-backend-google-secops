@@ -4,7 +4,8 @@ Field mappings are chosen as in version 1.0.0, apart from the changes the [chang
 
 1. The rule's own `event_types` key, if it has one: each type's group, from the table `EVENT_TYPE_FIELD_GROUPS` in
    `sigma/pipelines/secops/event_types.py`. Types not in that table have no group. A
-   [registry rename](#registry-renames) rule also gets `registry_rename` in front.
+   [registry rename](#registry-renames) rule also gets `registry_rename` in front, and an
+   [image load](#image-loads) rule `image_load`.
 2. Otherwise the category, the service or the product, the first found in the first table below. Each name is looked
    up only among names of its own kind.
 3. Otherwise the EventIDs in sections whose names start with `sel`: in each, the first top-level `EventID` item with a
@@ -12,9 +13,10 @@ Field mappings are chosen as in version 1.0.0, apart from the changes the [chang
    its field mappings whatever its filter. If that finds none, `EventID` items inside a list of maps in those sections
    count.
 
-The groups are `process`, `file`, `network`, `registry`, `registry_rename`, `authentication` and `common`, from
-`mappings.py`. A group maps Sigma field names to UDM fields for that kind of event, and the common mappings (shared by
-every kind) are applied to the fields the group doesn't map. "common only" means the rule has no group of its own.
+The groups are `process`, `file`, `network`, `registry`, `registry_rename`, `image_load`, `authentication` and
+`common`, from `mappings.py`. A group maps Sigma field names to UDM fields for that kind of event, and the common
+mappings (shared by every kind) are applied to the fields the group doesn't map. "common only" means the rule has no
+group of its own.
 The `metadata.event_type` filter and the rule's `event_types` key are explained on [Event types](event-types.md).
 
 When several EventIDs have different groups, the groups are merged. Where two groups map the same Sigma field
@@ -55,6 +57,36 @@ In a registry rename rule, `TargetObject` maps to `src.registry.registry_key`. T
 one mapping and goes in front of the others. Every other rule with the `registry` mappings, including a `registry_event`
 rule that covers EventIDs 12, 13 and 14 together, maps `TargetObject` to `target.registry.registry_key` (see
 [Limitations](limitations.md)).
+
+## Image loads
+
+An image load is a program loading a file, such as a DLL. Google's
+[WINDOWS_SYSMON parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)
+stores the program's `Image` in `principal.process.file.full_path` for EventID 7. A rule is an image load rule when it
+has the `process` mappings and:
+
+- its category is `image_load`; or
+- it is a `service: sysmon` rule whose category chooses no mappings, and its condition requires `EventID: 7` and no
+  other ID ("requires" as under [Registry renames](#registry-renames)).
+
+In an image load rule, the `image_load` group goes in front of the `process` group. It maps `Image` to
+`principal.process.file.full_path` and `OriginalFileName` to `target.file.exif_info.original_file`. The other fields
+are mapped as in any rule with the `process` group.
+
+## Program, file and file name fields
+
+Where `Image`, `TargetFilename` and `OriginalFileName` go depends on the mappings:
+
+- With the `process` mappings, `Image` is the started program, `target.process.file.full_path`, and `OriginalFileName`
+  is `target.process.file.exif_info.original_file`. Google's
+  [UDM field list](https://docs.cloud.google.com/chronicle/docs/reference/udm-field-list) describes `original_file` as
+  "original filename.".
+- With the `file` mappings, `Image` is the program that touched the file, `principal.process.file.full_path`.
+  `TargetFilename` is the file, `target.file.full_path`, and `OriginalFileName` is
+  `target.file.exif_info.original_file`.
+- In an image load rule, they are as under [Image loads](#image-loads).
+
+`CurrentDirectory` isn't mapped by any group (see [Limitations](limitations.md)).
 
 ## Tables
 

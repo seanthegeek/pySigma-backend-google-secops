@@ -20,7 +20,11 @@ change to a group's fields, such as `record_type`, `answers` and `answer` in `ne
 (`tests/test_dns_record_types.py`).
 
 A registry rename rule maps `TargetObject` to `src.registry.registry_key` (#69), and `category: registry_rename` has
-the registry mappings (#68). Both are listed below and written out by hand.
+the registry mappings (#68). An image load rule maps `Image` and `OriginalFileName` with the `image_load` group (#109).
+All are listed below and written out by hand.
+
+The last test pins the content of the groups #109 changed against `main`'s, written out by hand, so that any other
+change to them fails.
 
 Where Google's WINEVTLOG page gives a type that 1.0.0 didn't have or named wrongly (#57, #31), the expected types
 come from `GOOGLE_WINEVTLOG_TYPES`, written out here from the page rather than read from `winevtlog_event_types.json`.
@@ -347,11 +351,31 @@ def requires_only_event_14(combination: Combination) -> bool:
     return combination.event_ids == ("14",) and combination.shape in ("selection", "list_of_maps")
 
 
-def expected_mapping(combination: Combination, mapping_before_69: dict[str, str]) -> dict[str, str]:
-    """The field mappings the combination must get, from those it would get without #69."""
+# #109: the fields an image load rule maps differently from the other process rules.
+IMAGE_LOAD_MAPPING = {
+    "Image": "principal.process.file.full_path",
+    "OriginalFileName": "target.file.exif_info.original_file",
+}
+
+
+def is_image_load(combination: Combination) -> bool:
+    """#109: the category is `image_load`, or the event IDs choose the groups of a Sysmon rule whose condition requires
+    `EventID: 7` and no other ID."""
+    return combination.category == "image_load" or (
+        combination.service == "sysmon"
+        and combination.category not in OLD_MERGED
+        and combination.event_ids == ("7",)
+        and combination.shape in ("selection", "list_of_maps")
+    )
+
+
+def expected_mapping(combination: Combination, mapping_before: dict[str, str]) -> dict[str, str]:
+    """The field mappings the combination must get, from those it would get without #69 and #109."""
     if requires_only_event_14(combination):
-        return {**mapping_before_69, **RENAME_MAPPING}
-    return mapping_before_69
+        return {**mapping_before, **RENAME_MAPPING}
+    if is_image_load(combination):
+        return {**mapping_before, **IMAGE_LOAD_MAPPING}
+    return mapping_before
 
 
 def _combinations() -> list[Combination]:
@@ -471,9 +495,12 @@ def test_allow_list_counts():
     assert counts == EXPECTED_COUNTS
     # #69: how many combinations get the rename mapping, whichever way their types may change.
     assert sum(requires_only_event_14(combination) for combination in COMBINATIONS) == EXPECTED_RENAME_ONLY
+    # #109: how many combinations get the image load mappings.
+    assert sum(is_image_load(combination) for combination in COMBINATIONS) == EXPECTED_IMAGE_LOAD
 
 
 EXPECTED_RENAME_ONLY = 11
+EXPECTED_IMAGE_LOAD = 7
 
 
 EXPECTED_COUNTS = {EXACT: 281, TYPES_ONLY: 278, NO_FILTER: 1045, TYPES_AND_MAPPINGS: 251, GOOGLE_TYPES: 138}
@@ -508,3 +535,45 @@ def test_the_registry_rename_category_is_new(product):
         "ObjectValueName": "target.registry.registry_value_name",
         "NewName": "target.registry.registry_key",
     }
+
+
+# The groups that #109 changed, as `main` had them before it (91e9cd3).
+MAIN_PROCESS_GROUP = {
+    "CommandLine": "target.process.command_line",
+    "CurrentDirectory": "target.process.file.full_path",
+    "Image": "target.process.file.full_path",
+    "GrandparentCommandLine": "principal.process.parent_process.command_line",
+    "OriginalFileName": "target.process.file.names",
+    "ParentImage": "principal.process.file.full_path",
+    "ParentCommandLine": "principal.process.command_line",
+    "ProcessGuid": "target.process.product_specific_process_id",
+    "ProcessId": "target.process.pid",
+    "ParentProcessImage": "principal.process.file.full_path",
+    "ParentProcessCommandLine": "principal.process.command_line",
+    "ParentProcessId": "principal.process.pid",
+    "ParentProcessGuid": "principal.process.product_specific_process_id",
+    "ParentUser": "principal.user.userid",
+    "IntegrityLevel": "target.process.integrity_level_rid",
+    "User": "target.user.userid",
+}
+MAIN_FILE_GROUP = {
+    "TargetFilename": "target.file.names",
+    "Image": "target.process.file.full_path",
+    "ObjectName": "target.file.full_path",
+    "OldName": "target.file.names",
+    "NewName": "target.file.names",
+    "OriginalFileName": "target.file.names",
+}
+
+
+def test_the_groups_changed_by_109_change_only_as_listed():
+    mappings = get_field_mappings()
+    process = {name: field for name, field in MAIN_PROCESS_GROUP.items() if name != "CurrentDirectory"}
+    assert mappings["process"] == {**process, "OriginalFileName": "target.process.file.exif_info.original_file"}
+    assert mappings["file"] == {
+        **MAIN_FILE_GROUP,
+        "TargetFilename": "target.file.full_path",
+        "Image": "principal.process.file.full_path",
+        "OriginalFileName": "target.file.exif_info.original_file",
+    }
+    assert mappings["image_load"] == IMAGE_LOAD_MAPPING

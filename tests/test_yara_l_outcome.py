@@ -339,14 +339,16 @@ level: medium
 
 
 def test_fields_mapped_to_one_udm_field_give_one_variable():
-    """Image and CurrentDirectory both map to target.process.file.full_path in a process_creation rule, and Image is
-    also listed twice. The meta line keeps every entry; outcome: has one variable."""
-    output = _convert(_parse(fields=["Image", "CurrentDirectory", "Image", "target.process.file.full_path"]))
-    full_path = "target.process.file.full_path"
+    """ParentImage and ParentProcessImage both map to principal.process.file.full_path in a process_creation rule, and
+    ParentImage is also listed twice. The meta line keeps every entry; outcome: has one variable."""
+    output = _convert(
+        _parse(fields=["ParentImage", "ParentProcessImage", "ParentImage", "principal.process.file.full_path"])
+    )
+    full_path = "principal.process.file.full_path"
     assert output == _expected(
         "hostile_meta",
         [TITLE, _fields_line(full_path, full_path, full_path, full_path)],
-        [_values("field_target_process_file_full_path", full_path)],
+        [_values("field_principal_process_file_full_path", full_path)],
     )
 
 

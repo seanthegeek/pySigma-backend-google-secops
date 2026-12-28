@@ -217,8 +217,8 @@ Some fields are left out of `outcome:` and appear only in the `meta:` `fields` l
 - a field whose variable name would be longer than 64 characters, with any `_2` suffix it would need. This is the
   backend's own limit, since Google documents none: the UDM schema nests some fields inside themselves (a process's
   `parent_process` is a process), so a valid field name can be any length;
-- a second field name that maps to a UDM field already written (`Image` and `CurrentDirectory` both map to
-  `target.process.file.full_path` in a `process_creation` rule);
+- a second field name that maps to a UDM field already written (`ParentImage` and `ParentProcessImage` both map to
+  `principal.process.file.full_path` in a `process_creation` rule);
 - every field after the 20th outcome variable, counting `$risk_score`, because Google's page says "You can define
   up to 20 outcome variables".
 

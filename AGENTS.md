@@ -399,9 +399,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       reference on its field before that, with its own error. A grouped alias is refused before `_field_written` turns
       to its members.
     - Refused after those checks: two names for one UDM field (the maintainer's decision). In a `process_creation`
-      rule, `Image|fieldref: CurrentDirectory` would compare `target.process.file.full_path` with itself, which finds
-      every event where the field is set. `User|fieldref: User` is refused too, because the backend sees only the UDM
-      names.
+      rule, `ParentImage|fieldref: ParentProcessImage` would compare `principal.process.file.full_path` with itself,
+      which finds every event where the field is set. `User|fieldref: User` is refused too, because the backend sees
+      only the UDM names.
     - `_field_written` refuses an expansion of field references (`|windash|fieldref`): pySigma's field mappings, the
       step that adds `$event1.` included, don't reach a reference inside an expansion.
     - pySigma never puts a field reference in a value list (see "Value lists").
@@ -481,11 +481,18 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - It does not add the SecOps pipeline by itself (`requires_pipeline = True`). Callers pass
     `secops_udm_pipeline()`, or `-p secops_udm` in sigma-cli.
 - **Design rule for pipelines (the maintainer's decision):** `secops_udm` stays generic. It maps each Sigma field to
-  exactly one UDM field, and only where Google's parsers agree on it. Mappings that belong to one parser (fields that
-  live in a map, such as `additional.fields[...]`, and fields a parser fills differently, see
-  [#109](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/109)) go in separate pipelines for that
-  parser, for example a future `secops_sysmon`. Users add such a pipeline with sigma-cli's `-p` only for the products
-  they ingest, as pySigma's Splunk backend does (`splunk_windows`, `splunk_cim`). No Sigma field maps to a list of
+  exactly one UDM field, and holds the mappings Google's parsers agree on. When a rule itself names the product that
+  recorded the event (for example `product: okta`), that product's mappings go in `secops_udm`, which applies them by
+  itself (the maintainer's decision, 2026-12-28; most products' mappings, Okta's included, aren't written yet). A
+  separate pipeline is for products that differ where the rule doesn't name
+  them, such as Sysmon or an EDR behind `category: process_creation`. An operating system (`product: windows`) doesn't
+  name the recording product. So mappings that belong to one parser (fields that live in a map, such as
+  `additional.fields[...]`, and fields a parser fills differently, see
+  [#109](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/109)) and that the rule doesn't name go in
+  separate pipelines for that parser, for example a future `secops_sysmon`. Users add such a pipeline with sigma-cli's
+  `-p` only for the products they ingest, as pySigma's Splunk backend does (`splunk_windows`, `splunk_cim`). A Sigma
+  field with no one UDM field, such as `CurrentDirectory`, is left unmapped and refused with the reason
+  (`UNMAPPED_FIELD_REASONS` in `mappings.py`, #109). No Sigma field maps to a list of
   UDM fields by default, because pySigma turns a list into an OR of the alternatives in every rule that uses the
   field (`FieldMappingTransformationBase.apply_detection_item` in pySigma 2.4.1's
   `sigma/processing/transformations/base.py` builds a `SigmaDetection` with `item_linking=ConditionOR`). A parser's
@@ -517,7 +524,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      (`SetRuleEventSourceTransformation`, using `resolve_event_types` and `resolve_field_groups` in
      `event_types.py`). A registry rename rule gets the `registry_rename` group in front, which maps
      `TargetObject`, the old name, to `src.registry.registry_key` (`add_registry_rename_group`, #68, #69). Which rules
-     those are is under [Registry renames](docs/field-mappings.md#registry-renames). The step stores the types in the
+     those are is under [Registry renames](docs/field-mappings.md#registry-renames). An image load rule gets the
+     `image_load` group in front of `process` (`add_image_load_group`, #109; see
+     [Image loads](docs/field-mappings.md#image-loads)). The step stores the types in the
      rule's `event_types` custom attribute as a sorted list, and removes it when there are none (#189). `to_dict()`
      saves it, and converting the saved rule reads it as the rule's own value: a filter that came from event IDs
      would otherwise be lost, because the field mappings have renamed `EventID` by then;
@@ -534,7 +543,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      `GroupedFields` (`GroupedAliasFieldNameTransformation`, #148): on a tenant `grouped.hash` is accepted but finds
      no events (#55, U5, G8, G9). It covers detection fields, field references and `rule.fields`.
      `grouped.namespace` is left as it is and the next step rejects it;
-  7. checks field names against the UDM schema, and the names `|fieldref` refers to;
+  7. checks field names against the UDM schema, and the names `|fieldref` refers to. For a field in
+     `UNMAPPED_FIELD_REASONS` (`CurrentDirectory`) the error says why it isn't mapped (#109). A mapping in an earlier
+     pipeline of the operator's renames the field first, so it isn't refused;
   8. on a field whose name ends in `integrity_level_rid` (`IntegrityLevel`, or the UDM field written directly), turns
      the six integrity level names and seven `S-1-16-` SIDs into the number UDM stores, ignoring case
      (`ConvertIntegrityLevelTransformation`, using `integrity_level_rids` in `mappings.py`), and writes names, SIDs,
@@ -667,10 +678,12 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - `event_types.py`: two separate decisions. `resolve_event_types` chooses the `metadata.event_type` filter from
     tables that follow Google's WINDOWS_SYSMON and WINEVTLOG parser pages (`CHANNEL_PROVIDERS` lists the Windows
     channels and their default providers, and `_winevtlog_provider` chooses the provider). `resolve_field_groups`
-    chooses the field-mapping groups from 1.0.0's tables, changed only where #51, #20, #68 and #69 require, so the
-    filter decision never removes field mappings; `tests/test_event_sources_1_0_0.py` enforces that. A rule's own
-    top-level `event_types` value replaces both; `SetRuleEventSourceTransformation` in `transformations.py` handles
-    that value. A [registry rename](docs/field-mappings.md#registry-renames) rule gets `registry_rename` in front;
+    chooses the field-mapping groups from 1.0.0's tables, with the changes that the module's docstring lists, so the
+    filter decision never removes field mappings; `tests/test_event_sources_1_0_0.py` enforces that. The docstring is
+    the only place that lists them: point to it rather than copy the list. A rule's own top-level
+    `event_types` value replaces both; `SetRuleEventSourceTransformation` in `transformations.py` handles that value.
+    A [registry rename](docs/field-mappings.md#registry-renames) rule gets `registry_rename` in front, and
+    an [image load](docs/field-mappings.md#image-loads) rule `image_load` (#109);
   - `utils.py`: `get_rule_detection_fields`;
   - `field_types.py`: `udm_field_type()`, which finds a UDM field's type (string, number, enum, and so on) in the
     schema, and the `$event1.` prefix helper; `validators.py` uses it to check field names. `value_type()` and
@@ -696,7 +709,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     carries `$event1.`;
   - `validators.py`: UDM field-name checks;
   - `errors.py`: `InvalidUDMFieldError`, a `SigmaTransformationError` that names the field, and the rule file when
-    the rule was loaded from a file.
+    the rule was loaded from a file, and says why for a field in `UNMAPPED_FIELD_REASONS`. The correlation checks
+    (`_checked_udm_field`) add the same reason.
 - `udm_field_schema.json`: the UDM field schema. `utils/get_field_schema_from_docs.py` generates it from Google's
   UDM field list page (`--html FILE` reads a saved copy, `--output FILE` writes elsewhere). It stops without
   writing anything when the page lacks the sections or tables it expects, and when an enumerated type's first row
@@ -967,6 +981,10 @@ third. Read the detail page, not only an overview, because overviews leave out e
     store `AccessMask` in `principal.process.access_mask`, and none sets `target.process.access_mask`. `0x10000` is
     stored as 65536 (checked on 4663). In some 4674 events `principal.process.access_mask` is 0, and one of these had
     the mask as text with Windows' `%%` codes in `additional.fields["AccessMask"]`.
+  - Settled on a SecOps tenant for process and file fields (#55, #109, 2026-12-28). Process events are found with
+    `target.process.file.exif_info.original_file != ""`. File creation events have the full path in
+    `target.file.full_path` and, in those looked at, no `target.file.names`. `principal.process.file.full_path` is
+    filled in file creation events, and `target.process.file.full_path` there holds the path of the written file.
   - Confirmed by the maintainer: a YARA-L `meta:` key can't repeat, so the backend writes one line per key and joins
     several values in that line with a comma and a space (`", "`).
 - **Sigma** (the input format): the [Sigma specification](https://github.com/SigmaHQ/sigma-specification) is the

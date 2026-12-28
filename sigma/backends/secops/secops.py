@@ -1928,9 +1928,9 @@ class SecOpsBackend(TextQueryBackend):
         - how SecOps compares a field that can hold several values with another field isn't known.
 
         After that, two names for one UDM field are refused. Two Sigma fields can map to the same UDM field, such as
-        Image and CurrentDirectory in a process_creation rule, and a comparison of a field with itself holds for every
-        event where the field is set. A rule that names one field twice (User|fieldref: User) is refused too, because
-        only the UDM names are known here.
+        ParentImage and ParentProcessImage in a process_creation rule, and a comparison of a field with itself holds
+        for every event where the field is set. A rule that names one field twice (User|fieldref: User) is refused too,
+        because only the UDM names are known here.
 
         |contains, |startswith and |endswith are refused, because the backend only compares whether two fields are
         equal. The errors name a field without the yara_l prefix, so both output formats give the same message, except

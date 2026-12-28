@@ -320,6 +320,7 @@ detection:
     sel:
         Image: a.exe
         User: u
+        OriginalFileName: b
     condition: sel
 '''
 outputs = [
@@ -344,14 +345,15 @@ EXPECTED_ORDER_OUTPUT = (
     ' AND metadata.product_event_type = "4663" nocase'
 )
 # FILE_CREATION is the alphabetically first of the five event types, so its mappings win: Image becomes
-# target.process.file.full_path (PROCESS_LAUNCH would give principal.process.file.full_path). The file mappings have
+# principal.process.file.full_path and OriginalFileName target.file.exif_info.original_file (PROCESS_LAUNCH would give
+# target.process.file.full_path and target.process.file.exif_info.original_file). The file mappings have
 # no User, so the next type that maps it, NETWORK_CONNECTION, wins for User: principal.user.userid (PROCESS_LAUNCH
 # would give target.user.userid).
 EXPECTED_MAPPING_OUTPUT = (
     '(metadata.event_type = "FILE_CREATION" OR metadata.event_type = "NETWORK_CONNECTION"'
     ' OR metadata.event_type = "PROCESS_LAUNCH" OR metadata.event_type = "REGISTRY_UNCATEGORIZED"'
-    ' OR metadata.event_type = "USER_LOGIN") AND target.process.file.full_path = "a.exe" nocase'
-    ' AND principal.user.userid = "u" nocase'
+    ' OR metadata.event_type = "USER_LOGIN") AND principal.process.file.full_path = "a.exe" nocase'
+    ' AND principal.user.userid = "u" nocase AND target.file.exif_info.original_file = "b" nocase'
 )
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
