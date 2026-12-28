@@ -12,7 +12,8 @@ differ, so they can't drift apart:
   can match;
 - `secops_udm_pipeline()`, for the rules that name Sysmon themselves (`service: sysmon`).
 
-After the step has run, no field of the rule has a name from the table any more, so running it again changes nothing.
+Running the step again changes nothing. It leaves a name from the table as it is only where the row isn't about the
+rule's events, or for `User` in a rule about clipboard changes, and it does the same the next time.
 """
 
 from dataclasses import dataclass
@@ -66,9 +67,9 @@ SYSMON_FIELDS: tuple[SysmonField, ...] = (
     # "If the EventID log field value is equal to 1 then, OriginalFileName log field is mapped to the src.file.full_path
     # UDM field." The page doesn't say where it is for an image load, so `secops_udm` maps it there.
     SysmonField("OriginalFileName", "src.file.full_path", frozenset({"1"})),
-    # "If the EventID log field value contain one of the following values: 15 17 18 24 25 then, Image log field is
+    # "If the EventID log field value contain one of the following values: 1 5 17 18 24 25 then, Image log field is
     # mapped to the target.process.file.full_path UDM field." Pipes are 17 and 18. `secops_udm` gives them the mappings
-    # of file events, whose Image is in `principal`. (15 is in the page's list for `principal` too.)
+    # of file events, whose Image is in `principal`.
     SysmonField("Image", "target.process.file.full_path", frozenset({"17", "18"})),
     # "If the EventID log field value is equal to 1 then, CurrentDirectory log field is mapped to the
     # additional.fields.current_directory UDM field." The page gives no field for other events, so a rule about one

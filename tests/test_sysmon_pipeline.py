@@ -716,6 +716,33 @@ def test_an_error_in_a_filter_names_the_filters_file(tmp_path: Any, item: str, m
     assert str(error.value) == f"{message} in {file}"
 
 
+@pytest.mark.parametrize(
+    ("condition", "named_file"),
+    [
+        pytest.param("Image: i", "the_filter.yml", id="without EventID"),
+        pytest.param("EventID: 1", "rule.yml", id="with EventID"),
+    ],
+)
+def test_only_a_rule_with_an_event_id_is_parsed_before_the_filter_is_checked(
+    tmp_path: Any, condition: str, named_file: str
+):
+    """Parsing a rule's condition gives every item, a filter's too, the location of the rule. So the step parses it only
+    when it has to read `EventID`, and otherwise the error names the file with the mistake."""
+    logsource = "logsource: {product: windows, service: sysmon}\n"
+    (tmp_path / "rule.yml").write_text(
+        f"title: Case\nname: case\n{logsource}event_types: [PROCESS_LAUNCH]\n"
+        f"detection:\n  sel: {{{condition}}}\n  condition: sel\n"
+    )
+    (tmp_path / "the_filter.yml").write_text(
+        f"title: The filter\n{logsource}filter:\n  rules: [case]\n"
+        "  excluded:\n    User|re: x\n  condition: not excluded\n"
+    )
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
+        SecOpsBackend(_both()).convert(SigmaCollection.load_ruleset([tmp_path]))
+    assert str(error.value).startswith("User has a regular expression, but Google's parser for Sysmon stores")
+    assert str(error.value).endswith(f" in {tmp_path / named_file}")
+
+
 CLIPBOARD_USER = (
     "User can't be used in a condition: Google's parser for Sysmon doesn't store the user name of a clipboard event "
     f"(event ID 24), only its domain, in {DOMAIN}"

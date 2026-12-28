@@ -104,5 +104,5 @@ value of a condition at its backslash:
 - **Only text is found in `additional.fields`** ([Map fields](map-fields.md#limits)). If the parser stored `Initiated`
   as a true or false value and not as text, a condition on it would find nothing.
 - **Some converted rules can't be saved.** pySigma's `to_dict()` raises an error for a rule in which a section has a
-  `User` split into two fields next to other fields, or a list with `|all` split that way. Save the rule before
-  converting it.
+  `User` split into two fields next to other fields, and for some lists with `|all` or `|neq` split that way. Save the
+  rule before converting it.

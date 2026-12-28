@@ -682,13 +682,14 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `sysmon_items(named)`. `SYSMON_FIELDS` is the only list of the fields that Google's WINDOWS_SYSMON page stores
     elsewhere, each with the quote it rests on and the Sysmon events it is about. The step
     (`SysmonFieldMappingTransformation`) runs on the rules `IsSysmonRuleCondition` accepts, builds its mapping for each
-    rule from that list, and afterwards no field has a name from the list, so running it twice changes nothing.
+    rule from that list, and changes nothing when it runs a second time.
     - `_split_user` splits a condition on `User` between `principal.administrative_domain` and `principal.user.userid`.
       It works on the parts of the value, so wildcards, escapes and `|cased` are kept. `_user_condition` decides what
       one value asks of each field and refuses what it can't split for certain. `tests/test_sysmon_pipeline.py`
       compares random rules on `DOMAIN\name` with the queries, and lists the cases in which they differ.
     - pySigma can't save a detection that mixes conditions and groups of conditions, so a rule in which `User` was
-      split next to other fields can't be saved, as with a mixed `Hashes` list.
+      split next to other fields can't be saved, as with a mixed `Hashes` list. Neither can some lists with `|all` or
+      `|neq`, which become several groups joined with AND.
   - `mappings.py`: field mappings, `sysmon_registry_event_types`, `integrity_level_rids` (the integrity level
     names and SIDs, with the numbers they stand for) and `dns_record_types` (DNS record type names and numbers, read
     from `dns_record_types.json`);
