@@ -541,8 +541,12 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      name is read in any case and without its `-` and `_` (`_compared_name`, #176), so `SHA-256` is `SHA256`; before
      `=` it is an ASCII letter or digit followed by ASCII letters, digits, `-` and `_`. The algorithm
      (MD5, SHA1, SHA256 or IMPHASH, from either form) is recorded on the value as a plain
-     attribute (`with_hash_algorithm` in `hashes.py`). Any other `ALGO=` prefix, and a value with nothing left after
-     its prefix (a `|expand` placeholder counts as something after it), raise
+     attribute (`with_hash_algorithm` in `hashes.py`). `to_dict()` saves a value recorded as MD5, SHA1 or SHA256 as
+     `ALGO=value`, with the prefix after any leading `*` (`_saved_hash_value` puts it in `original_value`, #191), so
+     converting the saved rule records the algorithm again. An import hash is saved without a prefix, and so are the
+     values of an item that a later step changes, because pySigma then saves the item's current values. Any other
+     `ALGO=` prefix, and a value with nothing left after its prefix (a `|expand` placeholder counts as something after
+     it), raise
      `SigmaFeatureNotSupportedByBackendError`; the error repeats at most 64 characters of the value. `hash` covers no
      sha512 field, so a `SHA512=` or `SHA512|` prefix raises too, and so does a `hash` value, not an import hash,
      that leaves 128 hex digits to search for with only `*` around them (#158). The Sigma field `sha512` isn't mapped

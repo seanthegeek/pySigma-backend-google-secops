@@ -8,6 +8,7 @@ left for the backend.
 """
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -280,16 +281,17 @@ def test_a_rejected_hash_value_names_the_rule_file(tmp_path: Path, value: str):
 
 def test_a_changed_item_is_marked_and_can_still_be_saved():
     # pySigma's conditions on applied processing items read the mark, and to_dict() reads original_value, which holds
-    # the values as the modifiers left them; reading the saved rule applies |contains again, which changes nothing.
+    # the values as the modifiers left them, with their algorithm prefix (#191); reading the saved rule applies
+    # |contains again, which changes nothing.
     rule = SigmaRule.from_yaml(RULE.format(detection="Hashes|contains: 'MD5=aa'", condition="sel"))
     secops_udm_pipeline().apply(rule)
     item = rule.detection.detections["sel"].detection_items[0]
     assert isinstance(item, SigmaDetectionItem)
     assert item.was_processed_by("secops_remove_hash_algo_from_hashes")
-    assert rule.to_dict()["detection"]["sel"] == {"hash|contains": "*aa*"}
+    assert rule.to_dict()["detection"]["sel"] == {"hash|contains": "*MD5=aa*"}
     reloaded = SigmaRule.from_dict(rule.to_dict()).detection.detections["sel"].detection_items[0]
     assert isinstance(reloaded, SigmaDetectionItem)
-    assert [str(value) for value in reloaded.value] == ["*aa*"]
+    assert [str(value) for value in reloaded.value] == ["*MD5=aa*"]
 
 
 def test_a_split_item_keeps_its_modifiers_once():
@@ -495,3 +497,188 @@ def test_a_name_of_another_algorithm_is_refused(detection: str, message: str, ou
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
         _convert(detection, output_format=output_format)
     assert str(error.value) == message
+
+
+# A converted rule is saved with to_dict() and converted again (#191). Each row is the rule's detection item, the
+# selection to_dict() gives after a conversion, and the default query and the YARA-L line of both the rule and the
+# saved rule.
+SavedRow = tuple[str, object, str, str]
+SHA1_DIGEST = "0123456789abcdef0123456789abcdef01234567"
+
+SAVED_WITH_THE_ALGORITHM: list[SavedRow] = [
+    ("Hashes: 'MD5=abc'", {"hash": "MD5=abc"}, 'hash = "abc" nocase', _any("md5", '= "abc" nocase')),
+    ("Hashes: 'SHA1=abc'", {"hash": "SHA1=abc"}, 'hash = "abc" nocase', _any("sha1", '= "abc" nocase')),
+    ("Hashes: 'SHA256=abc'", {"hash": "SHA256=abc"}, 'hash = "abc" nocase', _any("sha256", '= "abc" nocase')),
+    # The name is saved in one spelling, whichever the rule used, and with "=".
+    ("Hashes: 'sha-256=abc'", {"hash": "SHA256=abc"}, 'hash = "abc" nocase', _any("sha256", '= "abc" nocase')),
+    ("Hashes: 'MD5|abc'", {"hash": "MD5=abc"}, 'hash = "abc" nocase', _any("md5", '= "abc" nocase')),
+    ("Hashes: 'Sha_1|abc'", {"hash": "SHA1=abc"}, 'hash = "abc" nocase', _any("sha1", '= "abc" nocase')),
+    # The prefix goes after a leading *, which |contains and |endswith find again when the saved rule is read.
+    (
+        "Hashes|contains: 'MD5=abc'",
+        {"hash|contains": "*MD5=abc*"},
+        "hash = /abc/ nocase",
+        _any("md5", "= /abc/ nocase"),
+    ),
+    (
+        "Hashes|contains: 'MD5|abc'",
+        {"hash|contains": "*MD5=abc*"},
+        "hash = /abc/ nocase",
+        _any("md5", "= /abc/ nocase"),
+    ),
+    (
+        "Hashes|startswith: 'SHA1=abc'",
+        {"hash|startswith": "SHA1=abc*"},
+        "hash = /^abc/ nocase",
+        _any("sha1", "= /^abc/ nocase"),
+    ),
+    (
+        "Hashes|endswith: 'SHA256=abc'",
+        {"hash|endswith": "*SHA256=abc"},
+        "hash = /abc$/ nocase",
+        _any("sha256", "= /abc$/ nocase"),
+    ),
+    ("Hashes|cased: 'MD5=AbC'", {"hash|cased": "MD5=AbC"}, 'hash = "AbC"', _any("md5", '= "AbC"')),
+    (
+        "Hashes|contains|cased: 'MD5=AbC'",
+        {"hash|contains|cased": "*MD5=AbC*"},
+        "hash = /AbC/",
+        _any("md5", "= /AbC/"),
+    ),
+    ("Hashes|neq: 'MD5=abc'", {"hash|neq": "MD5=abc"}, 'hash != "abc" nocase', _none("md5", '!= "abc" nocase')),
+    # Wildcards, also at the start of the text after the prefix, and escaped characters.
+    ("Hashes: 'MD5=*abc'", {"hash": "*MD5=abc"}, "hash = /abc$/ nocase", _any("md5", "= /abc$/ nocase")),
+    ("Hashes: 'MD5=?abc'", {"hash": "MD5=?abc"}, "hash = /^.abc$/ nocase", _any("md5", "= /^.abc$/ nocase")),
+    ("Hashes: 'MD5=a*c'", {"hash": "MD5=a*c"}, "hash = /^a.*c$/ nocase", _any("md5", "= /^a.*c$/ nocase")),
+    ("Hashes: 'MD5=\\*a\\?c'", {"hash": "MD5=\\*a\\?c"}, 'hash = "*a?c" nocase', _any("md5", '= "*a?c" nocase')),
+    # The value is one backslash and then a wildcard.
+    (
+        "Hashes: 'MD5=\\\\*'",
+        {"hash": "MD5=\\\\*"},
+        "hash = /^\\\\/ nocase",
+        _any("md5", "= /^\\\\/ nocase"),
+    ),
+    # Text after the prefix that looks like another prefix.
+    ("Hashes: 'MD5=FOO=abc'", {"hash": "MD5=FOO=abc"}, 'hash = "FOO=abc" nocase', _any("md5", '= "FOO=abc" nocase')),
+    (
+        "Hashes: 'MD5=SHA1=abc'",
+        {"hash": "MD5=SHA1=abc"},
+        'hash = "SHA1=abc" nocase',
+        _any("md5", '= "SHA1=abc" nocase'),
+    ),
+    # A full digest keeps its algorithm too, also when its length is that of another one.
+    (
+        f"Hashes: 'SHA1={SHA1_DIGEST}'",
+        {"hash": f"SHA1={SHA1_DIGEST}"},
+        f'hash = "{SHA1_DIGEST}" nocase',
+        _any("sha1", f'= "{SHA1_DIGEST}" nocase'),
+    ),
+    (
+        f"Hashes: 'MD5={SHA1_DIGEST}'",
+        {"hash": f"MD5={SHA1_DIGEST}"},
+        f'hash = "{SHA1_DIGEST}" nocase',
+        _any("md5", f'= "{SHA1_DIGEST}" nocase'),
+    ),
+    # Lists: a value without an algorithm is saved as it is.
+    (
+        "Hashes|contains|all: ['MD5=aa', 'SHA1=bb', 'cc']",
+        {"hash|contains|all": ["*MD5=aa*", "*SHA1=bb*", "*cc*"]},
+        "hash = /aa/ nocase AND hash = /bb/ nocase AND hash = /cc/ nocase",
+        " AND ".join([_any("md5", "= /aa/ nocase"), _any("sha1", "= /bb/ nocase"), _any(None, "= /cc/ nocase")]),
+    ),
+    (
+        "Hashes: ['MD5=aa', 'md5|bb']",
+        {"hash": ["MD5=aa", "MD5=bb"]},
+        "hash = /^aa$|^bb$/ nocase",
+        _any("md5", "= /^aa$|^bb$/ nocase"),
+    ),
+    # Lists that the step splits in two, because some of their values are import hashes.
+    (
+        "Hashes|contains: ['MD5=aa', 'IMPHASH=bb']",
+        [{"hash|contains": "*MD5=aa*"}, {f"{IMPORT_HASH}|contains": "*bb*"}],
+        f"(hash = /aa/ nocase OR {IMPORT_HASH} = /bb/ nocase)",
+        f"({_any('md5', '= /aa/ nocase')} OR {YARA_L_IMPORT} = /bb/ nocase)",
+    ),
+    (
+        "Hashes|contains|all: ['MD5=aa', 'IMPHASH=bb']",
+        [{"hash|contains|all": "*MD5=aa*", f"{IMPORT_HASH}|contains|all": "*bb*"}],
+        f"hash = /aa/ nocase AND {IMPORT_HASH} = /bb/ nocase",
+        f"{_any('md5', '= /aa/ nocase')} AND {YARA_L_IMPORT} = /bb/ nocase",
+    ),
+    (
+        "Hashes|neq: ['SHA1=aa', 'IMPHASH=bb']",
+        [{"hash|neq": "SHA1=aa", f"{IMPORT_HASH}|neq": "bb"}],
+        f'hash != "aa" nocase AND {IMPORT_HASH} != "bb" nocase',
+        f'{_none("sha1", f"!= {AA}")} AND {YARA_L_IMPORT} != "bb" nocase',
+    ),
+]
+
+SAVED_WITHOUT_AN_ALGORITHM: list[SavedRow] = [
+    ("Hashes: 'IMPHASH=abc'", {IMPORT_HASH: "abc"}, f'{IMPORT_HASH} = "abc" nocase', f'{YARA_L_IMPORT} = "abc" nocase'),
+    (
+        "Imphash|contains: 'IMPHASH=abc'",
+        {f"{IMPORT_HASH}|contains": "*abc*"},
+        f"{IMPORT_HASH} = /abc/ nocase",
+        f"{YARA_L_IMPORT} = /abc/ nocase",
+    ),
+    ("Hashes: 'FOO|abc'", {"hash": "abc"}, 'hash = "abc" nocase', _any(None, '= "abc" nocase')),
+    ("Hashes|contains: 'abc'", {"hash|contains": "abc"}, "hash = /abc/ nocase", _any(None, "= /abc/ nocase")),
+    ("md5|contains: 'abc'", {"hash|contains": "abc"}, "hash = /abc/ nocase", _any(None, "= /abc/ nocase")),
+    ("Hashes|re: 'MD5=a+'", {"hash|re": "MD5=a+"}, "hash = /MD5=a+/", _any(None, "= /MD5=a+/")),
+    ("Hashes: 12", {"hash": 12}, 'hash = "12" nocase', _any(None, '= "12" nocase')),
+]
+
+
+def _saved_after(rules: SigmaCollection, conversions: int = 1) -> dict[str, Any]:
+    """The rule of rules as to_dict() gives it after it was converted to the default format, once or more often."""
+    for _ in range(conversions):
+        SecOpsBackend(secops_udm_pipeline()).convert(rules)
+    rule = rules.rules[0]
+    assert isinstance(rule, SigmaRule)
+    return rule.to_dict()
+
+
+@pytest.mark.parametrize(
+    ("detection", "saved", "default", "yara_l"), [*SAVED_WITH_THE_ALGORITHM, *SAVED_WITHOUT_AN_ALGORITHM]
+)
+def test_a_saved_rule_searches_for_the_same_hashes(detection: str, saved: object, default: str, yara_l: str):
+    expected = {"default": PREFIX + default, "yara_l": _yara_l_rule(yara_l)}
+    text = RULE.format(detection=detection, condition="sel")
+    for output_format, query in expected.items():
+        assert _convert(detection, output_format=output_format) == query
+
+    saved_rule = _saved_after(SigmaCollection.from_yaml(text))
+    assert saved_rule["detection"] == {"sel": saved, "condition": "sel"}
+    for output_format, query in expected.items():
+        backend = SecOpsBackend(secops_udm_pipeline())
+        assert backend.convert(SigmaCollection.from_dicts([saved_rule]), output_format) == [query]
+
+    # Converting the saved rule and saving it again changes nothing more.
+    assert _saved_after(SigmaCollection.from_dicts([saved_rule])) == saved_rule
+
+
+@pytest.mark.parametrize(
+    ("detection", "saved"),
+    [
+        ("Hashes|contains: 'MD5=aa'", {"hash|contains": "*MD5=aa*"}),
+        (
+            "Hashes: ['SHA1|aa', 'IMPHASH=bb', 'cc']",
+            [{"hash": ["SHA1=aa", "cc"]}, {IMPORT_HASH: "bb"}],
+        ),
+    ],
+)
+def test_a_rule_object_converted_twice_is_saved_with_one_prefix(detection: str, saved: object):
+    rules = SigmaCollection.from_yaml(RULE.format(detection=detection, condition="sel"))
+    assert _saved_after(rules, conversions=2)["detection"] == {"sel": saved, "condition": "sel"}
+
+
+def test_a_placeholder_is_saved_with_the_algorithm():
+    # The rule is saved before a pipeline fills in the placeholder, and the saved rule is converted with one that does.
+    rule = SigmaRule.from_yaml(RULE.format(detection="Hashes|contains|expand: 'MD5=%h%'", condition="sel"))
+    secops_udm_pipeline().apply(rule)
+    saved = rule.to_dict()
+    assert saved["detection"] == {"sel": {"hash|contains|expand": "*MD5=%h%*"}, "condition": "sel"}
+    backend = SecOpsBackend(H_VALUES + secops_udm_pipeline())
+    assert backend.convert(SigmaCollection.from_dicts([saved]), "yara_l") == [
+        _yara_l_rule(_any("md5", "= /aa|bb/ nocase"))
+    ]
