@@ -333,7 +333,7 @@ def _load_winevtlog_event_types() -> dict[str, dict[str, frozenset[str]]]:
 WINEVTLOG_EVENT_TYPES: dict[str, dict[str, frozenset[str]]] = _load_winevtlog_event_types()
 
 # ---------------------------------------------------------------------------------------------------------------------
-# The field mappings: 1.0.0's choice, with the changes #51, #20, #68 and #69 require.
+# The field mappings: 1.0.0's choice, with the changes #51, #20, #68, #69 and #109 require.
 # ---------------------------------------------------------------------------------------------------------------------
 
 # The field group of each category, service, product and event ID that 1.0.0 knew: the group of the event type it

@@ -124,9 +124,9 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             # `action_file_path` there.
             "TargetFilename": "target.file.full_path",
             # The program that touched the file is in `principal` (#109): the WINDOWS_SYSMON page maps Image to
-            # `principal.process.file.full_path` for its file events (11, 15, 23 and 26), and the Cortex XDR page maps
-            # `os_actor_process_image_path` there. The WINDOWS_SYSMON page puts Image in `target` for the pipe events
-            # (17 and 18), which have these mappings too.
+            # `principal.process.file.full_path` for its file events (2, 11, 15, 23 and 26), and the Cortex XDR page
+            # maps `os_actor_process_image_path` there. The WINDOWS_SYSMON page puts Image in `target` for the pipe
+            # events (17 and 18), which have these mappings too.
             "Image": "principal.process.file.full_path",
             "ObjectName": "target.file.full_path",
             "OldName": "target.file.names",

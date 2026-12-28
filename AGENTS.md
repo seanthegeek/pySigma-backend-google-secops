@@ -482,8 +482,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `secops_udm_pipeline()`, or `-p secops_udm` in sigma-cli.
 - **Design rule for pipelines (the maintainer's decision):** `secops_udm` stays generic. It maps each Sigma field to
   exactly one UDM field, and holds the mappings Google's parsers agree on. When a rule itself names the product that
-  recorded the event (for example `product: okta`), `secops_udm` applies that product's mappings by itself (the
-  maintainer's decision, 2026-12-28). A separate pipeline is for products that differ where the rule doesn't name
+  recorded the event (for example `product: okta`), that product's mappings go in `secops_udm`, which applies them by
+  itself (the maintainer's decision, 2026-12-28; most products' mappings, Okta's included, aren't written yet). A
+  separate pipeline is for products that differ where the rule doesn't name
   them, such as Sysmon or an EDR behind `category: process_creation`. An operating system (`product: windows`) doesn't
   name the recording product. So mappings that belong to one parser (fields that live in a map, such as
   `additional.fields[...]`, and fields a parser fills differently, see
@@ -677,8 +678,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - `event_types.py`: two separate decisions. `resolve_event_types` chooses the `metadata.event_type` filter from
     tables that follow Google's WINDOWS_SYSMON and WINEVTLOG parser pages (`CHANNEL_PROVIDERS` lists the Windows
     channels and their default providers, and `_winevtlog_provider` chooses the provider). `resolve_field_groups`
-    chooses the field-mapping groups from 1.0.0's tables, changed only where #51, #20, #68 and #69 require, so the
-    filter decision never removes field mappings; `tests/test_event_sources_1_0_0.py` enforces that. A rule's own
+    chooses the field-mapping groups from 1.0.0's tables, changed only where #51, #20, #68, #69 and #109 require,
+    so the filter decision never removes field mappings; `tests/test_event_sources_1_0_0.py` enforces that. A rule's own
     top-level `event_types` value replaces both; `SetRuleEventSourceTransformation` in `transformations.py` handles
     that value. A [registry rename](docs/field-mappings.md#registry-renames) rule gets `registry_rename` in front, and
     an [image load](docs/field-mappings.md#image-loads) rule `image_load` (#109);
