@@ -218,8 +218,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     parentheses or the backend can't tell. `bare_or` is false for a single comparison or function call, for a
     condition that writes its own parentheses (an `_AnyOf`, an `_AllOf`, a `_FieldComparison`, a negated `|cidr` call,
     a negated lookup, an OR below the top of the tree), for a negated `_AnyOf`, for a value list and a negated one, and
-    for every AND; it
-    is true for an OR without parentheses of more than one part, or of one part that has a bare OR, and for plain text
+    for every AND; it is true for an OR without parentheses of more than one part, or of one part that has a bare OR, and for plain text
     from pySigma's writers (a query expression).
     `convert_condition` and the public `convert_condition_or`, `convert_condition_and`, `convert_condition_not` and
     `convert_condition_field_eq_val` return the text it gives.

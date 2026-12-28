@@ -29,7 +29,7 @@ transformations:
   - id: admins
     type: query_expression_placeholders
     include: [admins]
-    expression: "{field} in %{id}"
+    expression: "{field} in %{id} nocase"
     mapping:
       admins: sigma_lists.admins
 ```
@@ -44,7 +44,7 @@ sigma convert -t secops -p secops_udm -p data-tables.yml -f yara_l rule.yml
 The first command writes:
 
 ```text
-metadata.event_type = "PROCESS_LAUNCH" AND target.process.command_line = /logon/ nocase AND (NOT target.user.userid in %sigma_lists.admins)
+metadata.event_type = "PROCESS_LAUNCH" AND target.process.command_line = /logon/ nocase AND (NOT target.user.userid in %sigma_lists.admins nocase)
 ```
 
 Here `sigma_lists` is the data table and `admins` its column. For a reference list, give its name alone. Create the
@@ -65,7 +65,7 @@ describes these forms:
 | `{field} in cidr %{id}` | Network ranges in CIDR notation |
 
 The first two can end in `nocase`, which ignores letter case; the page documents it for string and regular expression
-lists. Sigma compares text without regard to letter case, so you will usually want it.
+lists. Sigma compares text without regard to letter case, so the example above has it.
 
 ## Lookups under `not`
 
