@@ -19,6 +19,10 @@ mappings (shared by every kind) are applied to the fields the group doesn't map.
 group of its own.
 The `metadata.event_type` filter and the rule's `event_types` key are explained on [Event types](event-types.md).
 
+For rules with `product: windows` and `service: sysmon`, and for more rules with the `secops_sysmon` pipeline, a few
+fields are mapped before the groups are used, to where Google's parser for Sysmon stores them. [Sysmon](sysmon.md) lists
+them. Everything below is about the fields that are left.
+
 When several EventIDs have different groups, the groups are merged. Where two groups map the same Sigma field
 differently, the first of `file`, `network`, `process`, `registry`, `common` and `authentication` wins. That is the
 order this fork's `main` used: it sorted the event types by name and let the first win. (Version 1.0.0 merged them in
@@ -86,7 +90,9 @@ Where `Image`, `TargetFilename` and `OriginalFileName` go depends on the mapping
   `target.file.exif_info.original_file`.
 - In an image load rule, they are as under [Image loads](#image-loads).
 
-`CurrentDirectory` isn't mapped by any group (see [Limitations](limitations.md)).
+`CurrentDirectory` isn't mapped by any group (see [Limitations](limitations.md)). For Sysmon's events,
+`CurrentDirectory`, `OriginalFileName` in a process creation and `Image` in a pipe event are where
+[Sysmon](sysmon.md#what-changes) says.
 
 ## Tables
 

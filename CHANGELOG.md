@@ -344,7 +344,8 @@ by AttackIQ as `pysigma-backend-secops`.
   text must be in lower case. A `|windash` value is matched with the field's names, and a comparison, `|cidr` or field
   reference value is refused with the message for enum fields. SigmaHQ's
   `net_connection_win_adws_unusual_connection.yml`, which writes `Initiated: true`, converts. On Sysmon logs, Google's
-  parser page says `network.direction` is `OUTBOUND` for every network connection event
+  parser page says `network.direction` is `OUTBOUND` for every network connection event, so use the `secops_sysmon`
+  pipeline (see Added), which looks in `additional.fields["Initiated"]`
   ([field values](docs/field-values.md#initiated),
   [#109](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/109)).
 - Conditions on numeric fields, the fields whose type in the UDM schema is `int32`, `int64`, `uint32`, `uint64`,
@@ -777,6 +778,9 @@ by AttackIQ as `pysigma-backend-secops`.
   - `CurrentDirectory` is an error, because SecOps has no single field for it (1.0.0:
     `target.process.file.full_path`, the program's own path).
 
+  For events recorded by Sysmon, `OriginalFileName`, `Image` and `CurrentDirectory` can be elsewhere: see
+  `secops_sysmon` under Added.
+
   See [Field mappings](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md#program-file-and-file-name-fields).
 - Registry rename rules convert, and look for the old name where Google stores it. `category: registry_rename` had no
   registry field mappings, so a rule for it that used `TargetObject` or `NewName` failed with `InvalidUDMFieldError`
@@ -788,6 +792,14 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Added
 
+- The `secops_sysmon` pipeline, for events recorded by Sysmon for Windows
+  ([#109](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/109)). It maps the fields that Google's
+  parser for Sysmon stores in other places than `secops_udm` looks in: `OriginalFileName` in process creations, `Image`
+  in pipe events, `CurrentDirectory`, `Initiated`, `ParentUser` and `User`, whose value is split into a domain and a
+  name. `QueryStatus` is an error that says what to write instead. Use it together with `secops_udm`
+  (`-p secops_sysmon -p secops_udm`). For rules with `product: windows` and `service: sysmon`, `secops_udm` makes the
+  same changes by itself. The mappings follow Google's parser page and haven't been checked on real Sysmon events. See
+  [Sysmon](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/sysmon.md).
 - `not` in front of a data table or reference list lookup, which a pipeline's `query_expression_placeholders` step
   writes for a `|expand` placeholder, is converted on a field that holds one value
   ([#119](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/119)). On a field that can hold several
@@ -809,10 +821,11 @@ by AttackIQ as `pysigma-backend-secops`.
 - Map fields with a key, such as `additional.fields["key"]` and `target.labels["key"]`, can be used in rules,
   correlation rules and your own pipelines, in both formats
   ([#111](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/111)). They are written as text fields
-  that hold one value. `secops_udm` maps no Sigma field to one. See
+  that hold one value. Of the package's own mappings, only those for Sysmon use them. See
   [Map fields](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/map-fields.md).
 - `|fieldref`, which compares two fields of one event, converts in both formats
-  ([#118](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/118)). `User|fieldref: ParentUser` is
+  ([#118](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/118)). `User|fieldref: ParentUser`
+  in a `process_creation` rule is
   `(target.user.userid = principal.user.userid nocase AND target.user.userid != "")`, and `not` and `|neq` also find
   events where either field isn't set. Fields that don't hold text, grouped fields, fields that can hold several values,
   two Sigma fields that map to one UDM field (such as `ParentImage` and `ParentProcessImage` in a `process_creation`

@@ -11,7 +11,7 @@ from .hashes import IMPORT_HASH_FIELD
 
 # Sigma fields that are left unmapped on purpose, and why. `InvalidUDMFieldError` (`errors.py`) and the correlation
 # checks add the reason to the error. A mapping in an earlier pipeline of the operator's renames the field first, so
-# neither sees it.
+# neither sees it. Neither do they for a Sysmon rule, where the step in `sysmon.py` maps it.
 #
 # CurrentDirectory: Google's parsers store a process's working directory in different places (#109). The
 # WINDOWS_SYSMON page
@@ -24,8 +24,9 @@ UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
     {
         "CurrentDirectory": (
             "SecOps has no single field for a process's working directory, because Google's parsers store it in "
-            "different places. Write the UDM field your parser fills in the rule, or map CurrentDirectory to it in a "
-            "processing pipeline of your own that runs before secops_udm"
+            "different places. If Sysmon for Windows recorded the events, add the secops_sysmon pipeline "
+            "(-p secops_sysmon). Otherwise write the UDM field your parser fills in the rule, or map CurrentDirectory "
+            "to it in a processing pipeline of your own that runs before secops_udm"
         ),
     }
 )

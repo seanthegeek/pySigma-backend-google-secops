@@ -37,8 +37,9 @@ STARTED = "target.process.file.full_path"
 
 WHY = (
     ": SecOps has no single field for a process's working directory, because Google's parsers store it in different "
-    "places. Write the UDM field your parser fills in the rule, or map CurrentDirectory to it in a processing pipeline "
-    "of your own that runs before secops_udm"
+    "places. If Sysmon for Windows recorded the events, add the secops_sysmon pipeline (-p secops_sysmon). Otherwise "
+    "write the UDM field your parser fills in the rule, or map CurrentDirectory to it in a processing pipeline of your "
+    "own that runs before secops_udm"
 )
 REFUSED = f"Field 'CurrentDirectory' isn't a UDM field, and the secops_udm pipeline didn't map it to one{WHY}"
 
@@ -183,6 +184,8 @@ def _sysmon_query(event_id: int, program: str, original: str) -> str:
 )
 @pytest.mark.parametrize("logsource", [SYSMON, {"service": "sysmon"}], ids=["windows", "no product"])
 def test_sysmon_event_ids(logsource: dict[str, str], event_id: int, program: str, original: str, output_format: str):
+    if logsource == SYSMON and event_id == 1:
+        original = "src.file.full_path"  # The rule names Sysmon for Windows (tests/test_sysmon_pipeline.py).
     selection = {"EventID": event_id, "Image": "a", "OriginalFileName": "b"}
     assert _convert(_rules(logsource, selection), output_format) == _expected(
         _sysmon_query(event_id, program, original), output_format
@@ -270,7 +273,7 @@ def test_fieldref(logsource: dict[str, str], selection: dict[str, str], first: s
         (PROCESS, {"CurrentDirectory|fieldref": "Image"}, "not sel"),
         (IMAGE_LOAD, {"CurrentDirectory": "a"}, "sel"),
         (FILE, {"CurrentDirectory": "a"}, "sel"),
-        (SYSMON, {"EventID": 1, "CurrentDirectory": "a"}, "sel"),
+        ({"service": "sysmon"}, {"EventID": 1, "CurrentDirectory": "a"}, "sel"),
         (UNKNOWN, {"CurrentDirectory": "a"}, "sel"),
     ],
 )

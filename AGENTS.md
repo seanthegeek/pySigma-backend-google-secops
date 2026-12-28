@@ -19,7 +19,7 @@ since 2025-11-28. These names are easy to mix up:
 | PyPI package (this fork) | `pysigma-backend-google-secops` |
 | PyPI package (AttackIQ's) | `pysigma-backend-secops` |
 | Python modules (both packages) | `sigma.backends.secops`, `sigma.pipelines.secops` |
-| sigma-cli backend and pipeline | `-t secops`, `-p secops_udm` |
+| sigma-cli backend and pipelines | `-t secops`, `-p secops_udm`, `-p secops_sysmon` (this fork only) |
 
 Both PyPI packages install the same module files, so installing or uninstalling one changes the other. pySigma's
 plugin directory still maps `secops` to AttackIQ's package, so `sigma plugin install secops` installs the old package
@@ -474,8 +474,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     (`_OWN_STEPS`, recognized by identity), wherever they are in the three pipelines it combines
     (`_own_steps_copied`). `tests/test_output_format_pipelines.py` compares the combined pipeline with the one
     pySigma's method makes. A step that a caller or subclass supplies isn't copied, and neither is a condition someone
-    adds to one of this package's steps: everything that uses it shares it. The steps of `secops_udm_pipeline()`
-    aren't copied either, so each thread needs its own backend and its own `secops_udm_pipeline()`. A subclass that
+    adds to one of this package's steps: everything that uses it shares it. The steps of `secops_udm_pipeline()` and
+    `secops_sysmon_pipeline()` aren't copied either, so each thread needs its own backend and its own pipelines. (The
+    Sysmon step also keeps the mapping of the rule it is working on.) A subclass that
     overrides `init_processing_pipeline` must call `super()` (`SecOpsBackend`'s method), or its backends share this
     package's steps and conversions in different threads can fail.
   - It does not add the SecOps pipeline by itself (`requires_pipeline = True`). Callers pass
@@ -483,25 +484,27 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
 - **Design rule for pipelines (the maintainer's decision):** `secops_udm` stays generic. It maps each Sigma field to
   exactly one UDM field, and holds the mappings Google's parsers agree on. When a rule itself names the product that
   recorded the event (for example `product: okta`), that product's mappings go in `secops_udm`, which applies them by
-  itself (the maintainer's decision, 2026-12-28; most products' mappings, Okta's included, aren't written yet). A
-  separate pipeline is for products that differ where the rule doesn't name
-  them, such as Sysmon or an EDR behind `category: process_creation`. An operating system (`product: windows`) doesn't
-  name the recording product. So mappings that belong to one parser (fields that live in a map, such as
-  `additional.fields[...]`, and fields a parser fills differently, see
+  itself (the maintainer's decision, 2026-12-28; only Sysmon's, for `product: windows` with `service: sysmon`, are
+  written so far). A separate pipeline is for products that differ where the rule doesn't name them, such as Sysmon or
+  an EDR behind `category: process_creation`. An operating system (`product: windows`) doesn't name the recording
+  product. So mappings that belong to one parser (fields that live in a map, such as `additional.fields[...]`, and
+  fields a parser fills differently, see
   [#109](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/109)) and that the rule doesn't name go in
-  separate pipelines for that parser, for example a future `secops_sysmon`. Users add such a pipeline with sigma-cli's
-  `-p` only for the products they ingest, as pySigma's Splunk backend does (`splunk_windows`, `splunk_cim`). A Sigma
-  field with no one UDM field, such as `CurrentDirectory`, is left unmapped and refused with the reason
-  (`UNMAPPED_FIELD_REASONS` in `mappings.py`, #109). No Sigma field maps to a list of
-  UDM fields by default, because pySigma turns a list into an OR of the alternatives in every rule that uses the
-  field (`FieldMappingTransformationBase.apply_detection_item` in pySigma 2.4.1's
-  `sigma/processing/transformations/base.py` builds a `SigmaDetection` with `item_linking=ConditionOR`). A parser's
-  pipeline is also where that parser's `metadata.log_type` filter belongs
-  ([#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)). One exception, also the
-  maintainer's decision: in YARA-L the backend writes a grouped alias (`hash`, `user` and the others) as an OR of its
-  member fields. The alias is Google's own and that OR is what it means in UDM search (#55, U2); a rule has no field
-  for it (#145). This is how the backend writes an alias, not a mapping choice. The default format keeps the alias,
-  except where no member may match or none may be set (#199).
+  separate pipelines for that parser, as Sysmon's do in `secops_sysmon`. Where a rule may name the product or not, one
+  function makes the steps for both pipelines (`sysmon_items`), so they can't differ. Users add such a pipeline with
+  sigma-cli's `-p` only for the products they ingest, as pySigma's Splunk backend does (`splunk_windows`, `splunk_cim`).
+  A Sigma field with no one UDM field, such as `CurrentDirectory`, is left unmapped and refused with the reason
+  (`UNMAPPED_FIELD_REASONS` in `mappings.py`, #109). No Sigma field maps to a list of UDM fields by default, because
+  pySigma turns a list into an OR of the alternatives in every rule that uses the field
+  (`FieldMappingTransformationBase.apply_detection_item` in pySigma 2.4.1's `sigma/processing/transformations/base.py`
+  builds a `SigmaDetection` with `item_linking=ConditionOR`). A parser's pipeline is also where that parser's
+  `metadata.log_type` filter belongs ([#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)).
+  One exception, also the maintainer's decision: in YARA-L the backend writes a grouped alias (`hash`, `user` and the
+  others) as an OR of its member fields. The alias is Google's own and that OR is what it means in UDM search (#55, U2);
+  a rule has no field for it (#145). This is how the backend writes an alias, not a mapping choice. The default format
+  keeps the alias, except where no member may match or none may be set (#199). Another is `User` in Sysmon's events:
+  Google's parser stores the two parts of `DOMAIN\name` in two fields, so a condition on it is split between them
+  (#109).
 - `sigma/backends/secops/correlation.py`: reads and checks a correlation rule for the backend (`checked_correlation`,
   `check_reachable`, `grouping_field`, `check_comparable` and `counted_field`), and holds the messages for what can't
   be converted. It imports nothing from `secops.py`.
@@ -535,37 +538,40 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      `metadata.event_type` (`ConvertSysmonRegistryEventTypeTransformation`, using `sysmon_registry_event_types` in
      `mappings.py`). Any other value is an error. A negated `EventType` is an error too, because several Sysmon
      words give one UDM type, so excluding one would exclude the others;
-  5. maps Sigma field names to UDM fields, both fields of a `|fieldref` condition included. One step
+  5. for a rule with `product: windows` and `service: sysmon`, maps the fields that Google's parser for Sysmon stores
+     elsewhere (`sysmon_items(named=True)`, see `sysmon.py` below, #109). It must run before step 6, which renames the
+     same fields;
+  6. maps Sigma field names to UDM fields, both fields of a `|fieldref` condition included. One step
      (`EventTypeFieldMappingTransformation`) maps every field, with the rule's field groups over the common mappings.
      Keep it one step: pySigma counts a `|fieldref` condition as mapped once a mapping step has looked at the field it
      refers to, so a later step that runs only on conditions no earlier step mapped skips it (#65);
-  6. renames `grouped.<alias>` to `<alias>` for the eight aliases in both `TopLevelFields["grouped"]` and
+  7. renames `grouped.<alias>` to `<alias>` for the eight aliases in both `TopLevelFields["grouped"]` and
      `GroupedFields` (`GroupedAliasFieldNameTransformation`, #148): on a tenant `grouped.hash` is accepted but finds
      no events (#55, U5, G8, G9). It covers detection fields, field references and `rule.fields`.
      `grouped.namespace` is left as it is and the next step rejects it;
-  7. checks field names against the UDM schema, and the names `|fieldref` refers to. For a field in
+  8. checks field names against the UDM schema, and the names `|fieldref` refers to. For a field in
      `UNMAPPED_FIELD_REASONS` (`CurrentDirectory`) the error says why it isn't mapped (#109). A mapping in an earlier
-     pipeline of the operator's renames the field first, so it isn't refused;
-  8. on a field whose name ends in `integrity_level_rid` (`IntegrityLevel`, or the UDM field written directly), turns
+     pipeline of the operator's, or step 5, renames the field first, so it isn't refused;
+  9. on a field whose name ends in `integrity_level_rid` (`IntegrityLevel`, or the UDM field written directly), turns
      the six integrity level names and seven `S-1-16-` SIDs into the number UDM stores, ignoring case
      (`ConvertIntegrityLevelTransformation`, using `integrity_level_rids` in `mappings.py`), and writes names, SIDs,
      numbers and strings of plain digits that stand for the same number once (an exact whole number only; a float
      is never merged). `''`, `*` alone, `null`, `|exists` and comparisons are passed on and are never merged; any other
      string is an error;
-  9. on a field whose name ends in `access_mask` (`AccessMask`, or the UDM field written directly), turns text made
+  10. on a field whose name ends in `access_mask` (`AccessMask`, or the UDM field written directly), turns text made
      of `0x` or `0X` and ASCII hex digits into its number (`ConvertAccessMaskTransformation`, #100). A hex number above
      the largest uint64 is an error, found from the number of hex digits before the number is made. It handles other
-     values as step 8 does. A converted number a `SigmaNumber` can't hold exactly (above 2^53) is stored as its digits
+     values as step 9 does. A converted number a `SigmaNumber` can't hold exactly (above 2^53) is stored as its digits
      (`_number_value`), which the backend writes on a numeric field as they are;
-  10. on `network.dns.questions.type` only (`record_type`, or the UDM field written directly), turns DNS record type
+  11. on `network.dns.questions.type` only (`record_type`, or the UDM field written directly), turns DNS record type
      names from IANA's registry into their numbers, ignoring case (`ConvertDnsRecordTypeTransformation`, using
-     `dns_record_types` in `mappings.py`, #98). It handles other values as step 8 does, because the classes of steps 8,
-     9 and 10 are all subclasses of `_ConvertNamesToNumbersTransformation`;
-  11. converts enum values (`ConvertEnumValueTransformation`, using `enum_mappings` in `mappings.py`, which has only
+     `dns_record_types` in `mappings.py`, #98). It handles other values as step 9 does, because the classes of steps 9,
+     10 and 11 are all subclasses of `_ConvertNamesToNumbersTransformation`;
+  12. converts enum values (`ConvertEnumValueTransformation`, using `enum_mappings` in `mappings.py`, which has only
      `network.direction`, Sysmon's `Initiated`): a boolean is looked up as `"true"` or `"false"` (#89), a plain string
      ignoring case, and a `|cased` string or `|re` pattern by its exact text. Any other value type goes on to the
      backend;
-  12. in string values of the field `hash` (mapped from `Hashes`, `md5`, `sha1` and `sha256`, or written as `hash` or
+  13. in string values of the field `hash` (mapped from `Hashes`, `md5`, `sha1` and `sha256`, or written as `hash` or
      `grouped.hash`), removes the algorithm prefix (`RemoveHashAlgoFromValueTransformation`, #110), working on the
      value's parts so wildcards, `|cased` and escapes are kept (#15): `ALGO|value` keeps the part after the last `|`,
      and `MD5=`, `SHA1=`, `SHA256=` and `IMPHASH=` (after any leading `*`) are removed. A name is read in any case and
@@ -584,7 +590,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      are left alone (#87, #95). An IMPHASH value goes to `IMPORT_HASH_FIELD`
      (`target.process.file.file_metadata.pe.import_hash`, from Google's WINDOWS_SYSMON parser page; #55 M6): an item of
      only import hashes is renamed, and a mixed one is split in two, joined with OR (AND for `|all`, swapped for
-     `|neq`). This step decides where an `IMPHASH=` value goes, in both formats; the field mappings (step 5) send the
+     `|neq`). This step decides where an `IMPHASH=` value goes, in both formats; the field mappings (step 6) send the
      Sigma fields `imphash` and `Imphash` to the same field. The step also runs on `IMPORT_HASH_FIELD` itself, where it
      removes an `IMPHASH=` or `IMPHASH|` prefix, rejects a prefix naming MD5, SHA1, SHA256 or SHA512 (and any unknown
      `ALGO=`), and never moves or splits the item.
@@ -672,6 +678,18 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - `hashes.py`: `IMPORT_HASH_FIELD`, `KNOWN_ALGORITHMS`, and `with_hash_algorithm` and `hash_algorithm`, which
     record and read the algorithm of a hash value as a plain attribute of the value (#110). It imports nothing from
     the backend;
+  - `sysmon.py`: `secops_sysmon_pipeline()` and the one step it shares with `secops_udm` (#109), made by
+    `sysmon_items(named)`. `SYSMON_FIELDS` is the only list of the fields that Google's WINDOWS_SYSMON page stores
+    elsewhere, each with the quote it rests on and the Sysmon events it is about. The step
+    (`SysmonFieldMappingTransformation`) runs on the rules `IsSysmonRuleCondition` accepts, builds its mapping for each
+    rule from that list, and changes nothing when it runs a second time.
+    - `_split_user` splits a condition on `User` between `principal.administrative_domain` and `principal.user.userid`.
+      It works on the parts of the value, so wildcards, escapes and `|cased` are kept. `_user_condition` decides what
+      one value asks of each field and refuses what it can't split for certain. `tests/test_sysmon_pipeline.py`
+      compares random rules on `DOMAIN\name` with the queries, and lists the cases in which they differ.
+    - pySigma can't save a detection that mixes conditions and groups of conditions, so a rule in which `User` was
+      split next to other fields can't be saved, as with a mixed `Hashes` list. Neither can some lists with `|all` or
+      `|neq`, which become several groups joined with AND.
   - `mappings.py`: field mappings, `sysmon_registry_event_types`, `integrity_level_rids` (the integrity level
     names and SIDs, with the numbers they stand for) and `dns_record_types` (DNS record type names and numbers, read
     from `dns_record_types.json`);
@@ -1168,6 +1186,8 @@ These apply to all Python code in the repository, including tests and `utils/`.
     rule file's location. These rules are parsed by then:
     - a `product: windows` rule with `service: sysmon` or a channel in `CHANNEL_PROVIDERS`, whatever fields it tests,
       unless it has a category the event-type tables know or its own `event_types`;
+    - a `product: windows` rule with `service: sysmon` that tests `EventID`, unless its category is one Sysmon records
+      (`sysmon_event_ids`), also with its own `event_types`;
     - a rule with the `registry` field mappings that tests `EventID` or `EventType` (in the category
       `registry_rename`, only one that tests `EventType`).
 
@@ -1320,9 +1340,11 @@ These rules come from bugs that reviews found in this package.
 
 ### Public entry points
 
-- `SecOpsBackend.convert()` and `SecOpsBackend.convert_rule()`, with `secops_udm_pipeline()` applied
-  (`sigma/backends/secops/secops.py`, `sigma/pipelines/secops/secops.py`).
-- `sigma convert -t secops -p secops_udm <rule>` in sigma-cli, in both output formats.
+- `SecOpsBackend.convert()` and `SecOpsBackend.convert_rule()`, with `secops_udm_pipeline()` applied, alone or after
+  `secops_sysmon_pipeline()` (`sigma/backends/secops/secops.py`, `sigma/pipelines/secops/secops.py`,
+  `sigma/pipelines/secops/sysmon.py`).
+- `sigma convert -t secops -p secops_udm <rule>` in sigma-cli, with or without `-p secops_sysmon`, in both output
+  formats.
 
 ### Supported versions
 
