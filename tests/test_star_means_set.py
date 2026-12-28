@@ -287,7 +287,7 @@ SAVED: dict[str, tuple[dict[str, Any], dict[str, str] | None, list[ProcessingPip
         {"Hashes": ["*", "MD5=abc"]},
         None,
         [ProcessingPipeline(), _secops_udm()],
-        {"hash": ["*", "abc"]},
+        {"hash": ["*", "MD5=abc"]},
         '(hash != "" OR hash = "abc" nocase)',
     ),
     "import hash": (
