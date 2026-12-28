@@ -48,8 +48,11 @@ metadata.event_type = "PROCESS_LAUNCH" AND target.process.command_line = /logon/
 ```
 
 Here `sigma_lists` is the data table and `admins` its column. For a reference list, give its name alone. Create the
-list before you save a rule that names it. Write a Windows path in a table with single backslashes, as the event holds
-it, not doubled as in a quoted string of a search.
+list before you save a rule that names it.
+
+Write a Windows path in a data table with single backslashes, as the event holds it, not doubled as in a quoted string
+of a search. In a reference list of strings, double them (`C:\\Windows\\explorer.exe`), because
+[a backslash there escapes the character after it](https://docs.cloud.google.com/chronicle/docs/reference/reference-lists#string_reference_lists).
 
 ## Which lookup to write
 
@@ -101,7 +104,8 @@ Google's
 | `in cidr` | 5 | 2 |
 
 In a YARA-L rule, a grouped field uses one lookup for each member: six for `file_path`, eight for `process_id` and three
-for `namespace`. The backend doesn't count lookups.
+for `namespace`. So `in regex` on `file_path` or `process_id` is always over the limit in a rule. The backend doesn't
+count lookups, so it gives no error for this.
 
 ## A field with several values in a rule
 
