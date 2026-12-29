@@ -401,7 +401,8 @@ def _in_either_field(item: SigmaDetectionItem, fields: Iterable[str]) -> SigmaDe
     SigmaHQ rule has one on such a field.
     """
     values: list[SigmaType] = item.value or [SigmaNull()]
-    # What to_dict() saves, if pySigma can still tell which value each came from.
+    # What to_dict() saves. A step of the user's that added or removed values without changing original_value leaves no
+    # way to tell which value each came from, and then the rule can't be saved.
     originals = item.original_value if item.value else values
     if originals is not None and len(originals) != len(values):
         originals = None
@@ -478,6 +479,9 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
             self._check_comparison((detection_item.field, *referenced), detection_item)
         udm = self.mapping.get(detection_item.field)
         if isinstance(udm, list):
+            # As pySigma's own mapping does. Its strict_field_mapping_failure step refuses a field without this.
+            if self._pipeline is not None:
+                self._pipeline.field_mappings.add_mapping(detection_item.field, udm)
             return _in_either_field(detection_item, udm)
         return super().apply_detection_item(detection_item)
 

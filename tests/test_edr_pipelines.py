@@ -25,8 +25,14 @@ from sigma.pipelines.secops.edr import DEFENDER, EdrFieldMappingTransformation, 
 from sigma.pipelines.secops.validators import is_valid_udm_field
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.resolver import ProcessingPipelineResolver
-from sigma.processing.transformations import FieldMappingTransformation
-from sigma.rule import SigmaRule
+from sigma.processing.transformations import (
+    FieldMappingTransformation,
+    ReplaceStringTransformation,
+    StrictFieldMappingFailure,
+)
+from sigma.processing.transformations.base import DetectionItemTransformation, PreprocessingTransformation
+from sigma.rule import SigmaDetectionItem, SigmaRule
+from sigma.types import SigmaString
 from tests.correlation_helpers import CheckedBackend, collection, correlation, expected_rule
 from tests.query_oracle import Event, compile_query, sigma_matches
 
@@ -437,7 +443,10 @@ def test_image_is_one_field_in_every_other_category(category: str):
 @pytest.mark.parametrize("condition", ["sel", "not sel"])
 @pytest.mark.parametrize("shape", EITHER_SHAPES)
 def test_a_saved_rule_with_a_field_in_either_of_two(shape: str, condition: str):
-    """It converts to the same query, or can't be saved. It never becomes another query."""
+    """It converts to the same query, or can't be saved.
+
+    The rules here have one selection with one condition on the field. When the condition is in a list of maps, the
+    query of the saved rule can have fewer redundant parentheses, with the same meaning."""
     modifiers, value, _, _ = EITHER_SHAPES[shape]
     rule = _rule("process_creation", {f"Image{modifiers}": value}, condition)
     rules = SigmaCollection.from_dicts([rule])
@@ -468,6 +477,72 @@ def test_a_condition_on_two_fields_next_to_another_cannot_be_saved(selection: di
     converted = rules.rules[0]
     assert isinstance(converted, SigmaRule)
     with pytest.raises(SigmaValueError, match=message):
+        converted.to_dict()
+
+
+def test_saving_a_list_of_maps_can_lose_redundant_parentheses():
+    rules = SigmaCollection.from_dicts([_rule("process_creation", [{"Image": "a"}, {"CommandLine": "c"}])])
+    [query] = SecOpsBackend(_both()).convert(rules)
+    command = 'target.process.command_line = "c" nocase'
+    image = _image_is("a").replace("{e}", "")
+    assert query == f"({image} OR {command})"
+    converted = rules.rules[0]
+    assert isinstance(converted, SigmaRule)
+    assert _convert(converted.to_dict()) == f"({image[1:-1]} OR {command})"
+
+
+def test_the_error_of_a_rule_that_cannot_be_saved_names_its_file(tmp_path: Path):
+    file = tmp_path / "rule.yml"
+    file.write_text(
+        "title: Case\nlogsource: {product: windows, category: process_creation}\n"
+        "detection:\n  sel: {Image|contains|all: [a, b]}\n  condition: sel\n"
+    )
+    rule = SigmaCollection.load_ruleset([tmp_path]).rules[0]
+    assert isinstance(rule, SigmaRule)
+    # Not converted, because pySigma fills in the file when the backend reads the condition.
+    secops_defender_pipeline().apply(rule)
+    with pytest.raises(SigmaValueError) as error:
+        rule.to_dict()
+    assert str(error.value).endswith(f" in {file}")
+
+
+def _step(transformation: PreprocessingTransformation) -> ProcessingPipeline:
+    return ProcessingPipeline(items=[ProcessingItem(transformation)])
+
+
+@FORMATS
+def test_pysigmas_strict_mapping_step_accepts_a_field_in_either_of_two(output_format: str):
+    """The step refuses a rule with a field that no mapping step recorded as mapped."""
+    rule = _rule("process_creation", {"Image": "a", "IntegrityLevel": "High"})
+    assert _convert(rule, output_format, _both() + _step(StrictFieldMappingFailure())) == _expected(
+        f'{_image_is("a")} AND {{e}}{LEVEL} = "High" nocase', output_format
+    )
+
+
+@FORMATS
+def test_a_value_that_an_earlier_step_empties_asks_whether_neither_field_is_set(output_format: str):
+    """With skip_special the step leaves an empty text part in the value, so the value isn't without parts."""
+    pipeline = _step(ReplaceStringTransformation("Q", "", skip_special=True)) + _both()
+    query = f'{ONE} = "" nocase AND {OTHER} = "" nocase'
+    assert _convert(_rule("process_creation", {"Image": "Q"}), output_format, pipeline) == _expected(
+        query, output_format
+    )
+
+
+class _AddValue(DetectionItemTransformation):
+    """Adds a value without changing original_value, which to_dict() saves."""
+
+    def apply_detection_item(self, detection_item: SigmaDetectionItem) -> None:
+        detection_item.value = [*detection_item.value, SigmaString("b")]
+
+
+def test_a_rule_whose_values_an_earlier_step_added_to_converts_but_cannot_be_saved():
+    rules = SigmaCollection.from_dicts([_rule("process_creation", {"Image": "a"})])
+    expected = _expected(_image("{f} = /^a$|^b$/ nocase"), "default")
+    assert SecOpsBackend(_step(_AddValue()) + _both()).convert(rules) == [expected]
+    converted = rules.rules[0]
+    assert isinstance(converted, SigmaRule)
+    with pytest.raises(SigmaValueError, match="not in sync with original value"):
         converted.to_dict()
 
 

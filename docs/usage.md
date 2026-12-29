@@ -345,7 +345,9 @@ Under `not`, or with `|neq`, it is written:
 
 - A YARA-L rule has the same text, with `$event1.` in front of each field.
 - For [Sysmon's](sysmon.md#limits) and [Defender's](edr-pipelines.md#refused-in-a-condition) events, comparing `User` is
-  an error, because its domain and name are in two fields.
+  an error, because its domain and name are in two fields. For Defender's, so is comparing `Image` in a
+  `process_creation` rule, because the path can be in
+  [either of two fields](edr-pipelines.md#stored-elsewhere).
 - In Sigma a field that isn't set equals nothing, so the first form leaves out events where neither field is set, and
   the second finds events where only one is, or neither.
 - `|cased|fieldref` leaves out `nocase`.
