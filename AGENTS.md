@@ -23,8 +23,7 @@ since 2025-11-28. These names are easy to mix up:
 
 Both PyPI packages install the same module files, so installing or uninstalling one changes the other. pySigma's
 plugin directory still maps `secops` to AttackIQ's package, so `sigma plugin install secops` installs the old package
-over this one. The README's Quick Start section and the "Installing into an existing environment" page
-(`docs/installation.md`) explain both to users. Keep them accurate.
+over this one. The installation page (`docs/installation.md`) explains both to users. Keep it accurate.
 
 Work lands on this fork's `main` through pull requests. Issues and PRs already filed on the AttackIQ repository are
 kept as a record. Don't open new PRs on AttackIQ's repository unless AttackIQ becomes active again.
@@ -1116,6 +1115,9 @@ third. Read the detail page, not only an overview, because overviews leave out e
   to anything else in the repository are full GitHub URLs (the repository's
   `https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/` prefix), never relative
   paths. Links between `docs/` pages are relative.
+- **The README has no installation instructions, only a link to `docs/installation.md`.** PyPI keeps the README of the
+  last release until the next one, so an instruction there can go out of date, for example when pySigma's plugin
+  directory changes. The linked page is always the one on `main`.
 - **Each `docs/` page covers one subject.** Conversions by field type go in the type pages
   (`docs/enum-fields.md`, `docs/numeric-and-boolean-fields.md`). Conversions of one named Sigma field's values go in
   `docs/field-values.md`, one `##` section per field; a section over about 100 lines moves to its own page under
