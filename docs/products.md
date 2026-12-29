@@ -180,8 +180,8 @@ of `Category`, `category` and `LoggedByService` are checked on real events:
 - **`properties.message` holds the activity's name** in SigmaHQ's rules, such as `Add member to role`, so it is mapped
   to where the parser stores that name.
 - **There is no event type filter**, unless the rule sets its own `event_types`.
-- **Other fields are an error**, such as the changed properties of a target (`TargetResources`). For the other fields
-  SigmaHQ's audit log rules use, the error says why.
+- **Other fields are an error**, such as the changed properties of a target (`TargetResources`). For many of them, the
+  error says why.
 
 ## Entra ID sign-in logs
 
@@ -195,11 +195,12 @@ updated on 2026-12-21). These mappings haven't been checked on real events:
 | --- | --- |
 | `userAgent` | `network.http.user_agent` |
 | `ClientApp` | `principal.application` |
-| `DeviceDetail.deviceId` | `principal.asset.asset_id` |
 
 - **There is no event type filter**, unless the rule sets its own `event_types`.
-- **Other fields are an error**, such as `ResultType` and `Status`, which the two parsers store in different fields. So
-  none of SigmaHQ's sign-in log rules converts. For the fields they use, the error says why.
+- **Other fields are an error**, such as `ResultType` and `Status`, which the two parsers store in different fields.
+  For many of them, the error says why.
+- **A sign-in rule converts when it tests only the fields in the table.** Most of SigmaHQ's sign-in log rules test
+  others.
 
 ## Entra ID risk detections and PIM
 

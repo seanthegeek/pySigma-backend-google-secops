@@ -65,7 +65,7 @@ def _left_unmapped(why: str, *fields: str) -> dict[str, str]:
     """A reason for each field: `why`, and how to search it anyway."""
     return {
         field: (
-            f"{why}. Write the UDM field your parser fills in the rule, or map {field} to it in a processing pipeline "
+            f"{why}. In the rule, write the UDM field your parser fills, or map {field} to it in a processing pipeline "
             "of your own that runs before secops_udm"
         )
         for field in fields
@@ -74,10 +74,10 @@ def _left_unmapped(why: str, *fields: str) -> dict[str, str]:
 
 _SIGNIN_PARSERS = "Google's two parsers for Entra sign-in logs (AZURE_AD and AZURE_AD_SIGNIN)"
 
-# The fields that SigmaHQ's Microsoft Entra ID and Okta rules use and that have no one UDM field (#121, #122, #123),
-# keyed by the rule's product and service. Each reason rests on the pages and change logs named at the field groups
-# `okta`, `entra_audit` and `entra_signin` below (read 2026-12-29), and for Privileged Identity Management on Google's
-# list of parsers
+# Fields that the Microsoft Entra ID and Okta rules in SigmaHQ's rules/ folder use and that have no one UDM field
+# (#121, #122, #123), keyed by the rule's product and service. Each reason rests on the pages and change logs named at
+# the field groups `okta`, `entra_audit` and `entra_signin` below (read 2026-12-29), and for Privileged Identity
+# Management on Google's list of parsers
 # (https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/supported-default-parsers).
 PRODUCT_UNMAPPED_FIELD_REASONS: Mapping[tuple[str | None, str | None], Mapping[str, str]] = MappingProxyType(
     {
@@ -108,9 +108,14 @@ PRODUCT_UNMAPPED_FIELD_REASONS: Mapping[tuple[str | None, str | None], Mapping[s
                     "targetResources.type",
                 ),
                 **_left_unmapped(
-                    "Google's pages for Entra audit logs put it in additional.fields without saying under which key",
+                    "Google's change log for Entra audit logs puts properties.ActivityType in additional.fields "
+                    "without saying under which key",
                     "ActivityType",
                     "activityType",
+                ),
+                **_left_unmapped(
+                    "Google's pages for Entra audit logs don't name additionalInfo: they put AdditionalDetails as a "
+                    "whole in additional.fields, and send single entries of additionalDetails to other fields",
                     "additionalDetails.additionalInfo",
                 ),
                 **_left_unmapped(
@@ -125,19 +130,37 @@ PRODUCT_UNMAPPED_FIELD_REASONS: Mapping[tuple[str | None, str | None], Mapping[s
                 **_left_unmapped(
                     f"{_SIGNIN_PARSERS} store it in different fields, so no one UDM field finds it in both",
                     "AuthenticationRequirement",
-                    "DeviceDetail.isCompliant",
-                    "ResourceDisplayName",
-                    "ResultDescription",
+                ),
+                **_left_unmapped(
+                    "Google's page for AZURE_AD_SIGNIN puts it in security_result.rule_id, and AZURE_AD's page and "
+                    "change log, which name it only with a small r (resultType), put it in additional.fields",
                     "ResultType",
                 ),
                 **_left_unmapped(
+                    "Google's change log for AZURE_AD_SIGNIN puts it in security_result.summary, and the one for "
+                    "AZURE_AD, which names it only with a small r (resultDescription), in security_result.description",
+                    "ResultDescription",
+                ),
+                **_left_unmapped(
+                    "Google's pages for Entra sign-in logs give different UDM fields for it: AZURE_AD's puts "
+                    "record_DeviceDetail_deviceId in principal.asset.asset_id, and AZURE_AD_SIGNIN's puts "
+                    "DeviceDetail.deviceId in security_result.detection_fields",
+                    "DeviceDetail.deviceId",
+                ),
+                **_left_unmapped(
+                    f"The newest change log entries of {_SIGNIN_PARSERS} put it in target.resource.attribute.labels "
+                    "without saying under which key",
+                    "ResourceDisplayName",
+                ),
+                **_left_unmapped(
                     "In the sign-in log it is a group of values, such as errorCode and failureReason, which "
-                    f"{_SIGNIN_PARSERS} store in different fields",
+                    f"{_SIGNIN_PARSERS} store in different fields, so no one UDM field holds all of it",
                     "Status",
                 ),
                 **_left_unmapped(
-                    f"The pages of {_SIGNIN_PARSERS} put it among labels or additional fields without saying under "
-                    "which key",
+                    f"The pages of {_SIGNIN_PARSERS} put this value, in the spellings they name, among labels or "
+                    "additional fields without saying under which key",
+                    "DeviceDetail.isCompliant",
                     "DeviceDetail.trusttype",
                     "NetworkLocationDetails",
                     "RiskState",
@@ -543,15 +566,17 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             # activityDisplayName | metadata.product_event_type | Directly mapped. The page also has
             # "ActivityDisplayName | metadata.description | Directly mapped", with the other capital letter.
             "ActivityDisplayName": "metadata.product_event_type",
-            # Checked on real events. The page has "Category | security_result.category_details | Mapped: (?i)Device →
-            # Category".
+            # Both checked on real events. The page has "Category | security_result.category_details | Mapped:
+            # (?i)Device → Category". For category with a small c, the change log of 2022-09-16 says "Mapped category
+            # and properties.category to security_result.category_details."
             "Category": "security_result.category_details",
             "category": "security_result.category_details",
             # Checked on real events. The change log of 2024-05-20 names the key: "Changed key name of loggedByService
             # field to loggedByService from log_Service."
             "LoggedByService": 'additional.fields["loggedByService"]',
             # SigmaHQ's rules write the activity's result, such as "Success", in these two. result |
-            # security_result.summary | Directly mapped
+            # security_result.summary | Directly mapped. The page also has "Result | security_result.description |
+            # Directly mapped", with the capital letter.
             "Status": "security_result.summary",
             # The change log of 2026-01-29: "Newly mapped properties.result raw log field with
             # event.idm.read_only_udm.security_result.summary UDM field."
@@ -570,12 +595,6 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             # AZURE_AD: "record_ClientAppUsed | principal.application | Directly mapped". AZURE_AD_SIGNIN:
             # "clientAppUsed | event.idm.read_only_udm.principal.application | Mapped from changelog".
             "ClientApp": "principal.application",
-            # AZURE_AD: "record_DeviceDetail_deviceId | principal.asset.asset_id | Directly mapped". AZURE_AD_SIGNIN:
-            # "deviceDetail.deviceId | event.idm.read_only_udm.principal.asset_id and
-            # event.idm.read_only_udm.principal.asset.asset_id | Mapped from changelog", from its change log of
-            # 2026-04-20. An older row, from 2025-12-19, puts DeviceDetail.deviceId in
-            # security_result.detection_fields.
-            "DeviceDetail.deviceId": "principal.asset.asset_id",
         },
     }
 

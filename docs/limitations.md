@@ -28,7 +28,8 @@ can't work around them.
   `principal.user.email_addresses`. So SigmaHQ's `okta_password_in_alternateid_field` rule doesn't exclude IDs that
   start with `0oa`, and can give extra results ([Okta](products.md#okta)).
 - **Most fields of Microsoft Entra ID sign-in rules can't be converted.** Google has two parsers for those logs, and
-  they store many fields in different places or without a named key, so SigmaHQ's sign-in log rules don't convert. See
+  they store many fields in different places or without a named key. A rule converts when it tests only the mapped
+  fields, and most of SigmaHQ's sign-in log rules test others. See
   [Entra ID sign-in logs](products.md#entra-id-sign-in-logs).
 - **The PowerShell script and service fields haven't been checked on real events.** The mappings of `ScriptBlockText`,
   `ImagePath` and `ServiceName` follow Google's parser page.

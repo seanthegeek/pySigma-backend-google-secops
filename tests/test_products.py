@@ -676,7 +676,6 @@ IDENTITY_FIELDS = [
     (AUDIT_SOURCE, "properties.result", "security_result.summary", True),
     (SIGNIN_SOURCE, "userAgent", "network.http.user_agent", False),
     (SIGNIN_SOURCE, "ClientApp", "principal.application", False),
-    (SIGNIN_SOURCE, "DeviceDetail.deviceId", "principal.asset.asset_id", False),
 ]
 
 
@@ -801,15 +800,42 @@ _CHANGED = (
     "property's name, or in labels without saying under which key"
 )
 _TYPE = "Google's page and change log for Entra audit logs give different UDM fields for a target's type"
-_NO_KEY = "Google's pages for Entra audit logs put it in additional.fields without saying under which key"
+_NO_KEY = (
+    "Google's change log for Entra audit logs puts properties.ActivityType in additional.fields without saying under "
+    "which key"
+)
+_NO_NAME = (
+    "Google's pages for Entra audit logs don't name additionalInfo: they put AdditionalDetails as a whole in "
+    "additional.fields, and send single entries of additionalDetails to other fields"
+)
 _NO_FIELD = "Google's pages for Entra audit logs have no field of this name"
 _PARSERS = "Google's two parsers for Entra sign-in logs (AZURE_AD and AZURE_AD_SIGNIN)"
 _DIFFER = f"{_PARSERS} store it in different fields, so no one UDM field finds it in both"
+_RESULT_TYPE = (
+    "Google's page for AZURE_AD_SIGNIN puts it in security_result.rule_id, and AZURE_AD's page and change log, which "
+    "name it only with a small r (resultType), put it in additional.fields"
+)
+_RESULT_DESCRIPTION = (
+    "Google's change log for AZURE_AD_SIGNIN puts it in security_result.summary, and the one for AZURE_AD, which names "
+    "it only with a small r (resultDescription), in security_result.description"
+)
+_DEVICE_ID = (
+    "Google's pages for Entra sign-in logs give different UDM fields for it: AZURE_AD's puts "
+    "record_DeviceDetail_deviceId in principal.asset.asset_id, and AZURE_AD_SIGNIN's puts "
+    "DeviceDetail.deviceId in security_result.detection_fields"
+)
+_RESOURCE_NAME = (
+    f"The newest change log entries of {_PARSERS} put it in target.resource.attribute.labels without saying under "
+    "which key"
+)
 _GROUP_OF_VALUES = (
     f"In the sign-in log it is a group of values, such as errorCode and failureReason, which {_PARSERS} store in "
-    "different fields"
+    "different fields, so no one UDM field holds all of it"
 )
-_UNNAMED = f"The pages of {_PARSERS} put it among labels or additional fields without saying under which key"
+_UNNAMED = (
+    f"The pages of {_PARSERS} put this value, in the spellings they name, among labels or additional fields without "
+    "saying under which key"
+)
 _ABSENT = f"The pages of {_PARSERS} have no field of this name"
 _RISK = "Google's pages for its Entra ID parsers don't say under which key riskEventType is stored"
 _PIM = (
@@ -822,7 +848,8 @@ _LOG_ONLY = (
 )
 _DISPLAY_NAME = "Google's parser for Okta stores a target's name in a field that depends on the target's type"
 
-# Every field that SigmaHQ's rules of these log sources use and that isn't mapped, with the modifiers they use.
+# Every field that the rules in SigmaHQ's rules/ folder of these log sources use and that isn't mapped, with the
+# modifiers they use.
 REFUSED = [
     (AUDIT_SOURCE, "Initiatedby", "", _PARTS),
     (AUDIT_SOURCE, "TargetResources", "|contains", _PARTS),
@@ -835,14 +862,15 @@ REFUSED = [
     (AUDIT_SOURCE, "targetResources.type", "", _TYPE),
     (AUDIT_SOURCE, "ActivityType", "|contains", _NO_KEY),
     (AUDIT_SOURCE, "activityType", "|contains", _NO_KEY),
-    (AUDIT_SOURCE, "additionalDetails.additionalInfo", "|contains", _NO_KEY),
+    (AUDIT_SOURCE, "additionalDetails.additionalInfo", "|contains", _NO_NAME),
     (AUDIT_SOURCE, "ConsentContext.IsAdminConsent", "", _NO_FIELD),
     (AUDIT_SOURCE, "failure_status_reason", "", _NO_FIELD),
     (SIGNIN_SOURCE, "AuthenticationRequirement", "", _DIFFER),
-    (SIGNIN_SOURCE, "DeviceDetail.isCompliant", "", _DIFFER),
-    (SIGNIN_SOURCE, "ResourceDisplayName", "", _DIFFER),
-    (SIGNIN_SOURCE, "ResultDescription", "|contains", _DIFFER),
-    (SIGNIN_SOURCE, "ResultType", "", _DIFFER),
+    (SIGNIN_SOURCE, "DeviceDetail.deviceId", "", _DEVICE_ID),
+    (SIGNIN_SOURCE, "DeviceDetail.isCompliant", "", _UNNAMED),
+    (SIGNIN_SOURCE, "ResourceDisplayName", "", _RESOURCE_NAME),
+    (SIGNIN_SOURCE, "ResultDescription", "|contains", _RESULT_DESCRIPTION),
+    (SIGNIN_SOURCE, "ResultType", "", _RESULT_TYPE),
     (SIGNIN_SOURCE, "Status", "|contains", _GROUP_OF_VALUES),
     (SIGNIN_SOURCE, "DeviceDetail.trusttype", "", _UNNAMED),
     (SIGNIN_SOURCE, "NetworkLocationDetails", "", _UNNAMED),
@@ -861,8 +889,8 @@ REFUSED = [
 @pytest.mark.parametrize(("logsource", "field", "modifier", "why"), REFUSED)
 def test_a_refused_okta_or_entra_field_says_why(logsource: str, field: str, modifier: str, why: str):
     message = (
-        f"Field '{field}' isn't a UDM field, and the secops_udm pipeline didn't map it to one: {why}. Write the UDM "
-        f"field your parser fills in the rule, or map {field} to it in a processing pipeline of your own that runs "
+        f"Field '{field}' isn't a UDM field, and the secops_udm pipeline didn't map it to one: {why}. In the rule, "
+        f"write the UDM field your parser fills, or map {field} to it in a processing pipeline of your own that runs "
         "before secops_udm"
     )
     for convert in (_search, _yara_l):
