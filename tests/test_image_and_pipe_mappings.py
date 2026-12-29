@@ -125,6 +125,13 @@ def test_a_rule_with_its_own_process_event_type_gets_the_process_creation_fields
     assert _convert(rule) == f'{EXIF}.company = "c" nocase'
 
 
+def test_a_rule_without_the_process_mappings_has_no_process_creation_mappings():
+    # The rule's own event type gives it the file mappings only.
+    rule = _rule(PROCESS, {"Company": "c"})
+    rule["event_types"] = "FILE_CREATION"
+    assert _error(rule) == PLAIN.format(field="Company")
+
+
 # --- What secops_udm refuses ----------------------------------------------------------------------------------------
 
 PLAIN = "Field '{field}' isn't a UDM field, and the secops_udm pipeline didn't map it to one"
@@ -339,6 +346,29 @@ def test_each_row_applies_to_each_of_its_events(field: str, event_id: int, udm: 
     assert (
         _convert(rule, pipeline=_both()) == f'metadata.product_event_type = "{event_id}" nocase AND {udm} = "a" nocase'
     )
+
+
+# The numbers of Sysmon's events: 1 to 29, and 255 for an error.
+SYSMON_EVENT_IDS = [*range(1, 30), 255]
+
+
+@pytest.mark.parametrize("field", ROW_EVENTS)
+def test_each_row_applies_to_no_other_event(field: str):
+    event_ids, _ = ROW_EVENTS[field]
+    others = [event_id for event_id in SYSMON_EVENT_IDS if event_id not in event_ids]
+    assert len(others) == len(SYSMON_EVENT_IDS) - len(event_ids)
+    for event_id in others:
+        rule = _rule(SYSMON, {"EventID": event_id, field: "a"})
+        if (field, event_id) == ("ImageLoaded", 7):
+            # secops_udm maps an image load's file.
+            assert _convert(rule, pipeline=_both()) == (
+                f'metadata.product_event_type = "7" nocase AND {STARTED} = "a" nocase'
+            )
+        else:
+            with pytest.raises(
+                SigmaFeatureNotSupportedByBackendError if field == "ImageLoaded" else InvalidUDMFieldError
+            ):
+                _convert(rule, pipeline=_both())
 
 
 @pytest.mark.parametrize("event_id", [1, 3, 10, None])
