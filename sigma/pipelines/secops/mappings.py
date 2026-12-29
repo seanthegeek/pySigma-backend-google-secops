@@ -313,7 +313,10 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
         #   "actor | principal.resource.attribute.labels | Mapped from changelog";
         #   "user | target.user.user_display_name | Mapped from changelog";
         #   "user_agent | network.http.parsed_user_agent | The value is parsed."
-        # `user` is also the name of a grouped field, so in a GitHub rule it is GitHub's field.
+        # `user` is also the name of a grouped field, so in a GitHub rule it is GitHub's field. This also happens when a
+        # GitHub rule is converted a second time, itself or saved with `to_dict()`: the first conversion turns `User`,
+        # `AccountName` and `grouped.user` into the grouped field `user`, and the second maps that to
+        # `target.user.userid`.
         # Not mapped: the fields the page puts in `additional.fields` or in labels without saying which key they get,
         # such as `business`, and `user_id`, which the page stores in `target.user.userid` as it does `user`.
         "github": {

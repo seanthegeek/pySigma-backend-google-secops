@@ -386,9 +386,9 @@ def _apply(query: str, recorded: str | None = None, event_types: tuple[str, ...]
 
 TYPE_LINE = '$event1.metadata.event_type = "T"'
 LINE_BREAK_MESSAGE = "The YARA-L query has a line break or is empty, so it can't be put in the events: section"
-BLANK_LINE_MESSAGE = (
-    "The YARA-L query has a blank line or a line break that the backend doesn't write, so it can't be put in the "
-    "events: section"
+CONDITIONS_MESSAGE = (
+    "The text before the last blank line of the YARA-L query isn't exactly the log type and event type conditions that "
+    "the backend writes for this rule, so the query can't be put in the events: section"
 )
 
 
@@ -409,13 +409,13 @@ def test_a_type_line_with_several_types_keeps_its_parentheses():
     [
         ("a = 1 OR\nb = 2", LINE_BREAK_MESSAGE),
         (f"{TYPE_LINE}\n\na = 1 OR\nb = 2", LINE_BREAK_MESSAGE),
-        ('a = "x\n\ny"', BLANK_LINE_MESSAGE),
-        (f"{TYPE_LINE}\n\na = 1\n\nb = 2", BLANK_LINE_MESSAGE),
-        (f"{TYPE_LINE}\nOR x\n\na = 1", BLANK_LINE_MESSAGE),
+        ('a = "x\n\ny"', CONDITIONS_MESSAGE),
+        (f"{TYPE_LINE}\n\na = 1\n\nb = 2", CONDITIONS_MESSAGE),
+        (f"{TYPE_LINE}\nOR x\n\na = 1", CONDITIONS_MESSAGE),
         # A condition in the backend's form, but not the one it writes for this rule.
-        ('$event1.metadata.event_type = "U"\n\na = 1', BLANK_LINE_MESSAGE),
-        (f'{TYPE_LINE} OR $event1.metadata.event_type = "U"\n\na = 1', BLANK_LINE_MESSAGE),
-        ('$event1.metadata.log_type = "GITHUB"\n\na = 1', BLANK_LINE_MESSAGE),
+        ('$event1.metadata.event_type = "U"\n\na = 1', CONDITIONS_MESSAGE),
+        (f'{TYPE_LINE} OR $event1.metadata.event_type = "U"\n\na = 1', CONDITIONS_MESSAGE),
+        ('$event1.metadata.log_type = "GITHUB"\n\na = 1', CONDITIONS_MESSAGE),
         ("a = 1\u2028OR b = 2", LINE_BREAK_MESSAGE),
         ("", LINE_BREAK_MESSAGE),
         (f"{TYPE_LINE}\n\n", LINE_BREAK_MESSAGE),

@@ -413,14 +413,14 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         changed, and every query when this step runs without the SecOps backend.
 
         What stands in front of the query must be exactly the conditions PrependMetadataPostprocessingTransformation
-        writes for this rule. Anything else means the text has a blank line or a line break the backend doesn't write,
-        and this raises instead of joining lines that could change what the query means.
+        writes for this rule. Anything else means that a step or a callback added a blank line, or changed, added or
+        removed a condition, and this raises instead of writing lines that could change what the query means.
         """
         *conditions, text = query.split("\n\n")
         if conditions and conditions != PrependMetadataPostprocessingTransformation.metadata_conditions(rule, 1):
             raise SigmaTransformationError(
-                "The YARA-L query has a blank line or a line break that the backend doesn't write, so it can't be "
-                "put in the events: section"
+                "The text before the last blank line of the YARA-L query isn't exactly the log type and event type "
+                "conditions that the backend writes for this rule, so the query can't be put in the events: section"
             )
         return event_lines(event_variable(1), conditions, text, has_no_bare_or(rule, text))
 

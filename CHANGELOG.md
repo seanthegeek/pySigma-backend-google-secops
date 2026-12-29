@@ -840,9 +840,10 @@ by AttackIQ as `pysigma-backend-secops`.
   ([#195](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/195)). Anywhere else on such a field, and
   with any other text, `not` in front of a lookup is an error. See
   [Data table and reference list lookups](docs/data-tables.md).
-- The backend option `prepend_metadata`, so sigma-cli can leave out the `metadata.event_type` filter with
-  `-O prepend_metadata=false`. It wins over the argument of `secops_udm_pipeline()`
-  ([#117](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/117)).
+- The backend option `prepend_metadata`, so sigma-cli can leave out the `metadata.event_type` filter and the
+  `metadata.log_type` condition with `-O prepend_metadata=false`. It wins over the argument of `secops_udm_pipeline()`
+  ([#117](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/117),
+  [#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)).
 - Sigma correlation rules convert to YARA-L rules with a `match:` section
   ([#97](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/97)): `event_count`, `value_count`,
   `value_sum`, `value_avg`, `value_median`, `temporal` and `temporal_ordered`. A temporal condition can need every

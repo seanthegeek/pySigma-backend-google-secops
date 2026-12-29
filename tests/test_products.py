@@ -9,12 +9,13 @@ import pytest
 
 from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaTransformationError
-from sigma.pipelines.secops import event_types
-from sigma.pipelines.secops.event_types import PRODUCT_LOG_TYPES, resolve_field_groups
+from sigma.pipelines.secops import event_types, transformations
+from sigma.pipelines.secops.event_types import PRODUCT_LOG_TYPES
 from sigma.pipelines.secops.mappings import get_field_mappings
 from sigma.pipelines.secops.postprocessing import YaraLPostprocessingTransformation
 from sigma.pipelines.secops.validators import is_valid_udm_field
-from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
+from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline, QueryPostprocessingItem
+from sigma.processing.postprocessing import ReplaceQueryTransformation
 from sigma.processing.transformations import QueryExpressionPlaceholderTransformation
 from sigma.rule import SigmaRule
 from tests.correlation_helpers import (
@@ -135,12 +136,44 @@ def test_user_is_the_grouped_field_in_other_rules():
     assert _search(_yaml("{user: x}", "product: other")) == 'user = "x" nocase'
 
 
-def test_the_products_group_is_in_front_of_the_others():
-    for extra in ("", "event_types: PROCESS_LAUNCH\n"):
-        rule = SigmaRule.from_yaml(_yaml("{CommandLine: x}", "product: github, category: process_creation", extra))
-        assert resolve_field_groups(rule) == ("github", "process_creation", "process")
-        query = 'metadata.event_type = "PROCESS_LAUNCH" AND target.process.command_line = "x" nocase'
-        assert new_backend().convert_rule(rule) == [f'metadata.log_type = "GITHUB" AND {query}']
+@pytest.mark.parametrize("field", ["User", "AccountName", "grouped.user"])
+def test_a_second_conversion_maps_the_grouped_field_user(field: str):
+    # The first conversion makes `user` from these names, and in a GitHub rule that is also the name of GitHub's field.
+    rule = SigmaRule.from_yaml(_yaml(f"{{{field}: x}}"))
+    first = 'metadata.log_type = "GITHUB" AND user = "x" nocase'
+    second = 'metadata.log_type = "GITHUB" AND target.user.userid = "x" nocase'
+    assert new_backend().convert_rule(rule) == [first]
+    saved = rule.to_dict()
+    assert new_backend().convert_rule(rule) == [second]
+    assert new_backend().convert_rule(SigmaRule.from_dict(saved)) == [second]
+
+
+@pytest.fixture
+def overlapping_mappings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GitHub's group with a field of the process_creation group and one of the process group. It shares none now."""
+    mappings = get_field_mappings()
+    assert "Product" in mappings["process_creation"] and "CommandLine" in mappings["process"]
+    # A new table, because get_field_mappings() returns the one all conversions share.
+    changed = {**mappings, "github": {"Product": "target.resource.name", "CommandLine": "network.session_id"}}
+    monkeypatch.setattr(transformations, "get_field_mappings", lambda: changed)
+
+
+@pytest.mark.usefixtures("overlapping_mappings")
+@pytest.mark.parametrize(
+    ("logsource", "extra"),
+    [
+        # The groups come from the category.
+        ("product: github, category: process_creation", ""),
+        # The groups come from the rule's own event types.
+        ("product: github", "event_types: PROCESS_LAUNCH\n"),
+    ],
+)
+def test_the_products_group_wins_over_the_others(logsource: str, extra: str):
+    assert _search(_yaml("{Product: x, CommandLine: y, Image: z}", logsource, extra)) == (
+        'metadata.log_type = "GITHUB" AND metadata.event_type = "PROCESS_LAUNCH" AND '
+        'target.resource.name = "x" nocase AND network.session_id = "y" nocase AND '
+        'target.process.file.full_path = "z" nocase'
+    )
 
 
 def test_every_product_has_a_group_of_udm_fields():
@@ -312,9 +345,9 @@ def test_a_correlation_of_two_products(monkeypatch: pytest.MonkeyPatch):
 # Reading the YARA-L text again
 
 
-BLANK_LINE = (
-    "The YARA-L query has a blank line or a line break that the backend doesn't write, so it can't be put in the "
-    "events: section"
+CONDITIONS_MESSAGE = (
+    "The text before the last blank line of the YARA-L query isn't exactly the log type and event type conditions that "
+    "the backend writes for this rule, so the query can't be put in the events: section"
 )
 
 
@@ -357,13 +390,25 @@ def test_the_conditions_of_the_rule_are_read():
 def test_any_other_text_in_front_of_the_query_is_refused(conditions: list[str]):
     with pytest.raises(SigmaTransformationError) as excinfo:
         _read("\n\n".join([*conditions, "a = 1"]))
-    assert str(excinfo.value) == BLANK_LINE
+    assert str(excinfo.value) == CONDITIONS_MESSAGE
 
 
 def test_a_log_type_condition_is_refused_for_a_rule_without_a_listed_product():
     with pytest.raises(SigmaTransformationError) as excinfo:
         _read(f"{LOG}\n\n{LOGIN}\n\na = 1", "product: other")
-    assert str(excinfo.value) == BLANK_LINE
+    assert str(excinfo.value) == CONDITIONS_MESSAGE
+
+
+def test_a_step_that_changes_the_log_type_is_an_error_in_yara_l():
+    step = QueryPostprocessingItem(ReplaceQueryTransformation(pattern="GITHUB", replacement="OKTA"))
+    backend = new_backend(ProcessingPipeline(postprocessing_items=[step]))
+    # The step does change the condition: a search has the other log type.
+    assert backend.convert(SigmaCollection.from_yaml(_yaml())) == [
+        'metadata.log_type = "OKTA" AND metadata.product_event_type = "x" nocase'
+    ]
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        backend.convert(SigmaCollection.from_yaml(_yaml()), "yara_l")
+    assert str(excinfo.value) == CONDITIONS_MESSAGE
 
 
 def test_text_of_a_rule_that_looks_like_a_condition_stays_in_the_query():
