@@ -516,8 +516,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   exactly one UDM field, and holds the mappings Google's parsers agree on. When a rule itself names the product that
   recorded the event (for example `product: okta`), that product's mappings go in `secops_udm`, which applies them by
   itself (the maintainer's decision, 2026-12-28; so far Sysmon's, for `product: windows` with `service: sysmon`,
-  GitHub's, OneLogin's, Duo's and FortiGate's). A rule that names a product such as GitHub also gets a condition on the
-  product's log type in front of its query
+  GitHub's, OneLogin's, Duo's, FortiGate's, Okta's and Microsoft Entra ID's audit and sign-in logs'). Entra ID's
+  sign-in logs have two parsers, so only fields that both store alike are mapped. A rule that names a product such as
+  GitHub also gets a condition on the product's log type in front of its query
   ([#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)). Only products do (the maintainer's
   decision): operating systems, Windows logs (Sysmon's included), Linux services and categories don't. A
   product is added with a row in `PRODUCT_SOURCES` (`event_types.py`), keyed by product and service, the field group
@@ -594,7 +595,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      `UNMAPPED_FIELD_REASONS` (`CurrentDirectory`, `PipeName`, `GrantedAccess` and others) the error says why it isn't
      mapped (#109, #108), in an image load rule it says so for `Description`, `Product` and `Company` too
      (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`), and in an `image_load` or `driver_load` category for `Signature`
-     (`LOAD_UNMAPPED_FIELD_REASONS`). A mapping in an earlier pipeline of the operator's, or step 5, renames the
+     (`LOAD_UNMAPPED_FIELD_REASONS`), and in a rule whose product and service are in `PRODUCT_UNMAPPED_FIELD_REASONS`
+     for that log source's fields (#121, #122, #123). That table has rows for `azure` `riskdetection` and `pim` too,
+     which get no log type and no mappings. A mapping in an earlier pipeline of the operator's, or step 5, renames the
      field first, so it isn't refused;
   9. on a field whose name ends in `integrity_level_rid` (`IntegrityLevel`, or the UDM field written directly), turns
      the six integrity level names and seven `S-1-16-` SIDs into the number UDM stores, ignoring case
@@ -815,7 +818,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - `validators.py`: UDM field-name checks;
   - `errors.py`: `InvalidUDMFieldError`, a `SigmaTransformationError` that names the field, and the rule file when
     the rule was loaded from a file, and says why for a field in `UNMAPPED_FIELD_REASONS`, or with the reason the
-    pipeline gives (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`, `LOAD_UNMAPPED_FIELD_REASONS`). The correlation
+    pipeline gives (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`, `LOAD_UNMAPPED_FIELD_REASONS`,
+    `PRODUCT_UNMAPPED_FIELD_REASONS`). The correlation
     checks (`_checked_udm_field`) add only the `UNMAPPED_FIELD_REASONS` reasons, not these per-rule ones.
 - `udm_field_schema.json`: the UDM field schema. `utils/get_field_schema_from_docs.py` generates it from Google's
   UDM field list page (`--html FILE` reads a saved copy, `--output FILE` writes elsewhere). It stops without

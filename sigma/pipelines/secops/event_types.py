@@ -364,12 +364,19 @@ PRODUCT_SOURCES: Mapping[tuple[str, str | None], ProductSource] = MappingProxyTy
         ("cisco", "duo"): ProductSource("cisco_duo", ("DUO_AUTH",)),
         # "FortiGate | FIREWALL | FORTINET_FIREWALL"
         ("fortigate", "event"): ProductSource("fortigate", ("FORTINET_FIREWALL",)),
+        # "Okta | Identity and Access Management | OKTA"
+        ("okta", "okta"): ProductSource("okta", ("OKTA",)),
+        # "Azure AD Directory Audit | Audit | AZURE_AD_AUDIT"
+        ("azure", "auditlogs"): ProductSource("entra_audit", ("AZURE_AD_AUDIT",)),
+        # "Azure AD | LDAP | AZURE_AD" and "Azure AD Sign-In | Misc Windows Specific | AZURE_AD_SIGNIN"
+        ("azure", "signinlogs"): ProductSource("entra_signin", ("AZURE_AD", "AZURE_AD_SIGNIN")),
     }
 )
 """The log sources whose rules search only one product's logs (#114, #127), by Sigma product and service. A key with the
 service `None` covers every service of the product, and rules with no service. This is the only place that says which
 log sources do. Each comment quotes the row of Google's list of default parsers as "Vendor / Product | Category | Log
-type" (https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/supported-default-parsers, read 2026-12-28).
+type" (https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/supported-default-parsers, read 2026-12-28;
+the Okta and Microsoft Entra ID rows 2026-12-29).
 
 The field group of each entry holds the fields of its parser (`add_product_group`). Operating systems aren't here:
 `product: windows` or `linux` doesn't name the program that recorded the event."""

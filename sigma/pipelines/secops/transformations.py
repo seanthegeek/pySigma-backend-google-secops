@@ -46,6 +46,7 @@ from .hashes import IMPHASH, IMPORT_HASH_FIELD, KNOWN_ALGORITHMS, hash_algorithm
 from .mappings import (
     IMAGE_LOAD_UNMAPPED_FIELD_REASONS,
     LOAD_UNMAPPED_FIELD_REASONS,
+    PRODUCT_UNMAPPED_FIELD_REASONS,
     dns_record_types,
     enum_mappings,
     get_field_mappings,
@@ -540,11 +541,14 @@ class EnsureValidUDMFieldsTransformation(DetectionItemTransformation):
     udm_schema: dict
 
     def apply(self, rule: SigmaRule | SigmaCorrelationRule) -> None:
-        # Image load and driver load rules say more about some of the fields they can't use (#108).
+        # Image load and driver load rules say more about some of the fields they can't use (#108), and so do rules
+        # for the log sources in `PRODUCT_UNMAPPED_FIELD_REASONS` (#121, #122, #123).
         source = getattr(rule, _EVENT_SOURCE_ATTRIBUTE, None)
         is_image_load = isinstance(source, EventSource) and "image_load" in source.field_groups
         is_load = isinstance(rule, SigmaRule) and rule.logsource.category in ("image_load", "driver_load")
+        log_source = (rule.logsource.product, rule.logsource.service) if isinstance(rule, SigmaRule) else None
         self._reasons = {
+            **(PRODUCT_UNMAPPED_FIELD_REASONS.get(log_source, {}) if log_source else {}),
             **(IMAGE_LOAD_UNMAPPED_FIELD_REASONS if is_image_load else {}),
             **(LOAD_UNMAPPED_FIELD_REASONS if is_load else {}),
         }

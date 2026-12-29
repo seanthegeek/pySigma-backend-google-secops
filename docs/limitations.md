@@ -22,6 +22,14 @@ can't work around them.
   log type. A rule for an operating system or a category, such as `category: process_creation`, searches the events of
   every product, so one that tests only common values can match events it wasn't written for. To limit such rules to a
   log type, add a condition [in a pipeline of your own](custom-pipelines.md#add-a-condition-to-every-query).
+- **An Okta rule that excludes IDs from `actor.alternateId` doesn't exclude all of them.** Google's
+  [Okta parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/okta) stores names that
+  aren't e-mail addresses in `principal.user.userid`, and the backend maps `actor.alternateId` to
+  `principal.user.email_addresses`. So SigmaHQ's `okta_password_in_alternateid_field` rule doesn't exclude IDs that
+  start with `0oa`, and can give extra results ([Okta](products.md#okta)).
+- **Most fields of Microsoft Entra ID sign-in rules can't be converted.** Google has two parsers for those logs, and
+  they store many fields in different places or without a named key, so SigmaHQ's sign-in log rules don't convert. See
+  [Entra ID sign-in logs](products.md#entra-id-sign-in-logs).
 - **The PowerShell script and service fields haven't been checked on real events.** The mappings of `ScriptBlockText`,
   `ImagePath` and `ServiceName` follow Google's parser page.
 - **A UDM search doesn't find a value that SecOps added by aliasing.** SecOps can show a value it added from its

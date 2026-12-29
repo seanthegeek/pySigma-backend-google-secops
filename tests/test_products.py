@@ -79,7 +79,7 @@ def _set_sources(monkeypatch: pytest.MonkeyPatch, **log_types_of: tuple[str, ...
 
 @pytest.fixture
 def two_log_types(monkeypatch: pytest.MonkeyPatch) -> None:
-    """GitHub with two log types, which no product has yet. They aren't in sorted order in the table."""
+    """GitHub with two log types. They aren't in sorted order in the table."""
     _set_sources(monkeypatch, github=("GITHUB_B", "GITHUB_A"))
 
 
@@ -460,11 +460,17 @@ def _page_tables() -> list[tuple[str, list[tuple[str, ...]]]]:
 
 
 def test_the_tables_of_the_page_match_the_code():
-    names = ["GitHub", "OneLogin", "Duo", "FortiGate"]
+    names = ["GitHub", "OneLogin", "Duo", "FortiGate", "Okta", "Entra ID audit logs", "Entra ID sign-in logs"]
     products, sections = [], []
     for ((product, service), source), name in zip(event_types.PRODUCT_SOURCES.items(), names, strict=True):
         log_source = f"`product: {product}`" + (f", `service: {service}`" if service else "")
-        products.append((f"[{name}](#{name.lower()})", log_source, ", ".join(f"`{log}`" for log in source.log_types)))
+        products.append(
+            (
+                f"[{name}](#{name.lower().replace(' ', '-')})",
+                log_source,
+                ", ".join(f"`{log}`" for log in source.log_types),
+            )
+        )
         mappings = get_field_mappings()[source.field_group].items()
         sections.append((name, [(f"`{sigma}`", f"`{udm}`") for sigma, udm in mappings]))
     assert _page_tables() == [("Which products", products), *sections]
@@ -630,3 +636,236 @@ def test_a_correlation_of_two_of_the_new_products():
     assert _correlated(onelogin, duo, correlation(rules="[onelogin, duo]")) == expected_rule(
         [line, GROUP], "#event1 >= 10"
     )
+
+
+# Okta and Microsoft Entra ID (#121, #122, #123)
+
+OKTA_SOURCE = "product: okta, service: okta"
+AUDIT_SOURCE = "product: azure, service: auditlogs"
+SIGNIN_SOURCE = "product: azure, service: signinlogs"
+
+# For each log source: the condition on its log types in a search and in the events: section.
+IDENTITY_LOG_TYPES = {
+    OKTA_SOURCE: ('metadata.log_type = "OKTA"', '$event1.metadata.log_type = "OKTA"'),
+    AUDIT_SOURCE: ('metadata.log_type = "AZURE_AD_AUDIT"', '$event1.metadata.log_type = "AZURE_AD_AUDIT"'),
+    SIGNIN_SOURCE: (
+        '(metadata.log_type = "AZURE_AD" OR metadata.log_type = "AZURE_AD_SIGNIN")',
+        '($event1.metadata.log_type = "AZURE_AD" OR $event1.metadata.log_type = "AZURE_AD_SIGNIN")',
+    ),
+}
+
+# Each Sigma field, its UDM field, and whether that field can hold several values. `securityContext.isProxy` is a bool
+# field and has its own test.
+IDENTITY_FIELDS = [
+    (OKTA_SOURCE, "eventType", "metadata.product_event_type", False),
+    (OKTA_SOURCE, "displayMessage", "security_result.summary", True),
+    (OKTA_SOURCE, "outcome.result", "security_result.action_details", True),
+    (OKTA_SOURCE, "outcome.reason", "security_result.category_details", True),
+    (OKTA_SOURCE, "legacyEventType", 'security_result.detection_fields["legacyEventType"]', False),
+    (OKTA_SOURCE, "actor.alternateId", "principal.user.email_addresses", True),
+    (OKTA_SOURCE, "debugContext.debugData.behaviors", "security_result.description", True),
+    (OKTA_SOURCE, "debugContext.debugData.requestUri", "target.url", False),
+    (AUDIT_SOURCE, "properties.message", "metadata.product_event_type", False),
+    (AUDIT_SOURCE, "operationName", "metadata.product_event_type", False),
+    (AUDIT_SOURCE, "OperationName", "metadata.product_event_type", False),
+    (AUDIT_SOURCE, "ActivityDisplayName", "metadata.product_event_type", False),
+    (AUDIT_SOURCE, "Category", "security_result.category_details", True),
+    (AUDIT_SOURCE, "category", "security_result.category_details", True),
+    (AUDIT_SOURCE, "LoggedByService", 'additional.fields["loggedByService"]', False),
+    (AUDIT_SOURCE, "Status", "security_result.summary", True),
+    (AUDIT_SOURCE, "properties.result", "security_result.summary", True),
+    (SIGNIN_SOURCE, "userAgent", "network.http.user_agent", False),
+    (SIGNIN_SOURCE, "ClientApp", "principal.application", False),
+    (SIGNIN_SOURCE, "DeviceDetail.deviceId", "principal.asset.asset_id", False),
+]
+
+
+@pytest.mark.parametrize(("logsource", "field", "udm", "repeated"), IDENTITY_FIELDS)
+@pytest.mark.parametrize(
+    ("modifier", "value", "condition", "parts", "word"),
+    [
+        ("", "a", "sel", ['FIELD = "a" nocase'], "any"),
+        ("", "[a.b, c]", "sel", [r"FIELD = /^a\.b$|^c$/ nocase"], "any"),
+        ("", "a", "not sel", ['FIELD != "a" nocase'], "all"),
+        ("|contains|all", "[a.b, c]", "sel", [r"FIELD = /a\.b/ nocase", "FIELD = /c/ nocase"], "any"),
+        ("|re", "'^a[bc]$'", "sel", ["FIELD = /^a[bc]$/"], "any"),
+        ("", "null", "sel", ['FIELD = ""'], "all"),
+        ("", "''", "sel", ['FIELD = "" nocase'], "all"),
+    ],
+)
+def test_each_okta_and_entra_field(
+    logsource: str,
+    field: str,
+    udm: str,
+    repeated: bool,
+    modifier: str,
+    value: str,
+    condition: str,
+    parts: list[str],
+    word: str,
+):
+    search_type, rule_type = IDENTITY_LOG_TYPES[logsource]
+    yaml = _yaml(f"{{'{field}{modifier}': {value}}}", logsource, condition=condition)
+    # A search never writes `any`, which is what a bare name means there.
+    searched = f"all {udm}" if repeated and word == "all" else udm
+    assert _search(yaml) == f"{search_type} AND " + " AND ".join(part.replace("FIELD", searched) for part in parts)
+    name = f"{word} $event1.{udm}" if repeated else f"$event1.{udm}"
+    assert _yara_l(yaml) == _rule_with(rule_type, " AND ".join(part.replace("FIELD", name) for part in parts))
+
+
+@pytest.mark.parametrize(
+    ("value", "literal"), [("'true'", "true"), ("true", "true"), ("false", "false"), ("'false'", "false")]
+)
+def test_the_okta_proxy_field(value: str, literal: str):
+    yaml = _yaml(f"{{securityContext.isProxy: {value}}}", OKTA_SOURCE)
+    assert _search(yaml) == f'metadata.log_type = "OKTA" AND network.is_proxy = {literal}'
+    assert _yara_l(yaml) == _rule_with('$event1.metadata.log_type = "OKTA"', f"$event1.network.is_proxy = {literal}")
+
+
+@pytest.mark.parametrize("logsource", IDENTITY_LOG_TYPES)
+@pytest.mark.parametrize("extra", ["", "event_types: USER_LOGIN\n"])
+def test_a_saved_okta_or_entra_rule_converts_to_the_same_query(logsource: str, extra: str):
+    field, udm = {
+        OKTA_SOURCE: ("eventType", "metadata.product_event_type"),
+        AUDIT_SOURCE: ("properties.message", "metadata.product_event_type"),
+        SIGNIN_SOURCE: ("ClientApp", "principal.application"),
+    }[logsource]
+    rule = SigmaRule.from_yaml(_yaml(f"{{{field}: x}}", logsource, extra))
+    types = 'metadata.event_type = "USER_LOGIN" AND ' if extra else ""
+    query = f'{IDENTITY_LOG_TYPES[logsource][0]} AND {types}{udm} = "x" nocase'
+    assert new_backend().convert_rule(rule) == [query]
+    assert new_backend().convert_rule(SigmaRule.from_dict(rule.to_dict())) == [query]
+
+
+def test_a_correlation_of_sign_in_and_okta_rules():
+    signin = _yaml("{userAgent: x}", SIGNIN_SOURCE, "name: signin\n")
+    okta = _yaml("{eventType: y}", OKTA_SOURCE, "name: okta\n")
+    signin_line = IDENTITY_LOG_TYPES[SIGNIN_SOURCE][1]
+    agent = '$event1.network.http.user_agent = "x" nocase'
+    assert _correlated(signin, correlation(rules="[signin]")) == expected_rule(
+        [signin_line, agent, GROUP], "#event1 >= 10"
+    )
+    event = '$event1.metadata.product_event_type = "y" nocase'
+    line = (
+        '((($event1.metadata.log_type = "AZURE_AD" OR $event1.metadata.log_type = "AZURE_AD_SIGNIN") AND '
+        f'({agent})) OR (($event1.metadata.log_type = "OKTA") AND ({event})))'
+    )
+    assert _correlated(signin, okta, correlation(rules="[signin, okta]")) == expected_rule(
+        [line, GROUP], "#event1 >= 10"
+    )
+
+
+@pytest.mark.parametrize(
+    "logsource",
+    [
+        "product: azure",
+        "product: azure, service: activitylogs",
+        "product: azure, service: AuditLogs",
+        "product: Azure, service: auditlogs",
+        "product: azure, service: riskdetection",
+        "product: azure, service: pim",
+        "service: signinlogs",
+        "product: okta",
+        "product: okta, service: other",
+        "service: okta",
+    ],
+)
+def test_other_azure_and_okta_rules_are_unchanged(logsource: str):
+    # The listed log source of the same product does get its log type and mappings.
+    listed, field = (OKTA_SOURCE, "eventType") if "okta" in logsource else (AUDIT_SOURCE, "operationName")
+    assert _search(_yaml(f"{{{field}: x}}", listed)) == (
+        f'{IDENTITY_LOG_TYPES[listed][0]} AND metadata.product_event_type = "x" nocase'
+    )
+    yaml = _yaml("{metadata.product_event_type: x}", logsource)
+    assert _search(yaml) == 'metadata.product_event_type = "x" nocase'
+    assert _yara_l(yaml) == _rule_with(ACTION)
+    # No mappings and no reason: the plain message.
+    for field in ("eventType", "operationName", "ResultType", "target.displayName"):
+        with pytest.raises(SigmaTransformationError) as excinfo:
+            _search(_yaml(f"{{{field}: x}}", logsource))
+        assert str(excinfo.value) == (
+            f"Field '{field}' isn't a UDM field, and the secops_udm pipeline didn't map it to one"
+        )
+
+
+_PARTS = (
+    "Google's parser for Entra audit logs stores the parts of this list or object in many different fields, so no one "
+    "UDM field holds all of it"
+)
+_TARGET = (
+    "Google's page for Entra audit logs has no field Target, only parts such as target.displayName and target.id, "
+    "which it stores in different fields"
+)
+_CHANGED = (
+    "Google's parser for Entra audit logs stores a changed property in a field that depends on the activity and the "
+    "property's name, or in labels without saying under which key"
+)
+_TYPE = "Google's page and change log for Entra audit logs give different UDM fields for a target's type"
+_NO_KEY = "Google's pages for Entra audit logs put it in additional.fields without saying under which key"
+_NO_FIELD = "Google's pages for Entra audit logs have no field of this name"
+_PARSERS = "Google's two parsers for Entra sign-in logs (AZURE_AD and AZURE_AD_SIGNIN)"
+_DIFFER = f"{_PARSERS} store it in different fields, so no one UDM field finds it in both"
+_GROUP_OF_VALUES = (
+    f"In the sign-in log it is a group of values, such as errorCode and failureReason, which {_PARSERS} store in "
+    "different fields"
+)
+_UNNAMED = f"The pages of {_PARSERS} put it among labels or additional fields without saying under which key"
+_ABSENT = f"The pages of {_PARSERS} have no field of this name"
+_RISK = "Google's pages for its Entra ID parsers don't say under which key riskEventType is stored"
+_PIM = (
+    "Google's list of parsers names none for Entra Privileged Identity Management alerts, so no UDM field is "
+    "documented for riskEventType"
+)
+_LOG_ONLY = (
+    "Google's parser for Okta stores the parts of logOnlySecurityData in different fields, so no one UDM field holds "
+    "all of it"
+)
+_DISPLAY_NAME = "Google's parser for Okta stores a target's name in a field that depends on the target's type"
+
+# Every field that SigmaHQ's rules of these log sources use and that isn't mapped, with the modifiers they use.
+REFUSED = [
+    (AUDIT_SOURCE, "Initiatedby", "", _PARTS),
+    (AUDIT_SOURCE, "TargetResources", "|contains", _PARTS),
+    (AUDIT_SOURCE, "TargetResources.modifiedProperties", "|contains", _PARTS),
+    (AUDIT_SOURCE, "properties.targetResources", "|contains", _PARTS),
+    (AUDIT_SOURCE, "Target", "|contains", _TARGET),
+    (AUDIT_SOURCE, "TargetResources.ModifiedProperties.DisplayName", "", _CHANGED),
+    (AUDIT_SOURCE, "TargetResources.ModifiedProperties.NewValue", "|contains", _CHANGED),
+    (AUDIT_SOURCE, "TargetResources.modifiedProperties.newValue", "|contains", _CHANGED),
+    (AUDIT_SOURCE, "targetResources.type", "", _TYPE),
+    (AUDIT_SOURCE, "ActivityType", "|contains", _NO_KEY),
+    (AUDIT_SOURCE, "activityType", "|contains", _NO_KEY),
+    (AUDIT_SOURCE, "additionalDetails.additionalInfo", "|contains", _NO_KEY),
+    (AUDIT_SOURCE, "ConsentContext.IsAdminConsent", "", _NO_FIELD),
+    (AUDIT_SOURCE, "failure_status_reason", "", _NO_FIELD),
+    (SIGNIN_SOURCE, "AuthenticationRequirement", "", _DIFFER),
+    (SIGNIN_SOURCE, "DeviceDetail.isCompliant", "", _DIFFER),
+    (SIGNIN_SOURCE, "ResourceDisplayName", "", _DIFFER),
+    (SIGNIN_SOURCE, "ResultDescription", "|contains", _DIFFER),
+    (SIGNIN_SOURCE, "ResultType", "", _DIFFER),
+    (SIGNIN_SOURCE, "Status", "|contains", _GROUP_OF_VALUES),
+    (SIGNIN_SOURCE, "DeviceDetail.trusttype", "", _UNNAMED),
+    (SIGNIN_SOURCE, "NetworkLocationDetails", "", _UNNAMED),
+    (SIGNIN_SOURCE, "RiskState", "", _UNNAMED),
+    (SIGNIN_SOURCE, "conditionalAccessStatus", "", _UNNAMED),
+    (SIGNIN_SOURCE, "ActivityDetails", "", _ABSENT),
+    (SIGNIN_SOURCE, "Username", "", _ABSENT),
+    (SIGNIN_SOURCE, "properties.message", "", _ABSENT),
+    ("product: azure, service: riskdetection", "riskEventType", "", _RISK),
+    ("product: azure, service: pim", "riskEventType", "", _PIM),
+    (OKTA_SOURCE, "debugContext.debugData.logOnlySecurityData", "|contains", _LOG_ONLY),
+    (OKTA_SOURCE, "target.displayName", "", _DISPLAY_NAME),
+]
+
+
+@pytest.mark.parametrize(("logsource", "field", "modifier", "why"), REFUSED)
+def test_a_refused_okta_or_entra_field_says_why(logsource: str, field: str, modifier: str, why: str):
+    message = (
+        f"Field '{field}' isn't a UDM field, and the secops_udm pipeline didn't map it to one: {why}. Write the UDM "
+        f"field your parser fills in the rule, or map {field} to it in a processing pipeline of your own that runs "
+        "before secops_udm"
+    )
+    for convert in (_search, _yara_l):
+        with pytest.raises(SigmaTransformationError) as excinfo:
+            convert(_yaml(f"{{'{field}{modifier}': x}}", logsource))
+        assert str(excinfo.value) == message

@@ -16,11 +16,14 @@ itself:
 | [OneLogin](#onelogin) | `product: onelogin`, `service: onelogin.events` | `ONELOGIN_SSO` |
 | [Duo](#duo) | `product: cisco`, `service: duo` | `DUO_AUTH` |
 | [FortiGate](#fortigate) | `product: fortigate`, `service: event` | `FORTINET_FIREWALL` |
+| [Okta](#okta) | `product: okta`, `service: okta` | `OKTA` |
+| [Entra ID audit logs](#entra-id-audit-logs) | `product: azure`, `service: auditlogs` | `AZURE_AD_AUDIT` |
+| [Entra ID sign-in logs](#entra-id-sign-in-logs) | `product: azure`, `service: signinlogs` | `AZURE_AD`, `AZURE_AD_SIGNIN` |
 
 The rule's `product` and `service` must be written exactly as in the table. GitHub rules can have any service or none.
-Other services of the other products, such as Cisco's `aaa`, get nothing from this page. Rules for an operating
-system, such as `product: windows`, and rules with only a category or a service get no log type condition, because they
-don't say which product recorded the events. To limit those, see
+Other services of the other products, such as Cisco's `aaa` or Azure's `activitylogs`, get nothing from this page.
+Rules for an operating system, such as `product: windows`, and rules with only a category or a service get no log type
+condition, because they don't say which product recorded the events. To limit those, see
 [Add a condition to every query](custom-pipelines.md#add-a-condition-to-every-query).
 
 ## The log type condition
@@ -38,6 +41,7 @@ In a YARA-L rule the condition is a line of its own in `events:`:
     $event1.metadata.product_event_type = "org.disable_two_factor_requirement" nocase
 ```
 
+- A product with two log types searches both, joined with `OR`.
 - The [event type filter](event-types.md), when the rule has one, comes after the log type.
 - A rule's own `event_types` key changes only the event types. The log type condition and the product's field mappings
   stay.
@@ -125,3 +129,79 @@ as last updated on 2026-12-21, and haven't been checked on real events:
 - **There is no event type filter**, unless the rule sets its own `event_types`.
 - **Other fields are an error.** Write the UDM field in the rule, or
   [map the field](custom-pipelines.md#map-a-field) yourself.
+
+## Okta
+
+The mappings follow Google's
+[Okta parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/okta), as last updated on
+2026-12-29, and its
+[change log](https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/okta-changelog). The mappings of
+`outcome.result`, `legacyEventType` and `debugContext.debugData.behaviors` are checked on real events, because the page
+gives another field, no key or no row of their own for them:
+
+| Sigma field | UDM field |
+| --- | --- |
+| `eventType` | `metadata.product_event_type` |
+| `displayMessage` | `security_result.summary` |
+| `outcome.result` | `security_result.action_details` |
+| `outcome.reason` | `security_result.category_details` |
+| `legacyEventType` | `security_result.detection_fields["legacyEventType"]` |
+| `actor.alternateId` | `principal.user.email_addresses` |
+| `debugContext.debugData.behaviors` | `security_result.description` |
+| `debugContext.debugData.requestUri` | `target.url` |
+| `securityContext.isProxy` | `network.is_proxy` |
+
+- **`actor.alternateId` finds only e-mail addresses.** The parser stores other names in `principal.user.userid`. So
+  SigmaHQ's `okta_password_in_alternateid_field` rule doesn't exclude IDs that start with `0oa`, and can give extra
+  results.
+- **There is no event type filter**, unless the rule sets its own `event_types`.
+- **Other fields are an error.** For the other fields SigmaHQ's Okta rules use, the error says why.
+
+## Entra ID audit logs
+
+The mappings follow Google's
+[Azure AD audit parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/azure-ad-audit),
+as last updated on 2026-12-29, and its
+[change log](https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/azure-ad-audit-changelog). The mappings
+of `Category`, `category` and `LoggedByService` are checked on real events:
+
+| Sigma field | UDM field |
+| --- | --- |
+| `properties.message` | `metadata.product_event_type` |
+| `operationName` | `metadata.product_event_type` |
+| `OperationName` | `metadata.product_event_type` |
+| `ActivityDisplayName` | `metadata.product_event_type` |
+| `Category` | `security_result.category_details` |
+| `category` | `security_result.category_details` |
+| `LoggedByService` | `additional.fields["loggedByService"]` |
+| `Status` | `security_result.summary` |
+| `properties.result` | `security_result.summary` |
+
+- **`properties.message` holds the activity's name** in SigmaHQ's rules, such as `Add member to role`, so it is mapped
+  to where the parser stores that name.
+- **There is no event type filter**, unless the rule sets its own `event_types`.
+- **Other fields are an error**, such as the changed properties of a target (`TargetResources`). For the other fields
+  SigmaHQ's audit log rules use, the error says why.
+
+## Entra ID sign-in logs
+
+Google has two parsers for these logs, so the query searches both log types. Only fields that both store alike are
+mapped, following the [Azure AD](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/azure-ad) page
+(as last updated on 2026-12-29) and the
+[Azure AD sign-in](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/azure-ad-signin) page (as last
+updated on 2026-12-21). These mappings haven't been checked on real events:
+
+| Sigma field | UDM field |
+| --- | --- |
+| `userAgent` | `network.http.user_agent` |
+| `ClientApp` | `principal.application` |
+| `DeviceDetail.deviceId` | `principal.asset.asset_id` |
+
+- **There is no event type filter**, unless the rule sets its own `event_types`.
+- **Other fields are an error**, such as `ResultType` and `Status`, which the two parsers store in different fields. So
+  none of SigmaHQ's sign-in log rules converts. For the fields they use, the error says why.
+
+## Entra ID risk detections and PIM
+
+Rules with `service: riskdetection` or `service: pim` get no log type and no field mappings. For `riskEventType`, the
+field SigmaHQ's rules use, the error says why.
