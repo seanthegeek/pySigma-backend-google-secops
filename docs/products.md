@@ -1,6 +1,7 @@
 # Products
 
-When a rule names a product in the table below, `secops_udm` does two things by itself:
+When a rule names a product in the table below, with the service the table gives, `secops_udm` does two things by
+itself:
 
 - **It searches only that product's logs.** The query starts with a condition on the product's SecOps log type
   ([#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)).
@@ -12,10 +13,14 @@ When a rule names a product in the table below, `secops_udm` does two things by 
 | Product | Log source | Log type |
 | --- | --- | --- |
 | [GitHub](#github) | `product: github` | `GITHUB` |
+| [OneLogin](#onelogin) | `product: onelogin`, `service: onelogin.events` | `ONELOGIN_SSO` |
+| [Duo](#duo) | `product: cisco`, `service: duo` | `DUO_AUTH` |
+| [FortiGate](#fortigate) | `product: fortigate`, `service: event` | `FORTINET_FIREWALL` |
 
-The rule's `product` must be written exactly as in the table. Rules for an operating system, such as
-`product: windows`, and rules with only a category or a service get no log type condition, because they don't say which
-product recorded the events. To limit those, see
+The rule's `product` and `service` must be written exactly as in the table. GitHub rules can have any service or none.
+Other services of the other products, such as Cisco's `aaa`, get nothing from this page. Rules for an operating
+system, such as `product: windows`, and rules with only a category or a service get no log type condition, because they
+don't say which product recorded the events. To limit those, see
 [Add a condition to every query](custom-pipelines.md#add-a-condition-to-every-query).
 
 ## The log type condition
@@ -71,3 +76,52 @@ The mappings follow Google's
 - **Other fields are an error**, such as `business`. The page stores many of them in `additional.fields` or in labels
   without saying under which key. Find the key in one of your events and
   [map the field](custom-pipelines.md#map-a-field) yourself, or write the UDM field in the rule.
+
+## OneLogin
+
+The mapping follows Google's
+[OneLogin parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/onelogin-sso), as last
+updated on 2026-12-21, and hasn't been checked on real events:
+
+| Sigma field | UDM field |
+| --- | --- |
+| `event_type_id` | `metadata.product_event_type` |
+
+- **The ID is compared as text**, because the page says the parser stores it as a string.
+- **There is no event type filter**, unless the rule sets its own `event_types`.
+- **Other fields are an error.** Write the UDM field in the rule, or
+  [map the field](custom-pipelines.md#map-a-field) yourself.
+
+## Duo
+
+The mappings follow Google's
+[Duo authentication log parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/duo-auth),
+as last updated on 2026-12-21, and haven't been checked on real events:
+
+| Sigma field | UDM field |
+| --- | --- |
+| `event_type` | `metadata.product_event_type` |
+| `reason` | `security_result.summary` |
+
+- **These are Duo's authentication logs only.** Duo's administrator logs and other logs have other log types, and these
+  rules don't search them.
+- **There is no event type filter**, unless the rule sets its own `event_types`.
+- **Other fields are an error.** Write the UDM field in the rule, or
+  [map the field](custom-pipelines.md#map-a-field) yourself.
+
+## FortiGate
+
+The mappings follow Google's
+[Fortinet firewall parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/fortinet-firewall),
+as last updated on 2026-12-21, and haven't been checked on real events:
+
+| Sigma field | UDM field |
+| --- | --- |
+| `action` | `security_result.action_details` |
+| `cfgpath` | `additional.fields["cfgpath"]` |
+
+- **The log type covers all of a FortiGate's logs** (traffic, UTM and event), so the query doesn't check
+  `service: event`. A rule's other conditions, such as `cfgpath`, do that.
+- **There is no event type filter**, unless the rule sets its own `event_types`.
+- **Other fields are an error.** Write the UDM field in the rule, or
+  [map the field](custom-pipelines.md#map-a-field) yourself.

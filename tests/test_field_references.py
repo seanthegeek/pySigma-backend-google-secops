@@ -19,7 +19,7 @@ from sigma.conversion.state import ConversionState
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.pipelines.secops.errors import InvalidUDMFieldError
-from sigma.pipelines.secops.event_types import FIELD_GROUP_PRECEDENCE, PRODUCT_LOG_TYPES, EventSource
+from sigma.pipelines.secops.event_types import FIELD_GROUP_PRECEDENCE, PRODUCT_SOURCES, EventSource
 from sigma.pipelines.secops.mappings import get_field_mappings
 from sigma.pipelines.secops.transformations import _EVENT_SOURCE_ATTRIBUTE, EventTypeFieldMappingTransformation
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
@@ -519,8 +519,8 @@ def _group_choices() -> Iterable[tuple[str, ...]]:
     for size in range(len(FIELD_GROUP_PRECEDENCE) + 1):
         for groups in itertools.permutations(FIELD_GROUP_PRECEDENCE, size):
             yield groups
-            for product in PRODUCT_LOG_TYPES:
-                yield (product, *groups)
+            for source in PRODUCT_SOURCES.values():
+                yield (source.field_group, *groups)
             if "registry" in groups:
                 yield ("registry_rename", *groups)
             if "process" in groups:
@@ -540,7 +540,12 @@ def _two_steps(name: str, groups: tuple[str, ...]) -> str:
 
 def test_one_step_maps_every_field_as_two_steps_did():
     mappings = get_field_mappings()
-    front = {"image_load", "process_creation", "registry_rename", *PRODUCT_LOG_TYPES}
+    front = {
+        "image_load",
+        "process_creation",
+        "registry_rename",
+        *(source.field_group for source in PRODUCT_SOURCES.values()),
+    }
     assert {*front, *FIELD_GROUP_PRECEDENCE} == set(mappings)
     sigma_names = sorted({name for mapping in mappings.values() for name in mapping})
     udm_names = {name for mapping in mappings.values() for name in mapping.values()}
