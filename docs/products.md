@@ -120,8 +120,8 @@ as last updated on 2026-12-21, and haven't been checked on real events:
 | `action` | `security_result.action_details` |
 | `cfgpath` | `additional.fields["cfgpath"]` |
 
-- **`action` can hold another value.** For traffic that is accepted or closed while threat protection blocks it, the
-  page stores `utmaction` instead of `action`.
+- **The log type covers all of a FortiGate's logs** (traffic, UTM and event), so the query doesn't check
+  `service: event`. A rule's other conditions, such as `cfgpath`, do that.
 - **There is no event type filter**, unless the rule sets its own `event_types`.
 - **Other fields are an error.** Write the UDM field in the rule, or
   [map the field](custom-pipelines.md#map-a-field) yourself.

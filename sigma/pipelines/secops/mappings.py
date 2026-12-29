@@ -355,8 +355,7 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
         # For a rule with `product: fortigate` and `service: event` (#130). Each comment quotes the row of the "Field
         # mapping reference: Fortinet_Firewall - Common Fields" table on Google's Fortinet page
         # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/fortinet-firewall, last updated
-        # 2026-12-21, read 2026-12-28) as "Log field | UDM mapping | Logic". The page stores `utmaction` instead of
-        # `action` when `utmaction` says block and `action` says accept or close.
+        # 2026-12-21, read 2026-12-28) as "Log field | UDM mapping | Logic".
         "fortigate": {
             # action | security_result.action_details | [...] If the action log field value is not empty then, action
             # log field is mapped to the security_result.action_details UDM field. [...]
