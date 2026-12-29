@@ -6,31 +6,43 @@ says so by adding that product's pipeline in front of `secops_udm`. Each product
 holds only the fields that differ: those that Google's page for its parser stores elsewhere, and those that a condition
 can't use, with the reason. One step (`EdrFieldMappingTransformation`) does the work for every table.
 
+A parser may store one field in either of two UDM fields, depending on the event. A condition on such a field searches
+both (`StoredField.or_udm`).
+
 A pipeline changes no event type filter and adds no condition on the log type. Running its step again changes nothing,
 because no table has a row for a UDM field.
 """
 
+import dataclasses
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from sigma.conditions import ConditionAND, ConditionOR
 from sigma.correlations import SigmaCorrelationRule
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
+from sigma.modifiers import SigmaAllModifier
 from sigma.processing.conditions import RuleProcessingCondition
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import FieldMappingTransformation
 from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaRule
-from sigma.types import SigmaFieldReference
+from sigma.types import SigmaExists, SigmaExpansion, SigmaFieldReference, SigmaNull, SigmaString, SigmaType
 
 from .event_types import names_recorder
+from .transformations import _without_empty_text
 
 
 @dataclass(frozen=True)
 class StoredField:
-    """A Sigma field that the product's parser stores in `udm`, in rules of these Sigma categories."""
+    """A Sigma field that the product's parser stores in `udm`, in rules of these Sigma categories.
+
+    With `or_udm` the parser stores it in one of the two, depending on the event, so a condition searches both
+    (`_in_either_field`).
+    """
 
     sigma: str
     udm: str
     categories: frozenset[str]
+    or_udm: str | None = None
 
 
 @dataclass(frozen=True)
@@ -124,9 +136,9 @@ DEFENDER = EdrProduct(
         # value matches the regular expression pattern the properties.FileName log field value, then the
         # properties.FolderPath log field is mapped to the target.file.full_path UDM field. Otherwise, the
         # target.file.full_path set to %{properties.FolderPath}/%{properties.FileName}." The other columns about the new
-        # process are in `target.process`. DeviceEvents has `target.process.file.full_path` for a list of action types,
-        # among them ProcessCreatedUsingWmiQuery, which is also a PROCESS_LAUNCH event.
-        StoredField("Image", "target.file.full_path", _in("process_creation")),
+        # process are in `target.process`. DeviceEvents has `target.process.file.full_path` instead for a list of action
+        # types, among them ProcessCreatedUsingWmiQuery, which is also a PROCESS_LAUNCH event.
+        StoredField("Image", "target.file.full_path", _in("process_creation"), or_udm="target.process.file.full_path"),
         # DeviceProcessEvents: "properties.ProcessIntegrityLevel |
         # target.resource.attribute.labels[process_integrity_level] |". The value is a name, such as High.
         StoredField(
@@ -135,8 +147,9 @@ DEFENDER = EdrProduct(
             _in("process_creation"),
         ),
         # DeviceEvents, which has CreateRemoteThreadApiCall: "properties.InitiatingProcessCommandLine |
-        # principal.process.command_line |". `CommandLine` needs no row: the other tables have the same one, and
-        # `secops_udm` maps the acting program's command line there (#224).
+        # principal.process.command_line |". `CommandLine` needs no row: the tables for file, network, DNS, registry,
+        # pipe and image load events have the same one, and `secops_udm` maps it there in rules of those categories
+        # (#224). In `create_remote_thread`, `process_access`, `driver_load` and `wmi_event` rules it doesn't.
         StoredField("SourceCommandLine", "principal.process.command_line", _in("create_remote_thread")),
         # DeviceImageLoadEvents: "properties.InitiatingProcessId | principal.process.pid |".
         StoredField("ProcessId", "principal.process.pid", _in("image_load")),
@@ -361,14 +374,79 @@ DEFENDER = EdrProduct(
 )
 
 
+def _asks_if_unset(value: SigmaType) -> bool:
+    """Whether a value matches only a field that isn't set: null, an empty string or |exists: false."""
+    if isinstance(value, SigmaExpansion):
+        return all(_asks_if_unset(each) for each in value.values)
+    value = _without_empty_text(value)
+    return (
+        isinstance(value, SigmaNull)
+        or (isinstance(value, SigmaString) and not value.s)
+        or (isinstance(value, SigmaExists) and not value.exists)
+    )
+
+
+def _in_either_field(item: SigmaDetectionItem, fields: Iterable[str]) -> SigmaDetection:
+    """The conditions on several UDM fields that mean the same as an item on a field that is stored in one of them.
+
+    A value matches when it matches in any of the fields, but the field isn't set only when none of them is. pySigma's
+    own mapping to several fields joins every condition with OR, which is wrong for that.
+
+    Each UDM field gets one item with all the values that can be in one list without changing the meaning: in a plain
+    list the ordinary values, and with |all those that ask whether the field isn't set. Each other value becomes a group
+    with one item for each UDM field. A negated item (|neq) is the opposite of the whole: each new item is negated, and
+    AND and OR change places between them, as in `_split_user` (sysmon.py).
+
+    A |re pattern that also matches the empty string finds every event, because one of the fields is always empty. No
+    SigmaHQ rule has one on such a field.
+    """
+    values: list[SigmaType] = item.value or [SigmaNull()]
+    # What to_dict() saves, if pySigma can still tell which value each came from.
+    originals = item.original_value if item.value else values
+    if originals is not None and len(originals) != len(values):
+        originals = None
+    any_value = item.value_linking is not ConditionAND
+
+    def on(field: str, positions: list[int]) -> SigmaDetectionItem:
+        modifiers = [each for each in item.modifiers if len(positions) > 1 or each is not SigmaAllModifier]
+        # auto_modifiers=False: the values already carry the item's modifiers, which mustn't be applied twice.
+        new = dataclasses.replace(
+            item, field=field, modifiers=modifiers, value=[values[at] for at in positions], auto_modifiers=False
+        )
+        new.original_value = None if originals is None else [originals[at] for at in positions]
+        return new
+
+    def joined(parts: list[SigmaDetectionItem | SigmaDetection], any_of: bool) -> SigmaDetection:
+        return SigmaDetection(parts, item.source, ConditionOR if any_of is not item.negated else ConditionAND)
+
+    in_one_list: list[int] = []
+    apart: list[int] = []
+    for at, value in enumerate(values):
+        (in_one_list if _asks_if_unset(value) is not any_value else apart).append(at)
+    parts: list[SigmaDetectionItem | SigmaDetection] = [on(field, in_one_list) for field in fields if in_one_list]
+    groups = [joined([on(field, [at]) for field in fields], not any_value) for at in apart]
+    if not groups:
+        return joined(parts, any_value)
+    if not parts and len(groups) == 1:
+        return groups[0]
+    # pySigma can't save a detection that holds both items and groups, so each item is a group too.
+    return joined([*(SigmaDetection([part]) for part in parts), *groups], any_value)
+
+
 class EdrFieldMappingTransformation(FieldMappingTransformation):
     """Maps the fields that a product's parser stores elsewhere, and refuses conditions on those in `refused`.
 
     Both are chosen for each rule by its category. The fields that `|fieldref` refers to are treated as the fields of
-    conditions are. A refused field that the rule only lists in its `fields` isn't an error. It stays as it is, and
-    `secops_udm` maps it if it can, as it does with the refused fields of `sysmon.py` that have no UDM field there. The
-    same happens to one in a correlation rule's `group-by`, aliases or `field`, because their names are looked up
-    through a base rule's `fields`.
+    conditions are.
+
+    A field that is stored in either of two UDM fields is searched in both, and can't be compared with another field. In
+    a rule's `fields` it becomes both names, so a correlation rule that groups by it or counts its values is an error:
+    the correlation code finds two names where it needs one.
+
+    A refused field that the rule only lists in its `fields` isn't an error. It stays as it is, and `secops_udm` maps it
+    if it can, as it does with the refused fields of `sysmon.py` that have no UDM field there. The same happens to one
+    in a correlation rule's `group-by`, aliases or `field`, because their names are looked up through a base rule's
+    `fields`.
     """
 
     def __init__(self, product: EdrProduct):
@@ -380,7 +458,11 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
     def apply(self, rule: SigmaRule | SigmaCorrelationRule) -> None:
         # Only a SigmaRule gets here: IsEndpointRuleCondition is false for a correlation rule.
         self._category = (rule.logsource.category or "") if isinstance(rule, SigmaRule) else ""
-        self.mapping = {row.sigma: row.udm for row in self._product.stored if self._category in row.categories}
+        self.mapping = {
+            row.sigma: row.udm if row.or_udm is None else [row.udm, row.or_udm]
+            for row in self._product.stored
+            if self._category in row.categories
+        }
         self._refused = {
             field: row.reason
             for row in self._product.refused
@@ -390,8 +472,13 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
         super().apply(rule)
 
     def apply_detection_item(self, detection_item: SigmaDetectionItem) -> SigmaDetection | SigmaDetectionItem | None:
-        referenced = (value.field for value in detection_item.value if isinstance(value, SigmaFieldReference))
+        referenced = [value.field for value in detection_item.value if isinstance(value, SigmaFieldReference)]
         self._check((detection_item.field, *referenced), detection_item)
+        if referenced:
+            self._check_comparison((detection_item.field, *referenced), detection_item)
+        udm = self.mapping.get(detection_item.field)
+        if isinstance(udm, list):
+            return _in_either_field(detection_item, udm)
         return super().apply_detection_item(detection_item)
 
     def _check(self, fields: Iterable[str | None], detection_item: SigmaDetectionItem) -> None:
@@ -400,6 +487,16 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
                 raise SigmaFeatureNotSupportedByBackendError(
                     f"{field} can't be used in a condition in the category {self._category} when {self._product.name} "
                     f"recorded the events: {reason}",
+                    source=detection_item.source,
+                )
+
+    def _check_comparison(self, fields: Iterable[str | None], detection_item: SigmaDetectionItem) -> None:
+        for field in fields:
+            if isinstance(udm := self.mapping.get(field), list):
+                raise SigmaFeatureNotSupportedByBackendError(
+                    f"{field} can't be compared with another field in the category {self._category} when "
+                    f"{self._product.name} recorded the events: Google's parser stores it in {' or in '.join(udm)}, "
+                    "depending on the event, so there is no one field to compare",
                     source=detection_item.source,
                 )
 

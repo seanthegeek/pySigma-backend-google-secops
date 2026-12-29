@@ -55,7 +55,7 @@ In the tables, "all" means the categories for which Defender logs events. A fiel
 
 | Sigma field | Category | With `secops_udm` alone | With `secops_defender` |
 | --- | --- | --- | --- |
-| `Image` | `process_creation` | `target.process.file.full_path` | `target.file.full_path` |
+| `Image` | `process_creation` | `target.process.file.full_path` | `target.file.full_path` or `target.process.file.full_path` |
 | `IntegrityLevel` | `process_creation` | `target.process.integrity_level_rid` | `target.resource.attribute.labels["process_integrity_level"]` |
 | `SourceCommandLine` | `create_remote_thread` | an error | `principal.process.command_line` |
 | `ProcessId` | `image_load` | `target.process.pid` | `principal.process.pid` |
@@ -63,6 +63,15 @@ In the tables, "all" means the categories for which Defender logs events. A fiel
 | `FileName` | `file_access` | an error | `target.file.full_path` |
 | `DestinationHostname` | `network_connection` | `target.hostname` | `target.url` |
 
+- **`Image` in a process creation rule is searched in both fields.** The page puts the path of a new process in
+  `target.file.full_path` for Defender's process table (`DeviceProcessEvents`), and in `target.process.file.full_path`
+  for a process that was started through WMI (`ProcessCreatedUsingWmiQuery`). A condition matches when either field
+  matches, and `null` only when neither is set. This hasn't been checked on real events either. It has two limits:
+  - `Image` can't be compared with another field (`|fieldref`), and a [correlation rule](correlation-rules.md) can't use
+    it in `group-by`, aliases or `field`, because each needs one field. Both are errors. In a correlation rule, write
+    one of the two UDM fields instead. In a rule's `fields`, `Image` becomes both.
+  - After a conversion, pySigma's `to_dict()` can't save a rule that has another condition next to `Image` in the same
+    selection, or some lists on it with `|all` or `|neq`. It raises an error.
 - **`IntegrityLevel` stays text.** The label holds a name such as `High`, so the names and SIDs in a rule aren't turned
   into [numbers](field-values.md#integritylevel). A SID such as `S-1-16-12288` finds nothing.
 - **`DestinationHostname` can find a URL.** Defender logs a URL or a host name there, so `|endswith` with a domain
@@ -120,9 +129,6 @@ skips it.
 
 ### Limits
 
-- **If conditions on `Image` in process creation rules find nothing, check that row first.** The page puts the path of a
-  new process in `target.file.full_path` for Defender's process table (`DeviceProcessEvents`), and in
-  `target.process.file.full_path` only for some other events.
 - **The parser may add the file name to a path.** When Defender's folder doesn't include the file name, the page joins
   the two with `/` or `\`. So a condition on the end of a path, such as `|endswith: '\cmd.exe'`, can miss an event.
 - **`create_remote_thread` and `wmi_event` rules for Windows find nothing by default.** `secops_udm` limits them to the

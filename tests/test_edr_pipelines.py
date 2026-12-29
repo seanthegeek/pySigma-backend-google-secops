@@ -6,7 +6,9 @@ the code.
 """
 
 import json
+import random
 import re
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from importlib import resources
 from itertools import product
@@ -17,7 +19,7 @@ import pytest
 
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
-from sigma.exceptions import SigmaError, SigmaFeatureNotSupportedByBackendError
+from sigma.exceptions import SigmaError, SigmaFeatureNotSupportedByBackendError, SigmaValueError
 from sigma.pipelines.secops import secops_defender_pipeline, secops_udm_pipeline
 from sigma.pipelines.secops.edr import DEFENDER, EdrFieldMappingTransformation, IsEndpointRuleCondition
 from sigma.pipelines.secops.validators import is_valid_udm_field
@@ -26,6 +28,7 @@ from sigma.processing.resolver import ProcessingPipelineResolver
 from sigma.processing.transformations import FieldMappingTransformation
 from sigma.rule import SigmaRule
 from tests.correlation_helpers import CheckedBackend, collection, correlation, expected_rule
+from tests.query_oracle import Event, compile_query, sigma_matches
 
 FORMATS = pytest.mark.parametrize("output_format", ["default", "yara_l"])
 DOCS_PAGE = Path(__file__).parent.parent / "docs" / "edr-pipelines.md"
@@ -35,6 +38,8 @@ UDM_SCHEMA = json.loads(
 
 LEVEL = 'target.resource.attribute.labels["process_integrity_level"]'
 STARTED = "target.file.full_path"
+# Where the page puts the path of a program that was started through WMI.
+STARTED_BY_WMI = "target.process.file.full_path"
 ACTING = "principal.process.file.full_path"
 ACTING_COMMAND = "principal.process.command_line"
 
@@ -96,6 +101,15 @@ def _outcome(rule: dict[str, Any], output_format: str, pipeline: ProcessingPipel
         return f"{type(error).__name__}: {error}"
 
 
+def _image(condition: str) -> str:
+    """A condition on the program of a new process, which is in one of two fields. {f} stands for the field."""
+    return f"({condition.replace('{f}', '{e}' + STARTED)} OR {condition.replace('{f}', '{e}' + STARTED_BY_WMI)})"
+
+
+def _image_is(text: str) -> str:
+    return _image(f'{{f}} = "{text}" nocase')
+
+
 def _expected(query: str, output_format: str) -> str:
     """The whole output for a query written with {e} in front of each field name."""
     if output_format == "default":
@@ -108,8 +122,9 @@ def _expected(query: str, output_format: str) -> str:
 
 # --- The fields that are stored elsewhere ---------------------------------------------------------------------------
 
+# The field that is stored in one of two, which has tests of its own.
+STORED_IN_EITHER = [("process_creation", "Image", STARTED, STARTED_BY_WMI)]
 STORED: list[tuple[str, str, str]] = [
-    ("process_creation", "Image", STARTED),
     ("process_creation", "IntegrityLevel", LEVEL),
     ("create_remote_thread", "SourceCommandLine", ACTING_COMMAND),
     ("image_load", "ProcessId", "principal.process.pid"),
@@ -147,9 +162,9 @@ def test_each_stored_field_with_each_shape(row: tuple[str, str, str], shape: str
 
 
 def test_the_stored_table():
-    assert sorted((category, row.sigma, row.udm) for row in DEFENDER.stored for category in row.categories) == sorted(
-        STORED
-    )
+    rows = [(category, row) for row in DEFENDER.stored for category in row.categories]
+    assert sorted((category, row.sigma, row.udm) for category, row in rows if row.or_udm is None) == sorted(STORED)
+    assert [(category, row.sigma, row.udm, row.or_udm) for category, row in rows if row.or_udm] == STORED_IN_EITHER
 
 
 @pytest.mark.parametrize("row", STORED, ids=lambda row: f"{row[0]}-{row[1]}")
@@ -175,7 +190,9 @@ def test_every_stored_field_is_a_udm_field_that_secops_udm_does_not_give(row: tu
     ],
 )
 def test_command_lines_are_where_secops_udm_maps_them(category: str, udm: str, output_format: str):
-    """Defender's table has no row for CommandLine, because secops_udm already maps it to where the page stores it."""
+    """Defender's table has no row for CommandLine. secops_udm maps it to the acting program in file, network, DNS,
+    registry, pipe and image load rules, which is where the page stores it. It doesn't in create_remote_thread,
+    process_access, driver_load and wmi_event rules."""
     expected = _expected(f'{{e}}{udm} = "a" nocase', output_format)
     assert _convert(_rule(category, {"CommandLine": "a"}), output_format) == expected
 
@@ -196,7 +213,7 @@ def test_integrity_levels_stay_text(output_format: str):
 # An example of a query for each category whose events Defender logs, with the event type filter: the selection, the
 # filter, and the query.
 FILTERED: dict[str, tuple[dict[str, str], list[str], str]] = {
-    "process_creation": ({"Image": "a"}, ["PROCESS_LAUNCH"], f'{STARTED} = "a" nocase'),
+    "process_creation": ({"Image": "a"}, ["PROCESS_LAUNCH"], _image_is("a").replace("{e}", "")),
     "file_event": (
         {"TargetFilename": "f", "CommandLine": "c"},
         ["FILE_CREATION"],
@@ -268,12 +285,14 @@ def test_a_new_program_file_can_be_found_with_a_file_event_rule(output_format: s
 
 @FORMATS
 def test_two_fields_are_compared(output_format: str):
-    # Image is mapped on both sides of |fieldref.
-    rule = _rule("process_creation", {"Image|fieldref": "ParentImage", "CommandLine|fieldref": "Image"})
-    command = "target.process.command_line"
+    # DestinationHostname is mapped on both sides of |fieldref.
+    rule = _rule(
+        "network_connection",
+        {"DestinationHostname|fieldref": "Image", "CommandLine|fieldref": "DestinationHostname"},
+    )
     assert _convert(rule, output_format) == _expected(
-        f'({{e}}{STARTED} = {{e}}{ACTING} nocase AND {{e}}{STARTED} != "") '
-        f'AND ({{e}}{command} = {{e}}{STARTED} nocase AND {{e}}{command} != "")',
+        f'({{e}}target.url = {{e}}{ACTING} nocase AND {{e}}target.url != "") '
+        f'AND ({{e}}{ACTING_COMMAND} = {{e}}target.url nocase AND {{e}}{ACTING_COMMAND} != "")',
         output_format,
     )
 
@@ -283,10 +302,224 @@ def test_fields_in_nested_lists_of_maps(output_format: str):
     rule = _rule("process_creation", [{"Image": "a", "CommandLine": "c"}, {"Image": "b"}], "sel and not other")
     rule["detection"]["other"] = {"Image|endswith": "\\d"}
     query = (
-        f'(({{e}}{STARTED} = "a" nocase AND {{e}}target.process.command_line = "c" nocase) OR '
-        f'{{e}}{STARTED} = "b" nocase) AND {{e}}{STARTED} != /\\\\d$/ nocase'
+        f'(({_image_is("a")} AND {{e}}target.process.command_line = "c" nocase) OR '
+        f"{_image_is('b')}) AND "
+        f"{{e}}{STARTED} != /\\\\d$/ nocase AND {{e}}{STARTED_BY_WMI} != /\\\\d$/ nocase"
     )
     assert _convert(rule, output_format) == _expected(query, output_format)
+
+
+# --- A field that is stored in one of two ---------------------------------------------------------------------------
+
+ONE = "{e}" + STARTED
+OTHER = "{e}" + STARTED_BY_WMI
+UNSET = f'{ONE} = "" AND {OTHER} = ""'
+SET = f'({ONE} != "" OR {OTHER} != "")'
+# The opposite of UNSET, as the backend writes it.
+NOT_UNSET = f'({ONE} != "") OR ({OTHER} != "")'
+LIST = r"{f} = /^a\.exe$|^b\.exe$/ nocase"
+DASHES = " OR ".join(f'{{f}} = "x {dash}a" nocase' for dash in ("-", "/", "–", "—", "―"))
+
+# The modifiers, the value, the condition and the query.
+EITHER_SHAPES: dict[str, tuple[str, Any, str, str]] = {
+    "value": ("", "a.exe", "sel", _image_is("a.exe")),
+    "not": ("", "a.exe", "not sel", f'{ONE} != "a.exe" nocase AND {OTHER} != "a.exe" nocase'),
+    "neq": ("|neq", "a.exe", "sel", f'{ONE} != "a.exe" nocase AND {OTHER} != "a.exe" nocase'),
+    "not neq": ("|neq", "a.exe", "not sel", _image_is("a.exe")[1:-1]),
+    "list": ("", ["a.exe", "b.exe"], "sel", _image(LIST)),
+    "not list": (
+        "",
+        ["a", "b"],
+        "not sel",
+        f"({ONE} != /^a$/ nocase AND {ONE} != /^b$/ nocase) AND ({OTHER} != /^a$/ nocase AND {OTHER} != /^b$/ nocase)",
+    ),
+    "contains": ("|contains", "a", "sel", _image("{f} = /a/ nocase")),
+    "contains all": (
+        "|contains|all",
+        ["a", "b"],
+        "sel",
+        f"{_image('{f} = /a/ nocase')} AND {_image('{f} = /b/ nocase')}",
+    ),
+    "contains all neq": (
+        "|contains|all|neq",
+        ["a", "b"],
+        "sel",
+        f"(({ONE} != /a/ nocase AND {OTHER} != /a/ nocase) OR ({ONE} != /b/ nocase AND {OTHER} != /b/ nocase))",
+    ),
+    "cased": ("|cased|endswith", "\\a.exe", "sel", _image(r"{f} = /\\a\.exe$/")),
+    "re": ("|re", "a+", "sel", _image("{f} = /a+/")),
+    "windash": ("|windash", "x -a", "sel", f"({DASHES.replace('{f}', ONE)} OR {DASHES.replace('{f}', OTHER)})"),
+    "number": ("", 7, "sel", _image_is("7")),
+    "null": ("", None, "sel", UNSET),
+    "not null": ("", None, "not sel", NOT_UNSET),
+    "neq null": ("|neq", None, "sel", f"({NOT_UNSET})"),
+    "empty text": ("", "", "sel", f'{ONE} = "" nocase AND {OTHER} = "" nocase'),
+    "empty text with windash": ("|windash", "", "sel", f'{ONE} = "" nocase AND {OTHER} = "" nocase'),
+    "no values": ("", [], "sel", UNSET),
+    "exists": ("|exists", True, "sel", SET),
+    "not exists": ("|exists", True, "not sel", UNSET),
+    "exists false": ("|exists", False, "sel", UNSET),
+    "star": ("", "*", "sel", SET),
+    "contains nothing": ("|contains", "", "sel", SET),
+    "all null": (
+        "|all",
+        [None, ""],
+        "sel",
+        f'{ONE} = "" AND {ONE} = "" nocase AND {OTHER} = "" AND {OTHER} = "" nocase',
+    ),
+    "list with null": (
+        "",
+        [None, "a.exe", "b.exe"],
+        "sel",
+        f"({LIST.replace('{f}', ONE)} OR {LIST.replace('{f}', OTHER)} OR ({UNSET}))",
+    ),
+    "not list with null": (
+        "",
+        [None, "a"],
+        "not sel",
+        f'{ONE} != "a" nocase AND {OTHER} != "a" nocase AND ({NOT_UNSET})',
+    ),
+    "neq list with null": (
+        "|neq",
+        [None, "a"],
+        "sel",
+        f'{ONE} != "a" nocase AND {OTHER} != "a" nocase AND ({NOT_UNSET})',
+    ),
+}
+# The shapes whose whole query is an OR without parentheses, which a YARA-L rule has parentheses around.
+WITH_BARE_OR = ["not neq", "not null"]
+# The shapes that pySigma can't save, because they become several groups joined with AND.
+NOT_SAVED = ["contains all", "neq list with null"]
+
+
+@FORMATS
+@pytest.mark.parametrize("shape", EITHER_SHAPES)
+def test_a_field_in_either_of_two_with_each_shape(shape: str, output_format: str):
+    modifiers, value, condition, query = EITHER_SHAPES[shape]
+    rule = _rule("process_creation", {f"Image{modifiers}": value}, condition)
+    if output_format == "yara_l" and shape in WITH_BARE_OR:
+        query = f"({query})"
+    assert _convert(rule, output_format) == _expected(query, output_format)
+
+
+def test_the_two_fields():
+    """The first isn't where secops_udm maps it, and the second is."""
+    for category, field, udm, other in STORED_IN_EITHER:
+        assert is_valid_udm_field(udm, UDM_SCHEMA) and is_valid_udm_field(other, UDM_SCHEMA)
+        assert _convert(_rule(category, {field: "a"}), pipeline=_udm()) == f'{other} = "a" nocase' != udm
+
+
+@FORMATS
+@pytest.mark.parametrize(
+    "selection",
+    [
+        {"Image|fieldref": "ParentImage"},
+        {"ParentImage|fieldref": "Image"},
+        {"ParentImage|fieldref": ["CommandLine", "Image"]},
+        {"ParentImage|cased|fieldref|neq": "Image"},
+    ],
+    ids=str,
+)
+def test_a_field_in_either_of_two_cannot_be_compared(selection: dict[str, Any], output_format: str):
+    assert _error(_rule("process_creation", selection), output_format) == (
+        "Image can't be compared with another field in the category process_creation when Microsoft Defender for "
+        "Endpoint recorded the events: Google's parser stores it in target.file.full_path or in "
+        "target.process.file.full_path, depending on the event, so there is no one field to compare"
+    )
+
+
+@pytest.mark.parametrize("category", NOT_A_NEW_PROCESS)
+def test_image_is_one_field_in_every_other_category(category: str):
+    if category != "dns_query":  # refused there
+        assert _convert(_rule(category, {"Image": "a"})).count("=") == 1
+
+
+@pytest.mark.parametrize("condition", ["sel", "not sel"])
+@pytest.mark.parametrize("shape", EITHER_SHAPES)
+def test_a_saved_rule_with_a_field_in_either_of_two(shape: str, condition: str):
+    """It converts to the same query, or can't be saved. It never becomes another query."""
+    modifiers, value, _, _ = EITHER_SHAPES[shape]
+    rule = _rule("process_creation", {f"Image{modifiers}": value}, condition)
+    rules = SigmaCollection.from_dicts([rule])
+    [query] = SecOpsBackend(_both(True)).convert(rules)
+    converted = rules.rules[0]
+    assert isinstance(converted, SigmaRule)
+    # The same rule object converted again.
+    assert SecOpsBackend(_both(True)).convert(rules) == [query]
+    if shape in NOT_SAVED:
+        with pytest.raises(SigmaValueError, match="links several sub-detections with AND"):
+            converted.to_dict()
+        return
+    for pipeline in (_both(True), _udm(True)):
+        assert _convert(converted.to_dict(), pipeline=pipeline) == query
+
+
+@pytest.mark.parametrize(
+    ("selection", "message"),
+    [
+        ({"Image": "a", "CommandLine": "c"}, "contains detections and detection items"),
+        ({"Image|startswith": "a", "Image|endswith": "b"}, "links several sub-detections with AND"),
+    ],
+    ids=str,
+)
+def test_a_condition_on_two_fields_next_to_another_cannot_be_saved(selection: dict[str, str], message: str):
+    rules = SigmaCollection.from_dicts([_rule("process_creation", selection)])
+    SecOpsBackend(_both()).convert(rules)
+    converted = rules.rules[0]
+    assert isinstance(converted, SigmaRule)
+    with pytest.raises(SigmaValueError, match=message):
+        converted.to_dict()
+
+
+PATHS = ["C:\\a.exe", "C:\\b.exe", "c:\\A.EXE", "D:\\x -a", ""]
+
+
+def _random_selection(rng: random.Random) -> dict[str, Any]:
+    kind = rng.choice(["", "", "|contains", "|startswith", "|endswith", "|cased", "|re", "|windash", "|exists"])
+    if kind == "|exists":
+        return {"Image|exists": rng.random() < 0.5}
+    texts = ["[ab]", "exe$"] if kind == "|re" else [*PATHS, "*", "*a*", "C:", "exe", "a.exe", "?:\\\\a*"]
+    values: list[str | None] = [rng.choice(texts) for _ in range(rng.randint(1, 3))]
+    if not kind and rng.random() < 0.3:
+        values.append(None)
+    linking = rng.choice(["", "|all"]) if len(values) > 1 else ""
+    return {f"Image{kind}{linking}{rng.choice(['', '|neq'])}": values}
+
+
+@FORMATS
+def test_random_conditions_on_a_field_in_either_of_two(output_format: str):
+    """The query finds an event exactly when the rule matches it, whichever field has the path, and when neither has.
+
+    The last event has another path in each field. A value then matches when it matches either of them, which is what
+    the oracle takes a name that stands for several fields to mean.
+    """
+    rng = random.Random(215)
+    seen: Counter[tuple[bool, bool, bool]] = Counter()
+    for _ in range(800):
+        selections = {name: _random_selection(rng) for name in ("sel", "second")}
+        condition = rng.choice(
+            ["sel", "not sel", "sel and not second", "sel or not second", "not (sel and second)", "not (sel or second)"]
+        )
+        rule = _rule("process_creation", selections["sel"], condition, second=selections["second"])
+        query = _convert(rule, output_format)
+        if output_format == "yara_l":
+            query = query.split("\n  events:\n    ")[1].split("\n\n  condition:")[0]
+        finds = compile_query(query)
+        [parsed] = SigmaCollection.from_dicts([rule]).rules
+        assert isinstance(parsed, SigmaRule)
+        tree = parsed.detection.parsed_condition[0].parsed
+        for path in PATHS:
+            for one, other in ((path, ""), ("", path)):
+                event: Event = {"Image": path, STARTED: one, STARTED_BY_WMI: other}
+                expected = sigma_matches(tree, event)
+                assert finds(event) is expected, (rule["detection"], event, query)
+                seen[expected, one != "", other != ""] += 1
+        both: Event = {STARTED: rng.choice(PATHS[:-1]), STARTED_BY_WMI: rng.choice(PATHS[:-1])}
+        expected = sigma_matches(tree, both, {"Image": (STARTED, STARTED_BY_WMI)})
+        assert finds(both) is expected, (rule["detection"], both, query)
+        seen[expected, True, True] += 1
+    # Each kind of event was often found and often not.
+    assert len(seen) == 8 and min(seen.values()) > 100, seen
 
 
 # --- The fields that are refused ------------------------------------------------------------------------------------
@@ -556,7 +789,7 @@ def test_the_categories():
 def test_every_operating_system_and_a_rule_without_a_product(product_name: str | None):
     rule = _rule("process_creation", {"Image": "a"})
     rule["logsource"] = {"category": "process_creation"} | ({"product": product_name} if product_name else {})
-    assert _convert(rule) == f'{STARTED} = "a" nocase'
+    assert _convert(rule) == _image_is("a").replace("{e}", "")
 
 
 ALL_FIELDS = {field: "Low" for _, field, _ in STORED + REFUSED_ROWS}
@@ -599,7 +832,7 @@ def test_other_rules_are_unchanged(logsource: dict[str, str], output_format: str
 @FORMATS
 @pytest.mark.parametrize("category", [*LOGGED, *NOT_LOGGED])
 def test_a_field_without_a_row_is_unchanged(category: str, output_format: str):
-    rows = {field for each, field, _ in STORED + REFUSED_ROWS if each == category}
+    rows = {row[1] for row in [*STORED, *STORED_IN_EITHER, *REFUSED_ROWS] if row[0] == category}
     for field in sorted({*ALL_FIELDS, "SourceImage", "DestinationPort", "md5"} - rows):
         rule = _rule(category, {field: 5 if field == "DestinationPort" else "Low"})
         assert _outcome(rule, output_format, _both(True)) == _outcome(rule, output_format, _udm(True))
@@ -627,7 +860,7 @@ def test_the_order_and_repeats_of_the_pipelines_change_nothing(names: list[str],
     backend = SecOpsBackend(resolver.resolve(names, "secops"), prepend_metadata=False)
     rule = _rule("process_creation", {"Image": "a", "IntegrityLevel": "High"})
     [converted] = backend.convert(SigmaCollection.from_dicts([rule]), output_format)
-    assert converted == _expected(f'{{e}}{STARTED} = "a" nocase AND {{e}}{LEVEL} = "High" nocase', output_format)
+    assert converted == _expected(f'{_image_is("a")} AND {{e}}{LEVEL} = "High" nocase', output_format)
 
 
 def test_secops_udm_first_in_python_is_too_late():
@@ -638,18 +871,19 @@ def test_secops_udm_first_in_python_is_too_late():
 
 @pytest.mark.parametrize("category", [*LOGGED, *NOT_LOGGED])
 def test_running_the_step_twice_changes_nothing(category: str):
-    fields = [field for each, field, _ in STORED if each == category] or ["Hashes"]
+    fields = [row[1] for row in [*STORED, *STORED_IN_EITHER] if row[0] == category] or ["Hashes"]
     rule = SigmaRule.from_dict(_rule(category, dict.fromkeys(fields, "Low")) | {"fields": [*ALL_FIELDS]})
     pipeline = secops_defender_pipeline()
     pipeline.apply(rule)
-    once = rule.to_dict()
+    # A rule with a field in either of two and another one can't be saved, so the detection is compared too.
+    once = (list(rule.fields), repr(rule.detection))
     pipeline.apply(rule)
-    assert rule.to_dict() == once
+    assert (rule.fields, repr(rule.detection)) == once
 
 
 def test_no_udm_field_has_a_row_of_its_own():
     """Why running the step twice changes nothing."""
-    assert not {udm for _, _, udm in STORED} & set(ALL_FIELDS)
+    assert not {udm for row in [*STORED, *STORED_IN_EITHER] for udm in row[2:]} & set(ALL_FIELDS)
     assert not any(is_valid_udm_field(field, UDM_SCHEMA) for field in ALL_FIELDS)
 
 
@@ -668,8 +902,11 @@ def test_the_pipeline_itself():
 
 def test_one_backend_with_rules_of_several_categories():
     rules = [_rule(category, {"Image": "a"}) for category in ("process_creation", "file_event", "process_creation")]
+    started = _expected(_image_is("a"), "default")
     assert SecOpsBackend(_both()).convert(SigmaCollection.from_dicts(rules)) == [
-        f'{field} = "a" nocase' for field in (STARTED, ACTING, STARTED)
+        started,
+        f'{ACTING} = "a" nocase',
+        started,
     ]
 
 
@@ -692,17 +929,20 @@ def test_each_thread_with_its_own_pipelines():
 
 
 def test_the_fields_of_a_rule():
-    """A refused field that is only listed isn't an error. secops_udm maps it, or it stays as it is."""
+    """A field in either of two becomes both. A refused field that is only listed isn't an error: secops_udm maps it,
+    or it stays as it is."""
     rule = _rule("process_creation", {"CommandLine": "c"})
     rule["fields"] = ["Image", "IntegrityLevel", "User", "LogonId", "CurrentDirectory"]
     fields = (
-        f"$event1.{STARTED}, $event1.{LEVEL}, $event1.target.user.userid, $event1.LogonId, $event1.CurrentDirectory"
+        f"$event1.{STARTED}, $event1.{STARTED_BY_WMI}, $event1.{LEVEL}, $event1.target.user.userid, $event1.LogonId, "
+        "$event1.CurrentDirectory"
     )
     assert _convert(rule, "yara_l") == (
         'rule sigma_case {\n  meta:\n    rule_name = "Case"\n    fields = "' + fields.replace('"', '\\"') + '"\n\n'
         '  events:\n    $event1.target.process.command_line = "c" nocase\n\n'
         "  outcome:\n"
         f"    $field_target_file_full_path = array_distinct($event1.{STARTED})\n"
+        f"    $field_target_process_file_full_path = array_distinct($event1.{STARTED_BY_WMI})\n"
         "    $field_target_resource_attribute_labels_process_integrity_level_ = "
         f"array_distinct($event1.{LEVEL})\n"
         "    $field_target_user_userid = array_distinct($event1.target.user.userid)\n\n"
@@ -718,49 +958,98 @@ detection:
   sel: {Image|endswith: '\\a.exe'}
   condition: sel
 """
-NETWORK_RULE = """
-title: Network
-name: network
-logsource: {category: network_connection, product: windows}
+IMAGE_LOAD_RULE = """
+title: Loaded
+name: loaded
+logsource: {category: image_load, product: windows}
 detection:
-  sel: {DestinationHostname: h}
+  sel: {ImageLoaded: d}
   condition: sel
 """
-PROCESS_LINES = ['$event1.metadata.event_type = "PROCESS_LAUNCH"', rf"$event1.{STARTED} = /\\a\.exe$/ nocase"]
+PROCESS_LINES = [
+    '$event1.metadata.event_type = "PROCESS_LAUNCH"',
+    _image(r"{f} = /\\a\.exe$/ nocase").replace("{e}", "$event1."),
+]
 
 
-def test_a_correlation_rule_grouped_by_and_counting_stored_fields():
+def test_a_correlation_rule_counting_a_stored_field():
     rules = collection(
         PROCESS_RULE,
-        correlation("value_count", "[process]", group_by="[Image]", condition="{field: IntegrityLevel, gte: 2}"),
+        correlation("value_count", "[process]", group_by="[CommandLine]", condition="{field: IntegrityLevel, gte: 2}"),
     )
     assert CheckedBackend(_both(prepend_metadata=True)).convert(rules, "yara_l") == [
         expected_rule(
-            [*PROCESS_LINES, f'$event1.{LEVEL} != ""', f"$group_image = $event1.{STARTED}"],
+            [
+                *PROCESS_LINES,
+                f'$event1.{LEVEL} != ""',
+                "$group_commandline = $event1.target.process.command_line",
+            ],
             "$event1 and $value_count >= 2",
-            match="$group_image over 5m",
+            match="$group_commandline over 5m",
             outcome=[f"$value_count = count_distinct($event1.{LEVEL})"],
         )
     ]
 
 
 def test_a_group_by_field_is_looked_up_for_the_category_of_each_rule():
-    """Image is the started program in one rule and the acting one in the other."""
+    """ProcessId is the started program in one rule and the acting one in the other."""
     rules = collection(
-        PROCESS_RULE, NETWORK_RULE, correlation("temporal", "[process, network]", "[Image]", condition="")
+        PROCESS_RULE, IMAGE_LOAD_RULE, correlation("temporal", "[process, loaded]", "[ProcessId]", condition="")
     )
     [converted] = CheckedBackend(_both(prepend_metadata=True)).convert(rules, "yara_l")
     assert converted == expected_rule(
         [
             *PROCESS_LINES,
-            f"$group_image = $event1.{STARTED}",
-            '$event2.metadata.event_type = "NETWORK_CONNECTION"',
-            '$event2.target.url = "h" nocase',
-            f"$group_image = $event2.{ACTING}",
+            "$group_processid = $event1.target.process.pid",
+            '$event2.metadata.event_type = "PROCESS_MODULE_LOAD"',
+            f'$event2.{STARTED_BY_WMI} = "d" nocase',
+            "$group_processid = $event2.principal.process.pid",
         ],
         "$event1 and $event2",
-        match="$group_image over 5m",
+        match="$group_processid over 5m",
     )
+
+
+@pytest.mark.parametrize(
+    ("rule", "described"),
+    [
+        (correlation(rules="[process]", group_by="[Image]"), "The group-by field 'Image'"),
+        (
+            correlation(rules="[process]", group_by="[started]", more="  aliases: {started: {process: Image}}\n"),
+            "The field 'Image' of the alias 'started'",
+        ),
+        (
+            correlation("value_count", "[process]", "[CommandLine]", condition="{field: Image, gte: 2}"),
+            "The condition's field 'Image'",
+        ),
+        (
+            correlation("temporal", "[process, loaded]", "[Image]", condition=""),
+            "The group-by field 'Image'",
+        ),
+    ],
+    ids=["group-by", "alias", "field", "temporal"],
+)
+def test_a_correlation_rule_cannot_use_a_field_in_either_of_two(rule: str, described: str):
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
+        CheckedBackend(_both()).convert(collection(PROCESS_RULE, IMAGE_LOAD_RULE, rule), "yara_l")
+    assert str(error.value) == (
+        f"{described} (in the rule 'process') maps to several fields ({STARTED}, {STARTED_BY_WMI}), and only one can "
+        "be used"
+    )
+
+
+def test_a_correlation_rule_can_group_by_one_of_the_two_fields():
+    """Its own fields get both, and outcome has the one that isn't in match already."""
+    rules = collection(PROCESS_RULE, correlation(rules="[process]", group_by=f"[{STARTED}]", extra="fields: [Image]\n"))
+    assert CheckedBackend(_both(prepend_metadata=True)).convert(rules, "yara_l") == [
+        expected_rule(
+            [*PROCESS_LINES, f"$group_target_file_full_path = $event1.{STARTED}"],
+            "#event1 >= 10",
+            match="$group_target_file_full_path over 5m",
+            outcome=[f"$field_target_process_file_full_path = array_distinct($event1.{STARTED_BY_WMI})"],
+            meta=[f'fields = "$event1.{STARTED}, $event1.{STARTED_BY_WMI}"'],
+        )
+    ]
 
 
 def test_a_correlation_rule_grouped_by_a_refused_field():
@@ -784,13 +1073,31 @@ def test_a_correlation_rule_grouped_by_a_refused_field():
     [
         (
             "process_creation",
-            {"Image|endswith": ["\\a?\\*", "\\b"], "IntegrityLevel": ["High", "S-1-16-12288"], "Hashes": "MD5=ab"},
-            {f"{STARTED}|endswith": ["\\a?\\*", "\\b"], LEVEL: ["High", "S-1-16-12288"], "hash": "MD5=ab"},
+            {
+                "CommandLine|endswith": ["\\a?\\*", "\\b"],
+                "IntegrityLevel": ["High", "S-1-16-12288"],
+                "Hashes": "MD5=ab",
+            },
+            {
+                "target.process.command_line|endswith": ["\\a?\\*", "\\b"],
+                LEVEL: ["High", "S-1-16-12288"],
+                "hash": "MD5=ab",
+            },
         ),
         (
             "process_creation",
-            {"Image|contains|all": ["a", "b"], "IntegrityLevel": None},
-            {f"{STARTED}|contains|all": ["a", "b"], LEVEL: None},
+            {"CommandLine|contains|all": ["a", "b"], "IntegrityLevel": None},
+            {"target.process.command_line|contains|all": ["a", "b"], LEVEL: None},
+        ),
+        (
+            "process_creation",
+            {"Image|endswith": ["\\a?\\*", "\\b"]},
+            [{f"{field}|endswith": ["\\a?\\*", "\\b"]} for field in (STARTED, STARTED_BY_WMI)],
+        ),
+        (
+            "process_creation",
+            {"Image|exists": False},
+            [{f"{STARTED}|exists": False, f"{STARTED_BY_WMI}|exists": False}],
         ),
         (
             "image_load",
@@ -845,11 +1152,11 @@ def _categories(cell: str) -> list[str]:
 
 def test_the_pages_table_of_stored_fields():
     rows = [
-        (category, *_names(field), alone, *_names(udm))
+        (category, *_names(field), alone, _names(udm))
         for field, categories, alone, udm in _table("Stored elsewhere")
         for category in _categories(categories)
     ]
-    assert sorted((category, field, udm) for category, field, _, udm in rows) == sorted(STORED)
+    assert sorted((category, field, *udm) for category, field, _, udm in rows) == sorted([*STORED, *STORED_IN_EITHER])
     for category, field, alone, _ in rows:
         found = _outcome(_rule(category, {field: "a" if field != "IntegrityLevel" else "Low"}), "default", _udm())
         assert alone == ("an error" if found.startswith("InvalidUDMFieldError") else f"`{found.split(' = ')[0]}`")

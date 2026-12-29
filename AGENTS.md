@@ -540,7 +540,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   means in UDM search (#55, U2); a rule has no field for it (#145). This is how the backend writes an alias, not a
   mapping choice. The default format keeps the alias, except where no member may match or none may be set (#199).
   Another is `User` in Sysmon's events: Google's parser stores the two parts of `DOMAIN\name` in two fields, so a
-  condition on it is split between them (#109).
+  condition on it is split between them (#109). The last is `Image` in process creation rules with `secops_defender`:
+  Google's parser stores it in one of two fields, depending on the event, so a condition on it searches both (#215).
 - `sigma/backends/secops/correlation.py`: reads and checks a correlation rule for the backend (`checked_correlation`,
   `check_reachable`, `grouping_field`, `check_comparable` and `counted_field`), and holds the messages for what can't
   be converted. It imports nothing from `secops.py`.
@@ -759,6 +760,13 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     - `IsEndpointRuleCondition` accepts a rule with one of the table's categories that doesn't say what recorded the
       events: `names_recorder` (`event_types.py`) is true for a rule with any `service`, or with a product in
       `PRODUCT_SOURCES`.
+    - A `stored` row with `or_udm` is about a field that the parser stores in either of two UDM fields (so far `Image`
+      in `process_creation` rules for Defender). `_in_either_field` writes a condition on it for both: joined with OR,
+      but with AND for one that asks whether the field isn't set, which pySigma's own mapping to a list of fields gets
+      wrong. Such a field can't be compared with another one, a rule's `fields` get both names, and the correlation
+      code refuses the two names itself (`_checked_udm_field`). pySigma can't save a rule in which it is next to
+      another condition in one selection, or some of its lists with `|all` or `|neq`. `tests/test_edr_pipelines.py`
+      compares random conditions on it with the queries.
     - A refused field is an error only in a condition, compared fields (`|fieldref`) included. In a rule's `fields` and
       in a correlation rule it gets the name `secops_udm` gives it.
     - A pipeline changes no event type filter and adds no log type condition.
