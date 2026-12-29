@@ -759,6 +759,19 @@ def _requires_only(rule: SigmaRule, field: str, value: str, *, ascii_only: bool 
     return pinned_values(rule, field, ascii_only=ascii_only) == {value}
 
 
+def names_recorder(rule: SigmaRule) -> bool:
+    """Whether a rule's log source says which product or log recorded its events, so that the pipeline of an EDR product
+    must leave it alone (#215).
+
+    A service always does: it names a log, such as Sysmon's (`sysmon`), the Windows Security log (`security`) or a
+    product's (SigmaHQ has a `file_event` rule with `product: paloalto` and `service: globalprotect`). So does a
+    product in `PRODUCT_SOURCES`, whatever service its entry there has. Any other product is taken for an operating
+    system, which says nothing about the recorder.
+    """
+    logsource = rule.logsource
+    return logsource.service is not None or any(product == logsource.product for product, _ in PRODUCT_SOURCES)
+
+
 def is_sysmon_rule(rule: SigmaRule, named: bool) -> bool:
     """Whether a rule is about events that Sysmon for Windows records (#109).
 

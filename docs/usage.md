@@ -344,7 +344,10 @@ Under `not`, or with `|neq`, it is written:
 ```
 
 - A YARA-L rule has the same text, with `$event1.` in front of each field.
-- For [Sysmon's events](sysmon.md#limits), comparing `User` is an error, because its domain and name are in two fields.
+- For [Sysmon's](sysmon.md#limits) and [Defender's](edr-pipelines.md#refused-in-a-condition) events, comparing `User` is
+  an error, because its domain and name are in two fields. For Defender's, so is comparing `Image` in a
+  `process_creation` rule, because the path can be in
+  [either of two fields](edr-pipelines.md#stored-elsewhere).
 - In Sigma a field that isn't set equals nothing, so the first form leaves out events where neither field is set, and
   the second finds events where only one is, or neither.
 - `|cased|fieldref` leaves out `nocase`.
@@ -362,6 +365,8 @@ The backend provides the following processing pipelines in `sigma.pipelines.seco
 - `secops_udm_pipeline`: Converts Sigma rules into Google SecOps UDM (Unified Data Model) compatible format.
 - `secops_sysmon_pipeline`: Maps the fields that Google's parser for Sysmon stores elsewhere. Add it in front of
   `secops_udm_pipeline` when Sysmon for Windows recorded the events (see [Sysmon](sysmon.md)).
+- `secops_defender_pipeline`: The same for Microsoft Defender for Endpoint, instead of `secops_sysmon_pipeline` (see
+  [EDR pipelines](edr-pipelines.md)).
 
 `secops_udm_pipeline` performs the following transformations:
 
@@ -386,7 +391,7 @@ The backend provides the following processing pipelines in `sigma.pipelines.seco
 
 ## Pipeline Args
 
-`secops_udm_pipeline` has one argument, and `secops_sysmon_pipeline` has none. `prepend_metadata` can also be set as a
+`secops_udm_pipeline` has one argument, and the other pipelines have none. `prepend_metadata` can also be set as a
 [backend option](#backend-options), which wins over this argument.
 
 - `prepend_metadata`: whether the metadata conditions are written in front of the query
