@@ -27,7 +27,13 @@ To use the backend only from Python, `pip install pysigma-backend-google-secops`
 
 ## Upgrading
 
-In the activated environment, run the same `pip install --upgrade` command again.
+In the activated environment:
+
+```bash
+pip install --upgrade sigma-cli pysigma-backend-google-secops
+```
+
+If you use the backend only from Python, leave out `sigma-cli`.
 
 ## Don't use sigma-cli's plugin commands
 
@@ -45,7 +51,7 @@ pip install --force-reinstall --no-deps pysigma-backend-google-secops
 
 ## Installing into an existing environment
 
-The install command above upgrades the environment's sigma-cli and pySigma, or adds them, which can break other pySigma
+Installing this package upgrades the environment's sigma-cli and pySigma, or adds them, which can break other pySigma
 packages installed there, such as backends and pipelines. First save the list of installed packages, so you can
 undo the install:
 
