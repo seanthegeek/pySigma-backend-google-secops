@@ -1,9 +1,10 @@
 """Check that a YARA-L rule is put together correctly, by reading its text.
 
 rule_problems() reads a whole rule and returns what is wrong with it, one line of text for each problem. The only code
-of this package it uses is is_repeated(), for "all" and "any". The checks come from Google's pages on the sections of a
-rule (https://docs.cloud.google.com/chronicle/docs/yara-l/events-syntax and its neighbors) and from what compiled on a
-tenant (#55):
+of this package it uses is is_repeated(), for "all" and "any", and to find the repeated message that the field joined
+with a data table is in. The checks come from Google's pages on the sections of a rule
+(https://docs.cloud.google.com/chronicle/docs/yara-l/events-syntax and its neighbors) and from what compiled on a tenant
+(#55):
 
 - the sections are meta:, events:, match:, outcome: and condition:, in that order, and each of them has lines. match:
   and outcome: may be missing;
@@ -23,6 +24,15 @@ tenant (#55):
   are only compatible with repeated fields (not scalar fields)",
   https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields; #55). Which fields those are comes from the
   bundled UDM field schema. A missing "all" or "any" isn't reported;
+- a data table or reference list is named after "in", "in regex" or "in cidr", or in one join of a data table that
+  leaves out events (#195), in no other place. The join is one of three whole lines: $listed = %table.column, which can
+  end in nocase, net.ip_in_range_cidr($listed, %table.column) and re.regex($listed, %table.column) (data tables page,
+  https://docs.cloud.google.com/chronicle/docs/investigation/data-tables; #55, D16 to D20). $listed is a placeholder
+  that is given a field, and not the match variable; the match variables are given metadata.id and nothing else (D13,
+  D14); condition: is only "$event1 and #table = 0"; and no variable has the table's name, because "#name" counts
+  whatever has it. No other line of events: may name the joined field, or another field of the same repeated message,
+  without "any" or "all", which would hide some of the values from the join;
+- "#name" in condition: is an event variable or the joined table, and every placeholder is matched or joined;
 - there are at most 20 outcome variables, and in a rule with a match: section each is an aggregation;
 - numbers in outcome: and condition: are whole (#55, T5 and C5).
 
@@ -105,6 +115,36 @@ def _line(text: str) -> Line:
             tokens.append(Token(match.lastgroup or "", match[0]))
         position = match.end()
     return Line(text, tuple(tokens))
+
+
+@dataclass(frozen=True)
+class Join:
+    """The line of events: that joins a data table: a placeholder with a column, by one of three kinds of comparison."""
+
+    placeholder: str
+    kind: str
+    nocase: bool
+    table: str
+    column: str
+
+
+# The three joins the backend writes. A line is compared as a whole.
+_JOIN = re.compile(
+    r"""(?P<text>\$[a-z_]+)\ =\ (?P<text_list>%\w+\.\w+)(?P<nocase>\ nocase)?
+    |net\.ip_in_range_cidr\((?P<cidr>\$[a-z_]+),\ (?P<cidr_list>%\w+\.\w+)\)
+    |re\.regex\((?P<regex>\$[a-z_]+),\ (?P<regex_list>%\w+\.\w+)\)""",
+    re.X | re.A,
+)
+
+
+def _join(line: Line) -> Join | None:
+    """The join of a data table that a line is, or None for any other line."""
+    match = _JOIN.fullmatch(line.text)
+    if match is None:
+        return None
+    [kind] = [kind for kind in ("text", "cidr", "regex") if match[kind]]
+    table, column = match[f"{kind}_list"][1:].split(".")
+    return Join(match[kind], kind, match["nocase"] is not None, table, column)
 
 
 def _is(token: Token, text: str) -> bool:
@@ -230,6 +270,8 @@ def _events_problems(events: list[Line], matched: list[str]) -> tuple[list[str],
     event_variables = list(dict.fromkeys(token.text for line in events for token in line.variables if token.path))
     assignments: list[tuple[str, str]] = []
     for line in events:
+        if _join(line) is not None:
+            continue  # _join_problems looks at it.
         assigned = _assigned(line)
         if assigned is not None:
             assignments.append(assigned)
@@ -246,6 +288,67 @@ def _events_problems(events: list[Line], matched: list[str]) -> tuple[list[str],
             if times != 1:
                 problems.append(f"{name} is given a field of {event} {times} times")
     return problems, event_variables, {name for name, _ in assignments}
+
+
+def _join_problems(sections: dict[str, list[Line]], matched: list[str], event_variables: list[str]) -> list[str]:
+    """The problems of a data table's join, and of every other place that names a list or a table (see the top)."""
+    problems: list[str] = []
+    events = sections["events"]
+    joins = [join for join in map(_join, events) if join is not None]
+    for name in ("events", "match", "outcome", "condition"):
+        for line in sections.get(name, []):
+            if name == "events" and _join(line) is not None:
+                continue
+            words = [Token("", ""), Token("", ""), *line.tokens]
+            for first, second, token in zip(words, words[1:], words[2:], strict=False):
+                if token.kind != "list":
+                    continue
+                looked_up = second.text == "in" or (first.text == "in" and second.text in ("regex", "cidr"))
+                if name != "events" or not looked_up:
+                    problems.append(f"{token.text} is neither looked up with 'in' nor joined: {line.text}")
+    fields = {
+        placeholder.text: field.path for line in events if _assigned(line) for placeholder, field in [line.variables]
+    }
+    joined = {join.placeholder for join in joins}
+    problems += [f"{name} is neither matched nor joined" for name in fields if name not in {*matched, *joined}]
+    condition = " ".join(line.text for line in sections["condition"])
+    counted = {token.text for line in sections["condition"] for token in line.variables if token.text[0] == "#"}
+    tables = {f"#{join.table}" for join in joins}
+    known = tables | {event.replace("$", "#") for event in event_variables}
+    problems += [f"{name} counts neither an event nor a joined table" for name in sorted(counted - known)]
+    if len(joins) > 1:
+        problems.append("events: has several joins")
+    for join in joins:
+        field = fields.get(join.placeholder)
+        if field is None:
+            problems.append(f"{join.placeholder} is joined but not given a field")
+        elif join.placeholder in matched:
+            problems.append(f"{join.placeholder} is matched and joined, so its values are tested one at a time")
+        if not matched or {fields.get(name) for name in matched} != {"metadata.id"}:
+            problems.append("a rule with a join must match by metadata.id only")
+        if condition != f"$event1 and #{join.table} = 0":
+            problems.append(f"condition: doesn't need {join.table} to have no joined row: {condition}")
+        declaring = [*events, *sections.get("outcome", [])]
+        if join.table.lower() in {token.text[1:].lower() for line in declaring for token in line.variables}:
+            problems.append(f"the table {join.table} has the name of a variable")
+        if field is not None:
+            problems += _hidden_values(events, field)
+    return problems
+
+
+def _hidden_values(events: list[Line], joined: str) -> list[str]:
+    """The lines whose condition is tested on one entry of the list the joined field is in, before the join sees it."""
+    parts = joined.split(".")
+    prefixes = [".".join(parts[:count]) for count in range(1, len(parts) + 1)]
+    shared = next((prefix for prefix in prefixes if is_repeated(prefix, UDM_SCHEMA)), None)
+    problems: list[str] = []
+    for line in events:
+        if shared is None or _assigned(line) is not None:
+            continue
+        for before, token in zip([Token("", ""), *line.tokens], line.tokens, strict=False):
+            if before.text not in ("any", "all") and f"{token.path}.".startswith(f"{shared}."):
+                problems.append(f"a line hides values of {joined} from the join: {line.text}")
+    return problems
 
 
 def _outcome_problems(
@@ -295,8 +398,11 @@ def rule_problems(rule: str) -> list[str]:
     more, outcome_names = _outcome_problems(outcome, event_variables, placeholders, "match" in sections)
     problems += more
 
+    problems += _join_problems(sections, matched, event_variables)
+
     in_condition = {token.text.replace("#", "$") for line in condition for token in line.variables}
-    for name in sorted(in_condition - {*event_variables, *placeholders, *outcome_names}):
+    joined_tables = {f"${join.table}" for join in map(_join, sections["events"]) if join is not None}
+    for name in sorted(in_condition - {*event_variables, *placeholders, *outcome_names, *joined_tables}):
         problems.append(f"{name} is used in condition: but not declared")
     problems += [f"{name} isn't named in condition:" for name in event_variables if name not in in_condition]
     problems += _absence_problems(sections, event_variables, pivots)
@@ -308,6 +414,15 @@ def rule_problems(rule: str) -> list[str]:
         if not _parentheses_match(line):
             problems.append(f"the parentheses don't match: {line.text}")
     return problems
+
+
+def joined_table(rule: str) -> tuple[Join, str] | None:
+    """The join of a data table in a rule, with the field whose values it looks at, or None. The rule must be right."""
+    events = dict(sections_of(rule))["events"]
+    fields = {
+        placeholder.text: field.path for line in events if _assigned(line) for placeholder, field in [line.variables]
+    }
+    return next(((join, fields[join.placeholder]) for join in map(_join, events) if join is not None), None)
 
 
 def event_query(rule: str, event: int) -> str:

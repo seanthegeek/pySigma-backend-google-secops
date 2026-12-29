@@ -8,8 +8,9 @@ from importlib import resources
 from typing import Any
 
 from sigma.correlations import SigmaCorrelationRule
-from sigma.exceptions import SigmaRuleLocation, SigmaTransformationError
-from sigma.pipelines.secops.field_types import strip_event_variable, udm_field_type
+from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaRuleLocation, SigmaTransformationError
+from sigma.pipelines.secops.exclusions import TableExclusion, exclusion_of
+from sigma.pipelines.secops.field_types import is_repeated, strip_event_variable, udm_field_type
 from sigma.pipelines.secops.grouping import has_no_bare_or
 from sigma.pipelines.secops.quoting import quoted_string
 from sigma.pipelines.secops.yara_l_sections import (
@@ -17,11 +18,15 @@ from sigma.pipelines.secops.yara_l_sections import (
     event_field,
     event_lines,
     event_variable,
+    exclusion_condition,
+    exclusion_lines,
+    exclusion_match_line,
     field_values_line,
     field_variable_fits,
     is_event_type_condition,
     risk_score_line,
     sections_text,
+    without_literals,
 )
 from sigma.processing.postprocessing import QueryPostprocessingTransformation
 from sigma.rule import (
@@ -51,6 +56,11 @@ _GROUPED_PREFIX = "grouped."
 
 # UDM event type names are upper-case letters, digits and underscores only.
 _EVENT_TYPE_NAME = re.compile(r"[A-Z0-9_]+")
+
+# In the events: lines, without the text of their strings and regular expressions: a field of the event, with the "any"
+# or "all" in front of it, if any, and the name of a data table or reference list, with the "in" in front of it, if any.
+_NAMED_FIELD = re.compile(r"(?P<modifier>\b(?:any|all)\s+)?\$event1\.(?P<field>\w+(?:\.\w+)*)", re.I)
+_NAMED_LIST = re.compile(r"(?P<lookup>\bin\s+(?:(?:regex|cidr)\s+)?)?%(?P<name>[\w.]+)", re.I)
 
 # Characters a YARA-L rule name is built from. Google's YARA-L documentation gives no character
 # set for rule names, only examples such as "rule failed_logins_from_new_location {"
@@ -208,6 +218,10 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
     """Wrap a query in a YARA-L 2.0 rule: the rule name, a meta: block, events:, outcome: when it has lines, and
     condition:.
 
+    When the backend handed over a data table exclusion (exclusions.py, #195), events: also has its join, the rule has
+    a match: section, and condition: needs the table to have no joined row. An exclusion that wouldn't cover all the
+    values of its field next to this query is refused (_check_exclusion_fits).
+
     For a correlation rule (#97) the "query" is the text of the sections after meta:, which the backend has already
     laid out and recorded with record_correlation_body. It is written only when it is exactly the recorded text, so a
     conversion callback or another postprocessing step that changes it gives an error. meta: comes from the
@@ -237,8 +251,16 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         else:
             events = self._grouped_predicates(rule, query)
             meta_block = self._meta_block(rule)
-            outcome = self._outcome_lines(rule, self._list_field(rule, "fields", (str,), "strings"))
-            sections = sections_text(events, [event_variable(1)], outcome=outcome)
+            exclusion = exclusion_of(rule)
+            fields = self._list_field(rule, "fields", (str,), "strings")
+            outcome = self._outcome_lines(rule, fields, aggregated=exclusion is not None)
+            if exclusion is None:
+                sections = sections_text(events, [event_variable(1)], outcome=outcome)
+            else:
+                self._check_exclusion_fits(events, exclusion)
+                events += exclusion_lines(1, exclusion)
+                condition = exclusion_condition(1, exclusion, [*events, *outcome])
+                sections = sections_text(events, [condition], match=[exclusion_match_line()], outcome=outcome)
         return f"rule {name} {{\n  meta:\n{meta_block}\n\n{sections}\n}}"
 
     @staticmethod
@@ -314,7 +336,43 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         return "\n".join(self._meta_line(key, value, rule.source) for key, value in meta)
 
     @staticmethod
-    def _outcome_lines(rule: SigmaRule, fields: Sequence[object]) -> list[str]:
+    def _check_exclusion_fits(events: Sequence[str], exclusion: TableExclusion) -> None:
+        """Refuse a data table exclusion that the events: lines of the query would make look at only some values.
+
+        Conditions that name a repeated field without "any" or "all" are tested on one entry of its list at a time, and
+        one entry must meet them all (https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields). The join is
+        such a condition. So next to "$event1.target.ip in %bad.ip" it would see only the addresses that are in bad.ip,
+        and an event with another address, one that the exclusion lists, would be reported. The same goes for another
+        field inside the same repeated message.
+
+        A data table may be named in the query only after "in". Anything else, such as "$event1.principal.hostname =
+        %table.column", which only a pipeline's own text can hold, is a second join. If it is on the same table, a row
+        must match both, and #table = 0 would then hold for an event that the exclusion lists.
+
+        The lines are read as text, because a pipeline's query expression and a conversion callback can write any.
+        """
+        parts = exclusion.field.split(".")
+        prefixes = [".".join(parts[:count]) for count in range(1, len(parts) + 1)]
+        shared = next((prefix for prefix in prefixes if is_repeated(prefix, _UDM_SCHEMA)), exclusion.field)
+        for line in map(without_literals, events):
+            for named in _NAMED_FIELD.finditer(line):
+                field = named["field"]
+                if named["modifier"] is None and f"{field}.".startswith(f"{shared}."):
+                    raise SigmaFeatureNotSupportedByBackendError(
+                        f"The rule can't leave out events by the field {exclusion.field!r} with a data table, because "
+                        f"another condition of the rule, on {field!r}, is tested on one value of {shared!r} at a time. "
+                        "The exclusion would then look only at the values that meet that condition"
+                    )
+            for named in _NAMED_LIST.finditer(line):
+                if named["lookup"] is None:
+                    raise SigmaFeatureNotSupportedByBackendError(
+                        f"The rule can't leave out events by the field {exclusion.field!r} with a data table, because "
+                        f"another condition of the rule already joins %{named['name']}. The backend writes only one "
+                        "join in a rule"
+                    )
+
+    @staticmethod
+    def _outcome_lines(rule: SigmaRule, fields: Sequence[object], aggregated: bool = False) -> list[str]:
         """Return the lines of the outcome: section, which may be none (#116).
 
         - $risk_score comes first, from the rule's level (RISK_SCORES in yara_l_sections.py). Only a level pySigma
@@ -327,11 +385,12 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         - Google allows at most 20 outcome variables (MAX_OUTCOME_VARIABLES), $risk_score included, so fields
           after that are left out too.
 
-        fields is the value _list_field returned for "fields", already checked to hold only strings.
+        fields is the value _list_field returned for "fields", already checked to hold only strings. aggregated is
+        for a rule with a match: section, where each outcome variable must be an aggregation (risk_score_line).
         """
         lines: list[str] = []
         if isinstance(rule.level, SigmaLevel):
-            lines.append(risk_score_line(rule.level))
+            lines.append(risk_score_line(rule.level, aggregated))
         names = ((1, strip_event_variable(str(item))) for item in fields)
         lines.extend(outcome_field_lines(names, MAX_OUTCOME_VARIABLES - len(lines), set()))
         return lines

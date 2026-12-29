@@ -43,6 +43,11 @@ it tells by the event variable:
   search, because the backend never writes it there. So are NOT in front of anything but one condition, and "all" with
   a grouped alias, which SecOps doesn't accept.
 
+A lookup in a list outside the rule (#195) is a placeholder on the Sigma side, and the caller says for each placeholder
+which values are in its list (`placeholders`). On the query side it is `field in %name`, with `regex`, `cidr` or
+`nocase`, and the caller gives the rows of each list (`lists`). SecOps tests it on one value at a time, with NOT too
+(#55, D4 and D5).
+
 A comparison of two text fields (|fieldref, #118) is about fields that hold one value. On the Sigma side a field that
 isn't set equals nothing. On the query side an unset field reads as "". So `a = b` holds here when both are unset, and
 `a != b` doesn't. When only one is set, the caller chooses whether `a != b` holds (`unset_differs`), because the
@@ -62,6 +67,7 @@ from sigma.conditions import (
     ConditionOR,
 )
 from sigma.types import (
+    Placeholder,
     SigmaBool,
     SigmaCasedString,
     SigmaCIDRExpression,
@@ -197,6 +203,11 @@ def _sigma_string_matches(value: SigmaString, text: str, cased: bool) -> bool:
 
 Aliases = dict[str, tuple[str, ...]]
 
+# For each placeholder of a rule, whether a value is in the list it stands for.
+Placeholders = dict[str, Callable[[str], bool]]
+# The rows of each list or data table column, by the name a query has after "%".
+Lists = dict[str, list[str]]
+
 EVENT_VARIABLE = "$event1."
 
 # The names that stand for several fields in a UDM search.
@@ -211,12 +222,19 @@ def _is_only_stars(value: object) -> bool:
     return len(value.s) > 0 and all(part == SpecialChars.WILDCARD_MULTI for part in value.s)
 
 
-def _leaf_matches(cond: ConditionFieldEqualsValueExpression, event: Event, aliases: Aliases) -> bool:
+def _leaf_matches(
+    cond: ConditionFieldEqualsValueExpression, event: Event, aliases: Aliases, placeholders: Placeholders
+) -> bool:
     field, value = cond.field.removeprefix(EVENT_VARIABLE), cond.value
+    if isinstance(value, SigmaString) and value.contains_placeholder():
+        [placeholder] = value.s
+        assert isinstance(placeholder, Placeholder) and field not in aliases
+        return any(placeholders[placeholder.name](str(actual)) for actual in values_of(field, event))
     if _is_only_stars(value):
         value = SigmaExists(True)
     if isinstance(value, SigmaExpansion):
-        return any(_leaf_matches(ConditionFieldEqualsValueExpression(field, v), event, aliases) for v in value.values)
+        values = [ConditionFieldEqualsValueExpression(field, v) for v in value.values]
+        return any(_leaf_matches(v, event, aliases, placeholders) for v in values)
     if isinstance(value, SigmaFieldReference):
         first, second = event[field], event[value.field.removeprefix(EVENT_VARIABLE)]
         assert isinstance(first, str) and isinstance(second, str)
@@ -229,7 +247,7 @@ def _leaf_matches(cond: ConditionFieldEqualsValueExpression, event: Event, alias
     )
     if field in aliases:
         members = [ConditionFieldEqualsValueExpression(member, value) for member in aliases[field]]
-        return (all if unset else any)(_leaf_matches(member, event, aliases) for member in members)
+        return (all if unset else any)(_leaf_matches(member, event, aliases, placeholders) for member in members)
     values = values_of(field, event)
     if unset or isinstance(value, SigmaExists):
         # A field whose values are all the zero value may be unset (see UNSET_ENUM_NAMES and UNSET_NUMBER_FIELDS).
@@ -284,17 +302,19 @@ def _value_matches(value: object, actual: Scalar) -> bool:
     raise TypeError(f"The evaluator has no meaning for {type(value).__name__}")
 
 
-def sigma_matches(cond: object, event: Event, aliases: Aliases | None = None) -> bool:
+def sigma_matches(
+    cond: object, event: Event, aliases: Aliases | None = None, placeholders: Placeholders | None = None
+) -> bool:
     """Whether the parsed Sigma condition is true for the event. aliases names the grouped aliases and their members."""
-    aliases = aliases or {}
+    aliases, placeholders = aliases or {}, placeholders or {}
     if isinstance(cond, ConditionAND):
-        return all(sigma_matches(arg, event, aliases) for arg in cond.args)
+        return all(sigma_matches(arg, event, aliases, placeholders) for arg in cond.args)
     if isinstance(cond, ConditionOR):
-        return any(sigma_matches(arg, event, aliases) for arg in cond.args)
+        return any(sigma_matches(arg, event, aliases, placeholders) for arg in cond.args)
     if isinstance(cond, ConditionNOT):
-        return not sigma_matches(cond.args[0], event, aliases)
+        return not sigma_matches(cond.args[0], event, aliases, placeholders)
     if isinstance(cond, ConditionFieldEqualsValueExpression):
-        return _leaf_matches(cond, event, aliases)
+        return _leaf_matches(cond, event, aliases, placeholders)
     raise TypeError(f"The evaluator has no meaning for {type(cond).__name__}")
 
 
@@ -308,6 +328,8 @@ _TOKEN = re.compile(
     |(?P<kw>AND|OR|NOT)\b
     |net\.ip_in_range_cidr\((?:(?P<cm>any|all)\ )?(?P<cf>(?:\$event[0-9]+\.)?[A-Za-z_][\w.]*{_MAP_KEY})
         ,\ "(?P<cv>[^"]*)"\)
+    |(?P<lf>(?:\$event[0-9]+\.)?[A-Za-z_][\w.]*{_MAP_KEY})\ in(?:\ (?P<lk>regex|cidr))?\ %(?P<ln>[\w.]+)
+        (?P<lnc>\ nocase)?
     |(?:(?P<m>any|all)\ )?(?P<f>(?:\$event[0-9]+\.)?[A-Za-z_][\w.]*{_MAP_KEY})
     \ (?P<op>!=|<=|>=|=|<|>)\ (?P<v>"(?:[^"\\]|\\.)*"|/(?:[^/\\]|\\.)*/|-?\d+|true\b|false\b
         |(?P<other>(?:\$event[0-9]+\.)?[A-Za-z_]\w*(?:\.\w+)+{_MAP_KEY}))(?P<nc>\ nocase)?
@@ -342,9 +364,16 @@ class CompiledQuery:
     def __call__(self, event: Event) -> bool:
         if not self.in_rule:
             return self.node.test(event, event)
-        lists = sorted(name for name in self.bare if isinstance(event[name], list))
-        copies = itertools.product(*(values_of(name, event) for name in lists))
-        return any(self.node.test({**event, **dict(zip(lists, copy, strict=True))}, event) for copy in copies)
+        return any(True for _ in self.copies(event))
+
+    def copies(self, event: Event, *also: str) -> Iterator[Event]:
+        """The copies of the event that meet a YARA-L query, one value of each list it names without "any" or "all" in
+        each copy, and of each list in also, which other lines of the rule name."""
+        lists = sorted(name for name in {*self.bare, *also} if isinstance(event[name], list))
+        for values in itertools.product(*(values_of(name, event) for name in lists)):
+            copy = {**event, **dict(zip(lists, values, strict=True))}
+            if self.node.test(copy, event):
+                yield copy
 
 
 def _without_variable(field: str) -> str:
@@ -353,7 +382,7 @@ def _without_variable(field: str) -> str:
 
 def _names(match: re.Match[str]) -> list[str]:
     """The fields a token names, with their event variables."""
-    return [name for name in (match["cf"], match["f"], match["other"]) if name]
+    return [name for name in (match["cf"], match["f"], match["other"], match["lf"]) if name]
 
 
 def _tokens(query: str, variable: str) -> tuple[list[re.Match[str]], bool]:
@@ -399,7 +428,12 @@ def _field_comparison(match: re.Match[str], unset_differs: bool) -> _Node:
 
 
 def _condition(
-    match: re.Match[str], in_rule: bool, unset_is_empty: bool, unset_differs: bool, negated: bool = False
+    match: re.Match[str],
+    in_rule: bool,
+    unset_is_empty: bool,
+    unset_differs: bool,
+    lists: Lists,
+    negated: bool = False,
 ) -> _Node:
     """One condition. unset_is_empty and unset_differs are as for compile_query.
 
@@ -407,20 +441,25 @@ def _condition(
     """
     if match["other"]:
         return _field_comparison(match, unset_differs)
-    name = _without_variable(match["cf"] or match["f"])
+    name = _without_variable(match["cf"] or match["f"] or match["lf"])
     modifier = match["cm"] or match["m"]
+
+    def holds(value: Scalar) -> bool:
+        if match["lf"]:
+            return in_list(str(value), match["lk"], bool(match["lnc"]), lists[match["ln"]])
+        return _compare(match, value)
 
     def modified(copy: Event, original: Event) -> bool:
         values = [] if unset_is_empty and original[name] == [] else values_of(name, original)
-        return (all if modifier == "all" else any)(_compare(match, value) for value in values)
+        return (all if modifier == "all" else any)(holds(value) for value in values)
 
     def in_search(copy: Event, original: Event) -> bool:
-        return any(_compare(match, value) is not negated for value in values_of(name, original))
+        return any(holds(value) is not negated for value in values_of(name, original))
 
     def one_value(copy: Event, original: Event) -> bool:
         held = copy[name]
         assert not isinstance(held, list)
-        return _compare(match, held)
+        return holds(held)
 
     if modifier:
         return _Node(modified)
@@ -433,6 +472,15 @@ def _joined(parts: list[_Node], holds: Callable[[Iterable[bool]], bool]) -> _Nod
         return parts[0]
     bare = frozenset[str]().union(*(part.bare for part in parts))
     return _Node(lambda copy, event: holds(part.test(copy, event) for part in parts), bare)
+
+
+def in_list(value: str, kind: str | None, nocase: bool, rows: list[str]) -> bool:
+    """Whether a value is in a list of texts, or meets a row of a list of regular expressions or network ranges."""
+    if kind == "cidr":
+        return value != "" and any(ipaddress.ip_address(value) in ipaddress.ip_network(row) for row in rows)
+    if kind == "regex":
+        return any(re.search(row, value, re.I if nocase else 0) is not None for row in rows)
+    return any(_same_text(value, row, nocase) for row in rows)
 
 
 def _compare(match: re.Match[str], actual: Scalar) -> bool:
@@ -479,7 +527,11 @@ def _compare(match: re.Match[str], actual: Scalar) -> bool:
 
 
 def compile_query(
-    query: str, variable: str = EVENT_VARIABLE, unset_is_empty: bool = False, unset_differs: bool = False
+    query: str,
+    variable: str = EVENT_VARIABLE,
+    unset_is_empty: bool = False,
+    unset_differs: bool = False,
+    lists: Lists | None = None,
 ) -> CompiledQuery:
     """Read the query text once and return a function that evaluates it on an event. variable is the only event variable
     a field name may carry.
@@ -489,7 +541,8 @@ def compile_query(
     differ only for a condition that the zero value satisfies ("any"), or that it doesn't ("all"). The default is the
     zero value, because the Sigma side also takes a field that isn't set to hold it.
 
-    unset_differs says whether `a != b` between two fields holds when only one of them is set.
+    unset_differs says whether `a != b` between two fields holds when only one of them is set. lists has the rows of
+    the lists that the query looks up.
     """
     tokens, in_rule = _tokens(query, variable)
     position = 0
@@ -527,7 +580,7 @@ def compile_query(
                 atom = take()
                 if atom["kw"] or atom["lp"] or atom["rp"] or atom["m"] or atom["other"]:
                     raise UnsupportedQuery(f"The backend writes NOT only in front of a function call: {query!r}")
-                return _condition(atom, in_rule, unset_is_empty, unset_differs, negated=True)
+                return _condition(atom, in_rule, unset_is_empty, unset_differs, lists or {}, negated=True)
             inner = parse_not()
             return _Node(lambda copy, event: not inner.test(copy, event), inner.bare)
         if token is not None and token["lp"]:
@@ -539,7 +592,7 @@ def compile_query(
         atom = take()
         if atom["kw"] or atom["rp"]:
             raise UnsupportedQuery(f"Unexpected {atom[0]!r} in {query!r}")
-        return _condition(atom, in_rule, unset_is_empty, unset_differs)
+        return _condition(atom, in_rule, unset_is_empty, unset_differs, lists or {})
 
     node = parse_or()
     if position != len(tokens):
