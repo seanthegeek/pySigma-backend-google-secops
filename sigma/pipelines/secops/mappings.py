@@ -557,10 +557,10 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
         # 2026-12-29, read 2026-12-29) as "Log Field | UDM Mapping | Logic", or of its change log
         # (https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/azure-ad-audit-changelog).
         "entra_audit": {
-            # SigmaHQ's rules write an activity's name, such as "Add member to role", in this field. The page stores the
-            # name in metadata.product_event_type (the rows below). The page has "record_properties_message |
-            # metadata.description | Mapped when record_properties_message != ``", and its change log of 2025-10-08
-            # puts record.properties.message there.
+            # Most of SigmaHQ's rules write an activity's name, such as "Add member to role", in this field. The page
+            # stores the name in metadata.product_event_type (the rows below). The page has "record_properties_message |
+            # metadata.description | Mapped when record_properties_message != ``": that is the log's
+            # record.properties.message, which its change log of 2025-10-08 also puts there.
             "properties.message": "metadata.product_event_type",
             "operationName": "metadata.product_event_type",  # operationName | metadata.product_event_type |
             "OperationName": "metadata.product_event_type",  # OperationName | metadata.product_event_type |
@@ -575,9 +575,10 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             # Checked on real events. The change log of 2024-05-20 names the key: "Changed key name of loggedByService
             # field to loggedByService from log_Service."
             "LoggedByService": 'additional.fields["loggedByService"]',
-            # SigmaHQ's rules write the activity's result, such as "Success", in these two. result |
+            # Most of SigmaHQ's rules write the activity's result, such as "Success", in these two. result |
             # security_result.summary | Directly mapped. The page also has "Result | security_result.description |
-            # Directly mapped", with the capital letter.
+            # Directly mapped", with the capital letter. azure_tap_added writes a text in Status that reads as the
+            # result's reason, which the page puts elsewhere: "resultReason | security_result.description".
             "Status": "security_result.summary",
             # The change log of 2026-01-29: "Newly mapped properties.result raw log field with
             # event.idm.read_only_udm.security_result.summary UDM field."

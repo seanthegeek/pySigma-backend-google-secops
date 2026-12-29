@@ -177,10 +177,15 @@ of `Category`, `category` and `LoggedByService` are checked on real events:
 | `Status` | `security_result.summary` |
 | `properties.result` | `security_result.summary` |
 
-- **`properties.message` is searched as the activity's name**, such as `Add member to role`, which SigmaHQ's rules write
-  in it, although Google's page puts `record_properties_message` in `metadata.description`.
+- **`properties.message` is searched as the activity's name**, which most of SigmaHQ's rules write in it, such as
+  `Add member to role`. Google's page puts `record_properties_message`, its name for the log's
+  `record.properties.message`, in `metadata.description`.
+- **`ActivityDisplayName` is searched in `metadata.product_event_type`**, where Google's page puts
+  `activityDisplayName`. It puts `ActivityDisplayName`, with a capital A, in `metadata.description`.
 - **For logs that write the result as `Result`**, with a capital letter, Google's page puts it in
   `security_result.description`, which a `Status` condition doesn't search.
+- **Two of SigmaHQ's rules convert to a search that finds nothing**, one of them only probably. See
+  [Limitations](limitations.md).
 - **There is no event type filter**, unless the rule sets its own `event_types`.
 - **Other fields are an error**, such as the changed properties of a target (`TargetResources`). For many of them, the
   error says why.
