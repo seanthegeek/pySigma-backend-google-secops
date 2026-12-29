@@ -800,6 +800,15 @@ by AttackIQ as `pysigma-backend-secops`.
 - A documentation page about
   [writing your own pipeline](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/custom-pipelines.md): when
   you need one, when it runs, and examples
+- Image load, driver load, process access, remote thread and file description fields convert
+  ([#108](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/108)). 1.0.0 had no mapping for them.
+  With `secops_udm` alone, `ImageLoaded`, `SourceImage` and `TargetImage` are mapped, and `Description`, `Product` and
+  `Company` in process creation rules. The `secops_sysmon` pipeline also maps `PipeName`, `FileVersion`, `Signed`,
+  `Signature`, `SignatureStatus`, `CallTrace` and the `Start*` fields to where Google's parser for Sysmon stores them.
+  `GrantedAccess` stays an error, with the reason. The mappings follow Google's parser pages and haven't been checked
+  on real events. See
+  [Field mappings](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md) and
+  [Sysmon](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/sysmon.md).
 - `ScriptBlockText` is mapped to `target.process.command_line` and `ImagePath` to `target.process.file.full_path`, so
   PowerShell script rules and service installation rules that test them convert. 1.0.0 had no mapping for either. A
   `ps_script` rule has no event type filter, so it can also find an ordinary process's command line. The mappings

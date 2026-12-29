@@ -669,7 +669,13 @@ def test_a_users_pipeline_can_map_a_sigma_field_to_a_map_field(output_format: st
 def test_a_pipeline_after_secops_udm_is_too_late():
     with pytest.raises(InvalidUDMFieldError) as error:
         SecOpsBackend(secops_udm_pipeline() + _mapping()).convert(_rules({"CallTrace": "x"}))
-    assert str(error.value) == ("Field 'CallTrace' isn't a UDM field, and the secops_udm pipeline didn't map it to one")
+    assert str(error.value) == (
+        "Field 'CallTrace' isn't a UDM field, and the secops_udm pipeline didn't map it to one: secops_udm maps it to "
+        'no field, and Google\'s parser for Sysmon stores it in additional.fields["CallTrace"]. If Sysmon for Windows '
+        "recorded the events, add the secops_sysmon pipeline (-p secops_sysmon). Otherwise write the UDM field your "
+        "parser fills in the rule, or map CallTrace to it in a processing pipeline of your own that runs before "
+        "secops_udm"
+    )
 
 
 def test_a_mapped_field_groups_a_correlation_rule():

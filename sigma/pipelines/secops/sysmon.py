@@ -40,6 +40,7 @@ from sigma.types import (
 )
 
 from .event_types import is_sysmon_rule, sysmon_event_ids
+from .mappings import GRANTED_ACCESS_REASON
 from .transformations import _describe_value, _is_only_stars, _shown, _string_of, _without_empty_text
 
 USER_DOMAIN_FIELD = "principal.administrative_domain"
@@ -86,7 +87,36 @@ SYSMON_FIELDS: tuple[SysmonField, ...] = (
     # "If the EventID log field value is equal to 22 then, the security_result.summary UDM field is set to QueryStatus:
     # %{QueryStatus}."
     SysmonField("QueryStatus", "security_result.summary"),
+    # The rows below were read on 2026-12-28 (#108).
+    # "If the EventID log field value is equal to 6 then, ImageLoaded log field is mapped to the
+    # principal.process.file.full_path UDM field." For event 7 it is where `secops_udm` maps it, in `target`.
+    SysmonField("ImageLoaded", "principal.process.file.full_path", frozenset({"6"})),
+    # "If the EventID log field value contain one of the following values: 1 7 and if the Description log field value is
+    # not equal to - then, Description log field is mapped to the target.asset.software.description UDM field." The
+    # Product, Company and FileVersion rows say the same of target.asset.software.name, vendor_name and version.
+    SysmonField("Description", "target.asset.software.description", frozenset({"1", "7"})),
+    SysmonField("Product", "target.asset.software.name", frozenset({"1", "7"})),
+    SysmonField("Company", "target.asset.software.vendor_name", frozenset({"1", "7"})),
+    SysmonField("FileVersion", "target.asset.software.version", frozenset({"1", "7"})),
+    # "If the EventID log field value contain one of the following values: 17 18 then, PipeName log field is mapped to
+    # the target.resource.name UDM field."
+    SysmonField("PipeName", "target.resource.name", frozenset({"17", "18"})),
+    # "If the EventID log field value contain one of the following values: 6 7 then, Signature log field is mapped to
+    # the target.resource.attribute.labels UDM field.", with `target.resource.attribute.labels[Signature]` as the field.
+    # The SignatureStatus and Signed rows say the same.
+    SysmonField("Signed", 'target.resource.attribute.labels["Signed"]', frozenset({"6", "7"})),
+    SysmonField("Signature", 'target.resource.attribute.labels["Signature"]', frozenset({"6", "7"})),
+    SysmonField("SignatureStatus", 'target.resource.attribute.labels["SignatureStatus"]', frozenset({"6", "7"})),
+    # "additional.fields[CallTrace]", "additional.fields[StartModule]", "additional.fields[StartFunction]" and
+    # "additional.fields[StartAddress]", with no condition on the event.
+    SysmonField("CallTrace", 'additional.fields["CallTrace"]'),
+    SysmonField("StartModule", 'additional.fields["StartModule"]'),
+    SysmonField("StartFunction", 'additional.fields["StartFunction"]'),
+    SysmonField("StartAddress", 'additional.fields["StartAddress"]'),
 )
+
+# The fields whose boolean values become text, because the parser stores them in a map.
+_TEXT_BOOLEAN_FIELDS = frozenset({"Initiated", "Signed"})
 
 _QUERY_STATUS_REASON = (
     "Google's parser for Sysmon stores it inside a sentence. To search for a status, write the sentence in the rule: "
@@ -101,12 +131,22 @@ _CLIPBOARD_USER_REASON = (
 )
 _CLIPBOARD_EVENT_ID = "24"
 
+# Sysmon has `ImageLoaded` in driver loads (6) and image loads (7), which the page stores in different fields. A rule
+# that isn't limited to one of them can't be written with either.
+_IMAGE_LOADED_REASON = (
+    "Google's parser for Sysmon stores it in principal.process.file.full_path for a driver load (EventID 6) and in "
+    "target.process.file.full_path for an image load (EventID 7), and this rule isn't limited to one of the two"
+)
+_IMAGE_LOAD_EVENT_IDS = ({"6"}, {"7"})
+
 _SPLIT = "Google's parser for Sysmon stores the domain and the name of DOMAIN\\name in two fields"
 
 
 def _refused_fields(event_ids: frozenset[str]) -> dict[str, str]:
     """The fields a condition can't use in a rule about these Sysmon events, and why."""
-    refused = {"QueryStatus": _QUERY_STATUS_REASON}
+    refused = {"QueryStatus": _QUERY_STATUS_REASON, "GrantedAccess": GRANTED_ACCESS_REASON}
+    if event_ids not in _IMAGE_LOAD_EVENT_IDS:
+        refused["ImageLoaded"] = _IMAGE_LOADED_REASON
     if event_ids == {_CLIPBOARD_EVENT_ID}:
         refused["User"] = _CLIPBOARD_USER_REASON
     return refused
@@ -300,8 +340,8 @@ class SysmonFieldMappingTransformation(FieldMappingTransformation):
 
     The mapping is built for each rule, because some rows are only about some Sysmon events (`sysmon_event_ids`). The
     fields that `|fieldref` refers to are mapped too, but `User` can't be compared with another field, because no UDM
-    field holds the whole of it. A boolean on `Initiated` becomes the text "true" or "false", because
-    `additional.fields` holds text.
+    field holds the whole of it. A boolean on `Initiated` or `Signed` becomes the text "true" or "false", because
+    `additional.fields` and labels hold text.
     """
 
     def __init__(self):
@@ -340,7 +380,7 @@ class SysmonFieldMappingTransformation(FieldMappingTransformation):
                 return split
             self.processing_item_applied(detection_item)
             return None
-        if detection_item.field == "Initiated":
+        if detection_item.field in _TEXT_BOOLEAN_FIELDS and detection_item.field in self.mapping:
             # Changed in the same list, because pySigma stops saving an item whose list a mapping step replaced.
             for values in (detection_item.value, detection_item.original_value or []):
                 values[:] = [_bool_as_text(value) for value in values]

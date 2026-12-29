@@ -561,7 +561,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      `TargetObject`, the old name, to `src.registry.registry_key` (`add_registry_rename_group`, #68, #69). Which rules
      those are is under [Registry renames](docs/field-mappings.md#registry-renames). An image load rule gets the
      `image_load` group in front of `process` (`add_image_load_group`, #109; see
-     [Image loads](docs/field-mappings.md#image-loads)). The step stores the types in the
+     [Image loads](docs/field-mappings.md#image-loads)). A process creation rule gets the `process_creation` group in
+     front of `process` (`add_process_creation_group`, #108), which maps `Description`, `Product` and `Company`, so no
+     other rule gets them. The step stores the types in the
      rule's `event_types` custom attribute as a sorted list, and removes it when there are none (#189). `to_dict()`
      saves it, and converting the saved rule reads it as the rule's own value: a filter that came from event IDs
      would otherwise be lost, because the field mappings have renamed `EventID` by then;
@@ -582,8 +584,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      no events (#55, U5, G8, G9). It covers detection fields, field references and `rule.fields`.
      `grouped.namespace` is left as it is and the next step rejects it;
   8. checks field names against the UDM schema, and the names `|fieldref` refers to. For a field in
-     `UNMAPPED_FIELD_REASONS` (`CurrentDirectory`) the error says why it isn't mapped (#109). A mapping in an earlier
-     pipeline of the operator's, or step 5, renames the field first, so it isn't refused;
+     `UNMAPPED_FIELD_REASONS` (`CurrentDirectory`, `PipeName`, `GrantedAccess` and others) the error says why it isn't
+     mapped (#109, #108), in an image load rule it says so for `Description`, `Product` and `Company` too
+     (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`), and in an `image_load` or `driver_load` category for `Signature`
+     (`LOAD_UNMAPPED_FIELD_REASONS`). A mapping in an earlier pipeline of the operator's, or step 5, renames the
+     field first, so it isn't refused;
   9. on a field whose name ends in `integrity_level_rid` (`IntegrityLevel`, or the UDM field written directly), turns
      the six integrity level names and seven `S-1-16-` SIDs into the number UDM stores, ignoring case
      (`ConvertIntegrityLevelTransformation`, using `integrity_level_rids` in `mappings.py`), and writes names, SIDs,
@@ -720,7 +725,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `sysmon_items(named)`. `SYSMON_FIELDS` is the only list of the fields that Google's WINDOWS_SYSMON page stores
     elsewhere, each with the quote it rests on and the Sysmon events it is about. The step
     (`SysmonFieldMappingTransformation`) runs on the rules `IsSysmonRuleCondition` accepts, builds its mapping for each
-    rule from that list, and changes nothing when it runs a second time.
+    rule from that list, and changes nothing when it runs a second time. A row with Sysmon events applies only to a
+    rule whose events are all among them. `ImageLoaded` is also refused unless the rule is about one of EventID 6 and 7
+    only, because the other one's field is where `secops_udm` maps it (#108). `GrantedAccess` is refused in every
+    Sysmon rule, and booleans on `Initiated` and `Signed` become text.
     - `_split_user` splits a condition on `User` between `principal.administrative_domain` and `principal.user.userid`.
       It works on the parts of the value, so wildcards, escapes and `|cased` are kept. `_user_condition` decides what
       one value asks of each field and refuses what it can't split for certain. `tests/test_sysmon_pipeline.py`
@@ -738,8 +746,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     filter decision never removes field mappings; `tests/test_event_sources_1_0_0.py` enforces that. The docstring is
     the only place that lists them: point to it rather than copy the list. A rule's own top-level
     `event_types` value replaces both; `SetRuleEventSourceTransformation` in `transformations.py` handles that value.
-    A [registry rename](docs/field-mappings.md#registry-renames) rule gets `registry_rename` in front, and
-    an [image load](docs/field-mappings.md#image-loads) rule `image_load` (#109);
+    A [registry rename](docs/field-mappings.md#registry-renames) rule gets `registry_rename` in front,
+    an [image load](docs/field-mappings.md#image-loads) rule `image_load` (#109), and a
+    [process creation](docs/field-mappings.md#process-creation) rule `process_creation` (#108);
   - `utils.py`: `get_rule_detection_fields`;
   - `field_types.py`: `udm_field_type()`, which finds a UDM field's type (string, number, enum, and so on) in the
     schema, and the `$event1.` prefix helper; `validators.py` uses it to check field names. `value_type()` and
@@ -765,8 +774,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     carries `$event1.`;
   - `validators.py`: UDM field-name checks;
   - `errors.py`: `InvalidUDMFieldError`, a `SigmaTransformationError` that names the field, and the rule file when
-    the rule was loaded from a file, and says why for a field in `UNMAPPED_FIELD_REASONS`. The correlation checks
-    (`_checked_udm_field`) add the same reason.
+    the rule was loaded from a file, and says why for a field in `UNMAPPED_FIELD_REASONS`, or with the reason the
+    pipeline gives (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`, `LOAD_UNMAPPED_FIELD_REASONS`). The correlation
+    checks (`_checked_udm_field`) add only the `UNMAPPED_FIELD_REASONS` reasons, not these per-rule ones.
 - `udm_field_schema.json`: the UDM field schema. `utils/get_field_schema_from_docs.py` generates it from Google's
   UDM field list page (`--html FILE` reads a saved copy, `--output FILE` writes elsewhere). It stops without
   writing anything when the page lacks the sections or tables it expects, and when an enumerated type's first row

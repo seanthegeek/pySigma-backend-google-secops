@@ -514,8 +514,8 @@ def test_a_field_that_a_step_maps_to_several_names():
 
 
 def _group_choices() -> Iterable[tuple[str, ...]]:
-    """Every combination of field groups in every order, also with registry_rename or image_load in front: more than
-    can occur."""
+    """Every combination of field groups in every order, also with registry_rename, image_load or process_creation in
+    front: more than can occur."""
     for size in range(len(FIELD_GROUP_PRECEDENCE) + 1):
         for groups in itertools.permutations(FIELD_GROUP_PRECEDENCE, size):
             yield groups
@@ -523,6 +523,7 @@ def _group_choices() -> Iterable[tuple[str, ...]]:
                 yield ("registry_rename", *groups)
             if "process" in groups:
                 yield ("image_load", *groups)
+                yield ("process_creation", *groups)
 
 
 def _two_steps(name: str, groups: tuple[str, ...]) -> str:
@@ -537,7 +538,7 @@ def _two_steps(name: str, groups: tuple[str, ...]) -> str:
 
 def test_one_step_maps_every_field_as_two_steps_did():
     mappings = get_field_mappings()
-    assert {"image_load", "registry_rename", *FIELD_GROUP_PRECEDENCE} == set(mappings)
+    assert {"image_load", "process_creation", "registry_rename", *FIELD_GROUP_PRECEDENCE} == set(mappings)
     sigma_names = sorted({name for mapping in mappings.values() for name in mapping})
     udm_names = {name for mapping in mappings.values() for name in mapping.values()}
     # The second step also ran on the names of a rule's fields list that the first had mapped, which changed nothing.
