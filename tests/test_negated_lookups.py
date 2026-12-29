@@ -1,7 +1,8 @@
 """A negated lookup in a data table or reference list, written from a pipeline's query expression (#119).
 
-SecOps tests a lookup on one value of a field at a time, so "not" is written only on a field that holds one value, or a
-grouped field whose members all do. The text must be one of the lookups Google documents, with a plain list name.
+SecOps tests a lookup on one value of a field at a time, so "NOT ... in" is written only on a field that holds one
+value, or a grouped field whose members all do. The text must be one of the lookups Google documents, with a plain list
+name. A field that can hold several values gets another form in a YARA-L rule: see test_data_table_exclusions.py.
 """
 
 import re
@@ -205,18 +206,22 @@ def test_a_list_name_that_is_not_plain_is_refused_under_not(name: str, output_fo
     assert _error(output_format, mapping={"admins": name}) == NOT_A_LOOKUP
 
 
-def _several_values(subject: str) -> str:
+def _several_values(subject: str, reason: str) -> str:
     return (
         f"A negated lookup can't be written on {subject}: SecOps tests one value at a time, so an event would "
-        "still match when only some of its values are in the list"
+        f"still match when only some of its values are in the list. {reason}"
     )
 
 
 @FORMATS
 @pytest.mark.parametrize("field", ["target.ip", "principal.user.email_addresses", "intermediary.hostname"])
-def test_a_field_with_several_values_is_refused(field: str, output_format: str):
-    expected = _several_values(f"the field {field!r}, which can hold several values")
-    assert _error(output_format, field=field) == expected
+def test_a_field_with_several_values_is_refused_in_an_or(field: str, output_format: str):
+    reason = (
+        "The backend can leave out such an event only for the whole rule, as in 'selection and not filter', and here "
+        "the exclusion is only one of several ways to match, as in 'selection or not filter'"
+    )
+    expected = _several_values(f"the field {field!r}, which can hold several values", reason)
+    assert _error(output_format, condition="other or not sel", field=field) == expected
 
 
 @FORMATS
@@ -232,8 +237,11 @@ def test_a_field_with_several_values_is_refused(field: str, output_format: str):
     ],
 )
 def test_a_grouped_field_with_such_a_member_is_refused(alias: str, member: str, output_format: str):
-    expected = _several_values(f"the grouped field {alias!r}, because its member {member!r} can hold several values")
-    assert _error(output_format, field=alias) == expected
+    expected = _several_values(
+        f"the grouped field {alias!r}, because its member {member!r} can hold several values",
+        f"Name one member field in the rule instead, such as {member!r}",
+    )
+    assert _error(output_format, condition="other and not sel", field=alias) == expected
 
 
 def test_the_written_grouped_fields_are_those_whose_members_all_hold_one_value():

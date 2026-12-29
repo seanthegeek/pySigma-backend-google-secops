@@ -177,12 +177,15 @@ rejects, is an error that suggests a SecOps data table for long value lists (see
 The sections come in this order: `meta:`, `events:`, `outcome:` and `condition:`, with a blank line between them.
 `outcome:` is left out when it would have no lines, and it is only written in YARA-L; the `default` format has no
 equivalent. Google's [outcome section page](https://docs.cloud.google.com/chronicle/docs/yara-l/outcome-syntax)
-describes the section. A [correlation rule](correlation-rules.md) also has a `match:` section, between `events:` and
-`outcome:`, and its `meta:`, `outcome:` and `condition:` lines differ as that page says. For a rule that isn't a
-correlation rule, the lines of `outcome:` are:
+describes the section. Two kinds of rules also have a `match:` section, between `events:` and `outcome:`. One is a
+[correlation rule](correlation-rules.md), whose `meta:`, `outcome:` and `condition:` lines differ as that page says.
+The other is a rule that
+[leaves out events with a data table](data-tables.md#exclusions-on-a-field-that-can-hold-several-values): it has more
+lines in `events:` and more text in `condition:`. For a rule that isn't a correlation rule, the lines of `outcome:` are:
 
-1. `$risk_score = <score>`, from the rule's `level` (see "Risk scores" below). Only a level pySigma holds as one of
-   its five `SigmaLevel` values gets a `$risk_score`. A rule with no `level`, or with a level held as text (an
+1. `$risk_score = <score>`, or `$risk_score = max(<score>)` in a rule that leaves out events with a data table, from
+   the rule's `level` (see "Risk scores" below). Only a level pySigma holds as one of its five `SigmaLevel` values gets
+   a `$risk_score`. A rule with no `level`, or with a level held as text (an
    unknown level pySigma keeps when it parses with `collect_errors=True`, or text such as `"high"` assigned to a
    parsed rule), gets none, so SecOps's default applies: Google's page says that is 40 for a rule that generates
    alerts and 15 for one that doesn't. The text is still written to the `meta:` `severity` line.
@@ -251,7 +254,7 @@ The SecOps backend supports the following output formats. Choose one with sigma-
 `output_format` argument of `convert()` in Python:
 
 - `default`: Google SecOps UDM search queries. This is what you get without `-f` or `output_format`.
-- `yara_l`: YARA-L 2.0 rules (in beta).
+- `yara_l`: YARA-L 2.0 rules.
 
 ## Testing whether a field is set
 
@@ -316,6 +319,8 @@ conditions with these words look at all the values. A search needs no `any`, bec
 - A comparison that also adds `field != 0`, such as `network.dns.questions.type|lt: 5`, has neither word, because one
   value must meet both parts (see [Google SecOps limitations](limitations.md)). Under `not` it is an error.
 - The line of such a field in `outcome:` can list values that didn't meet any condition.
+- A [data table lookup](data-tables.md#exclusions-on-a-field-that-can-hold-several-values) under `not` is written as a
+  join in a YARA-L rule, and is an error in a search.
 - The backend finds these fields in the bundled UDM schema, which takes them from Google's UDM field list. A field with
   one value never gets the words, because SecOps rejects them there.
 

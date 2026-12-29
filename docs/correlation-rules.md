@@ -421,6 +421,9 @@ also list conditions that convert:
 - a correlation of correlations, the same rule listed twice, or an `event_types` key on the correlation rule (set it
   on the base rules);
 - a base rule that failed to convert or has no query, or whose query a conversion callback changed;
+- a base rule that
+  [leaves out events with a data table](data-tables.md#exclusions-on-a-field-that-can-hold-several-values) on a field
+  that can hold several values, because it needs a `match:` section of its own;
 - a group-by or condition field that isn't a UDM field, is a grouped name, maps to several fields, or has a kind that
   can't be used (a group-by field that holds true or false, a decimal number, a time or other fields; a counted field
   that isn't text or a number, or for a sum, average or median, not a number);

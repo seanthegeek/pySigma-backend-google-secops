@@ -149,8 +149,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       `convert_correlation_rule_from_template`, and its `check_correlation_referenced_queries_length` reads
       `referenced_rules` to add up the lengths of the base queries.
     - `_check_converted` refuses a base rule that failed to convert, has no query, or whose stored queries aren't what
-      the backend writes for it (a callback changed or dropped one). `convert_rule` clears a rule's earlier result
-      first, so a failed conversion can't leave an old one behind.
+      the backend writes for it (a callback changed or dropped one), and one with a data table exclusion (#195).
+      `convert_rule` clears a rule's earlier result first, so a failed conversion can't leave an old one behind.
     - `_names_from_pipeline` finds the UDM names of the correlation rule's fields in a base rule with one pipeline run
       per base rule, however many names there are (`field_lookup.py`). `convert_rule` calls `keep_original`, which
       keeps a copy of a rule from before its conversion, detection included, on a plain attribute, only when a
@@ -209,9 +209,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       only that exact text, so a callback or postprocessing step that changes it is an error.
     - Tests: `tests/yara_l_checker.py` reads a whole rule and lists what is wrong with its form (section order,
       undeclared or repeated variables, an event that isn't joined or isn't in `condition:`, and so on). The only code
-      of this package it uses is `is_repeated()`, to report an `all` or `any` that isn't in front of a repeated field.
-      It doesn't report a missing one. The backend that `new_backend` in `tests/correlation_helpers.py` returns checks
-      every YARA-L rule it writes this way, so use it for new correlation tests.
+      of this package it uses is `is_repeated()`, to report an `all` or `any` that isn't in front of a repeated field
+      (it doesn't report a missing one), and to find the repeated message that the field of a data table exclusion is
+      in, whose other fields a line may not name without `any` or `all`. The backend that `new_backend` in
+      `tests/correlation_helpers.py` returns checks every YARA-L rule it writes this way, so use it for new correlation
+      tests.
   - Condition writers: one recursive writer, `_written`, writes the whole condition tree, with `_and_written`,
     `_or_written`, `_field_written` and `_negation_of`. Each returns a `_Written`: the text, the operator at its
     top level, which tells the caller where to add parentheses, and `bare_or`, whether the text has an OR outside
@@ -258,7 +260,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     - the expression is, in full, `{field} in %{id}`, `{field} in regex %{id}` (each may be
       followed by a space and `nocase`) or `{field} in cidr %{id}` (`_LOOKUP_EXPRESSION`), and the name fits
       `_LOOKUP_NAME` (a list, or a table and a column, in ASCII letters, digits and `_`);
-    - the field is in the schema and holds one value (`is_repeated`, in both formats). A grouped alias is judged by all
+    - the field is in the schema and holds one value (`is_repeated`, in both formats), or can be written as an
+      exclusion (see "Data table exclusions" below). A grouped alias is judged by all
       its members in the schema. In the bundled schema only `file_path`, `process_id` and `namespace` have no repeated
       member (`tests/test_negated_lookups.py` checks that list against the schema). A map field with a key holds one
       value.
@@ -267,6 +270,35 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     YARA-L is an `_AnyMember` of one negated lookup per member. A negated query expression without a field is
     refused in `_negation_of`. No list name is built by the backend: it is in the pipeline's text, or is the rule's
     placeholder name when the pipeline has no mapping for it.
+  - Data table exclusions (#195): in YARA-L, a negated data table lookup on a repeated field is left out of the query
+    and written as a join with the table, grouped by the event's ID: `$event_id = $event1.metadata.id`,
+    `$listed = $event1.<field>`, the join of `$listed` with `%table.column`, `$event_id over 5m` in `match:` and
+    `and #table = 0` in `condition:` (#55, D13 to D24).
+    - `_joinable` is the only code that decides which lookups that is right for. `convert_condition` calls it on the
+      whole condition tree before anything is written. The join covers the whole rule, so it takes only lookups that
+      every matching event must pass: those reached from the top through the parts of an AND, the parts of a negated OR,
+      and NOT. It returns the condition objects, and `_no_join_reason` compares them by identity. An object that is in
+      the tree twice isn't returned. Every other lookup on such a field, those in a negated value list, a negated `|all`
+      or an expansion included, is refused by `_negated_lookup`, with the reason from `_no_join_reason`. So are more
+      than one such lookup, a grouped alias, a field that isn't text, a reference list, `in regex` with `nocase`, and
+      every one in the default format.
+    - `_negated_lookup` records a `TableExclusion` (`exclusions.py`) as a plain attribute of the `ConversionState`, and
+      `_field_written` returns `None`, as for a condition a pipeline removed. `convert_condition` refuses a rule that
+      has nothing else, whatever event type it gets. `finish_query` refuses a rule with several conditions, because
+      pySigma pairs queries and states by position after it has dropped the conditions without a query.
+    - `finalize_query` puts the record on the rule object only while the postprocessing steps run (`handed_over`), and
+      then raises an error unless the finished text has the lines of the exclusion (`exclusion_is_written`), in every
+      output format. This is what keeps an exclusion from being lost: a pipeline without the YARA-L step, or a step that
+      changes those lines, gives an error. A callback can change the query, but not the exclusion.
+    - `YaraLPostprocessingTransformation._check_exclusion_fits` reads the finished `events:` lines and refuses a
+      condition that names the joined field, or a field of the same repeated message, without `any` or `all`. SecOps
+      tests all such names on one entry of the list, the join included, so the join wouldn't see the other entries. It
+      also refuses another join with a data table, which only a pipeline's own text can hold.
+    - A correlation rule has its own `match:` section, so `_check_converted` refuses a base rule with an exclusion. The
+      base rule's own output (`generate: true`) has it.
+    - Tests: `tests/test_data_table_exclusions.py` has the whole rules, the errors and the ways to lose an exclusion.
+      `tests/test_data_table_exclusion_meaning.py` compares each condition tree of up to three parts with its rule on
+      sample events. `tests/yara_l_checker.py` checks the form of the join.
   - Repeated fields (#75, #179, #199): SecOps tests a condition with a bare field name on one value of a repeated field
     at a time, in a UDM search and in a YARA-L rule. So `!=` also matches an event where only some values differ. In a
     rule, one value must also meet all such conditions, so two conditions can't be met by two values. `any` and `all` in
@@ -447,7 +479,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     rule (#55, M3); whether that limit counts characters or UTF-8 bytes is unverified (M7), and the backend counts
     characters. The message ends by suggesting a SecOps data table looked up with `in %table.column` for long
     value lists (Google's reference list syntax page documents `in %data_table_name.column_name`, and
-    `in regex %table.column` for regular expressions); the backend doesn't write such a lookup. The default
+    `in regex %table.column` for regular expressions); the backend doesn't write such a lookup itself. The default
     format has no check.
   - `output_format_processing_pipeline` has a pipeline for each format. Each starts with `DropEmptyTextTransformation`
     and then `StarToExistsTransformation`, so in these pipelines both run after every step of the backend's and the
@@ -663,7 +695,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     1 minute to 48 hours, and `after` or `before` one event's number when it is given one), of the counted value
     (`aggregate_line`, from the fixed table `AGGREGATES`), of the line that puts two events in order
     (`event_order_line`) and of the `condition:` line (`event_count_condition`, `aggregate_condition`, with the fixed
-    operators in `COMPARISONS` and a whole number from `whole_number_text`, and `every_event_condition`). A line of
+    operators in `COMPARISONS` and a whole number from `whole_number_text`, and `every_event_condition`). For a data
+    table exclusion (#195) it is the only writer of the join (`exclusion_lines`), its `match:` line
+    (`exclusion_match_line`) and its `condition:` line (`exclusion_condition`), and `exclusion_is_written` says whether
+    a finished rule has them. A line of
     `events:` is put in parentheses unless it can't have an OR outside them (#40, #102): the event-type line has none
     when it is a single event type
     and keeps them for several; the query has none only when its exact text is recorded by the backend
@@ -680,6 +715,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     the backend's `finish_query` calls, `has_no_bare_or`, which the postprocessing steps call, and `separate_record`,
     which keeps a base rule's own record while the backend writes its queries for a correlation rule. Like `quoting.py`,
     it imports nothing from the backend;
+  - `exclusions.py`: `TableExclusion`, the immutable record of a data table exclusion (#195), and `handed_over` and
+    `exclusion_of`, which put it on the rule object as a plain attribute while the postprocessing steps run and read it
+    there. It imports nothing from the backend;
   - `hashes.py`: `IMPORT_HASH_FIELD`, `KNOWN_ALGORITHMS`, and `with_hash_algorithm` and `hash_algorithm`, which
     record and read the algorithm of a hash value as a plain attribute of the value (#110). It imports nothing from
     the backend;
@@ -825,10 +863,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   (`tests/query_oracle.py`). Known limits:
   - A negated value list on a string field is one `!=` regular expression per value; an OR of values written value
     by value (see "Value lists" under Architecture) is an AND of its negated values.
-  - A negated data table or reference list lookup is written only on a field that holds one value (see "Negated
-    lookups" under Architecture), because SecOps tests a lookup on one value at a time. So no SigmaHQ rule whose
-    negated placeholder is on a field with several values converts. Writing it for a rule with an `outcome:` variable
-    is [#195](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/195).
+  - A negated data table or reference list lookup on a field that can hold several values is refused in a UDM search,
+    and in a YARA-L rule unless it is the only one, holds for the whole rule and is in a data table (see "Data table
+    exclusions" under Architecture,
+    [#195](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/195)).
   - A negated `_AllOf`, such as `not` with `|lt: 5`, is refused on a field that can hold several values, in both formats
     (see "Repeated fields" under Architecture and Google's
     [repeated fields](https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields) page)
@@ -1005,6 +1043,28 @@ third. Read the detail page, not only an overview, because overviews leave out e
     leave out an event when any address is in a table, but returns only the selected columns (D11; the backend writes
     no SQL). In UDM search, `NOT file_path in %table.column` leaves out an event when one member is in the table, and a
     Windows path in the table must have single backslashes (D12).
+  - Settled on a SecOps tenant for joining an event with a data table to leave it out, `#table = 0` in `condition:`
+    (#55, D13 to D24, #195, D13 and D14 2026-12-27, the others 2026-12-28; the backend writes the forms of D14, D16,
+    D18, D20 and D24):
+    - Grouped by the joined field itself, the rule tests one value at a time (D13). Grouped by `metadata.id`, it leaves
+      out an event when any value of the field is in the table (D14), and still reports one whose field isn't set (D15).
+    - `nocase` works after `$x = %table.column` (D16).
+    - `net.ip_in_range_cidr($event1.field, %table.column)`, with the field itself, doesn't leave the event out (D17).
+      With a placeholder that has the field's value it does (D18), and an event with no address in the ranges is still
+      reported (D19). The column must have the type CIDR: a STRING column doesn't compile.
+    - `re.regex($x, %table.column)` works. With `nocase` after it the rule doesn't compile. A pattern in the table that
+      starts with `(?i)` ignores case (D20).
+    - A complete rule with an event type line, ordinary conditions with `all ... !=`, the join with `nocase`, `match:`,
+      `$risk_score = max(80)`, an `array_distinct` line and the condition compiles (D21).
+    - A complete rule that the converter wrote compiles (D24): an event type line, a line with an `OR` in parentheses
+      joined to `all $event1.target.ip != /^127\./ nocase`, the three join lines with `nocase`,
+      `$event_id over 5m` in `match:`, `$risk_score = max(80)`, two `array_distinct` lines and
+      `$event1 and #table = 0`.
+    - The same table can be used with `in` on one column and in the join on another, and `#table` counts only the joined
+      rows (D22): an event with an address in the joined column is left out, and events without it are still reported
+      (D23).
+    - A column's type, header and mapping, the primary key and which columns are repeated can't be changed after the
+      table is saved (SecOps says so when a table is created).
   - Settled on a SecOps tenant for access masks (#55, #100, 2026-12-28): Windows events 4656, 4663, 4674 and 5140
     store `AccessMask` in `principal.process.access_mask`, and none sets `target.process.access_mask`. `0x10000` is
     stored as 65536 (checked on 4663). In some 4674 events `principal.process.access_mask` is 0, and one of these had
@@ -1385,8 +1445,9 @@ These rules come from bugs that reviews found in this package.
   `SigmaFeatureNotSupportedByBackendError`. Elsewhere the package's own regexes have fixed patterns:
   `_LEADING_VARIABLE`, `_VARIABLE`, `_LOOKUP_EXPRESSION` and `_LOOKUP_NAME` in `sigma/backends/secops/secops.py`,
   `_PLAIN_FIELD_NAME` and `_ESCAPED_CHAR` in `sigma/pipelines/secops/field_types.py`, `_EVENT_TYPE_NAME`,
-  `_RULE_NAME_OTHER_CHARS` and `_ATTACK_TECHNIQUE` in `sigma/pipelines/secops/postprocessing.py`, `_EVENT_VARIABLE`,
-  `_VARIABLE_NAME`, `_VARIABLE_NAME_OTHER_CHARS`, `_TIMESPAN`, the match window that `match_line`
+  `_RULE_NAME_OTHER_CHARS`, `_ATTACK_TECHNIQUE`, `_NAMED_FIELD` and `_NAMED_LIST` in
+  `sigma/pipelines/secops/postprocessing.py`, `_EVENT_VARIABLE`, `_VARIABLE_NAME`, `_VARIABLE_NAME_OTHER_CHARS`,
+  `_TIMESPAN`, `_TABLE_NAME`, `_COLUMN_NAME`, `_LITERAL`, `_ANY_VARIABLE`, the match window that `match_line`
   checks and the event-type condition that `is_event_type_condition` builds from an event variable in
   `sigma/pipelines/secops/yara_l_sections.py`, `_PLAIN_NUMBER`, `_HEX_NUMBER`, `_HASH_PREFIX` and `_SHA512_DIGITS` in
   `sigma/pipelines/secops/transformations.py`, and `_INTEGER_TEXT` and `_DECIMAL_TEXT` in
@@ -1424,7 +1485,13 @@ These rules come from bugs that reviews found in this package.
   - a `|expand` placeholder that a pipeline turns into a query expression: pySigma puts the pipeline's mapped name,
     or without a mapping the rule's placeholder name (ASCII letters, digits, `_`, `.` and `-`), in the pipeline's text,
     which is written as it is. Under `not`, `SecOpsBackend._negated_lookup` also requires a whole lookup and a plain
-    name (`_LOOKUP_EXPRESSION`, `_LOOKUP_NAME`);
+    name (`_LOOKUP_EXPRESSION`, `_LOOKUP_NAME`). A data table exclusion (#195) is written outside the query, by
+    `exclusion_lines`, `exclusion_match_line` and `exclusion_condition`
+    (`sigma/pipelines/secops/yara_l_sections.py`): the names of the table and the column after they are matched again
+    against `_TABLE_NAME` and `_COLUMN_NAME`, the field through `event_field`, and everything else as fixed text. A rule
+    can choose the table's name when the pipeline has no mapping for its placeholder, and `#name` in `condition:` counts
+    a variable as well as a table, so `exclusion_condition` refuses a table with the name of any variable in the rule's
+    `events:` and `outcome:` lines, in any letter case, or a name SecOps reads in a special way in `outcome:`;
   - a `|fieldref` value, the name of a field: `SecOpsBackend._field_comparison`, which writes it only after finding it
     in the UDM schema, through `escape_and_quote_field` (see "Field names" below);
   - a condition on a grouped alias that is written as its members: `SecOpsBackend._member_condition` and

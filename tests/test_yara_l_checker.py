@@ -347,3 +347,183 @@ def test_the_correlation_tests_check_every_rule_they_convert(monkeypatch: pytest
     with pytest.raises(AssertionError):
         new_backend().convert(collection(LOGIN, correlation()), "yara_l")
     assert len(checked) == 2 and checked[0] == network
+
+
+# A rule that leaves out events with a data table (#195).
+JOINED = r"""rule sigma_joined {
+  meta:
+    rule_name = "Joined"
+
+  events:
+    any $event1.target.ip = "%t.c" nocase AND ($event1.principal.hostname in %sigma_lists.hosts)
+    $event_id = $event1.metadata.id
+    $listed = $event1.target.ip
+    $listed = %sigma_lists.legit nocase
+
+  match:
+    $event_id over 5m
+
+  outcome:
+    $field_target_ip = array_distinct($event1.target.ip)
+
+  condition:
+    $event1 and #sigma_lists = 0
+}"""
+JOIN = "$listed = %sigma_lists.legit nocase"
+
+
+@pytest.mark.parametrize(
+    "join",
+    [
+        JOIN,
+        "$listed = %sigma_lists.legit",
+        "net.ip_in_range_cidr($listed, %sigma_lists.legit)",
+        "re.regex($listed, %sigma_lists.legit)",
+    ],
+)
+def test_a_join_with_a_data_table_is_no_problem(join: str):
+    assert rule_problems(JOINED.replace(JOIN, join)) == []
+
+
+NOT_JOINED = [
+    "$listed is neither matched nor joined",
+    "#sigma_lists counts neither an event nor a joined table",
+    "$sigma_lists is used in condition: but not declared",
+]
+
+
+def _stray(line: str) -> str:
+    return f"%sigma_lists.legit is neither looked up with 'in' nor joined: {line}"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "problems"),
+    [
+        pytest.param(f"    {JOIN}\n", "", NOT_JOINED, id="no-join"),
+        pytest.param(
+            JOIN,
+            "$event1.target.ip = %sigma_lists.legit",
+            [_stray("$event1.target.ip = %sigma_lists.legit"), *NOT_JOINED],
+            id="field-joined-directly",
+        ),
+        pytest.param(
+            JOIN,
+            "net.ip_in_range_cidr($event1.target.ip, %sigma_lists.legit)",
+            [_stray("net.ip_in_range_cidr($event1.target.ip, %sigma_lists.legit)"), *NOT_JOINED],
+            id="field-in-the-function",
+        ),
+        *(
+            pytest.param(
+                JOIN,
+                line,
+                ["$listed is used in a longer line", _stray(line), *NOT_JOINED],
+                id=name,
+            )
+            for name, line in {
+                "regex-with-nocase": "re.regex($listed, %sigma_lists.legit) nocase",
+                "cidr-with-nocase": "net.ip_in_range_cidr($listed, %sigma_lists.legit) nocase",
+                "not-equal": "$listed != %sigma_lists.legit",
+                "in-parentheses": "($listed = %sigma_lists.legit)",
+            }.items()
+        ),
+        pytest.param(
+            JOIN,
+            "$listed in %sigma_lists.legit",
+            ["$listed is used in a longer line", *NOT_JOINED],
+            id="looked-up-and-not-joined",
+        ),
+        pytest.param(
+            JOIN,
+            "$listed = %sigma_lists",
+            [
+                "$listed is used in a longer line",
+                "%sigma_lists is neither looked up with 'in' nor joined: $listed = %sigma_lists",
+                *NOT_JOINED,
+            ],
+            id="no-column",
+        ),
+        pytest.param(JOIN, f"{JOIN}\n    {JOIN}", ["events: has several joins"], id="two-joins"),
+        pytest.param(
+            "    $listed = $event1.target.ip\n",
+            "",
+            ["$listed is joined but not given a field"],
+            id="placeholder-without-a-field",
+        ),
+        pytest.param(
+            "$event_id over",
+            "$listed over",
+            [
+                "$event_id is neither matched nor joined",
+                "$listed is matched and joined, so its values are tested one at a time",
+                "a rule with a join must match by metadata.id only",
+            ],
+            id="matched-by-the-value",
+        ),
+        pytest.param(
+            "$event_id = $event1.metadata.id",
+            "$event_id = $event1.principal.hostname",
+            ["a rule with a join must match by metadata.id only"],
+            id="matched-by-another-field",
+        ),
+        pytest.param(
+            "  match:\n    $event_id over 5m\n\n",
+            "",
+            ["$event_id is neither matched nor joined", "a rule with a join must match by metadata.id only"],
+            id="no-match-section",
+        ),
+        *(
+            pytest.param(
+                "$event1 and #sigma_lists = 0",
+                condition,
+                [*more, f"condition: doesn't need sigma_lists to have no joined row: {condition}"],
+                id=condition,
+            )
+            for condition, more in {
+                "$event1": [],
+                "$event1 and #sigma_lists > 0": [],
+                "$event1 and #sigma_lists >= 0": [],
+                "$event1 and #sigma_lists = 1": [],
+            }.items()
+        ),
+        pytest.param(
+            "#sigma_lists = 0",
+            "#other = 0",
+            [
+                "#other counts neither an event nor a joined table",
+                "condition: doesn't need sigma_lists to have no joined row: $event1 and #other = 0",
+                "$other is used in condition: but not declared",
+            ],
+            id="another-table-counted",
+        ),
+        pytest.param(
+            'any $event1.target.ip = "%t.c" nocase',
+            '$event1.target.ip = "%t.c" nocase',
+            [
+                "a line hides values of target.ip from the join: "
+                '$event1.target.ip = "%t.c" nocase AND ($event1.principal.hostname in %sigma_lists.hosts)'
+            ],
+            id="values-hidden-from-the-join",
+        ),
+        pytest.param(
+            "array_distinct($event1.target.ip)",
+            "array_distinct(%sigma_lists.legit)",
+            [_stray("$field_target_ip = array_distinct(%sigma_lists.legit)")],
+            id="table-in-outcome",
+        ),
+    ],
+)
+def test_each_wrong_form_of_a_join_is_found(old: str, new: str, problems: list[str]):
+    assert JOINED.count(old) == 1
+    assert rule_problems(JOINED.replace(old, new)) == problems
+
+
+@pytest.mark.parametrize("name", ["event1", "event_id", "listed", "Listed", "field_target_ip"])
+def test_a_table_named_like_a_variable_is_found(name: str):
+    rule = JOINED.replace(JOIN, f"$listed = %{name}.legit nocase").replace("#sigma_lists", f"#{name}")
+    assert rule_problems(rule) == [f"the table {name} has the name of a variable"]
+
+
+def test_another_field_of_the_joined_fields_repeated_message_hides_values():
+    line = "$event1.network.dns.answers.ttl > 5"
+    rule = JOINED.replace("$listed = $event1.target.ip", f"$listed = $event1.network.dns.answers.data\n    {line}")
+    assert rule_problems(rule) == [f"a line hides values of network.dns.answers.data from the join: {line}"]

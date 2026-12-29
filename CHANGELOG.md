@@ -269,7 +269,8 @@ by AttackIQ as `pysigma-backend-secops`.
   enum field `=` and `!=` of its first name), and a negated `|cidr` value as
   `(NOT net.ip_in_range_cidr(field, "..."))`, except in a UDM search on a field that can hold several values. A negated
   query expression (the text a placeholder pipeline puts in for `|expand`) is converted when it is a data table or
-  reference list lookup on a field that holds one value. Any other negated query expression raises
+  reference list lookup on a field that holds one value, and in some YARA-L rules when it is a data table lookup on a
+  field that can hold several. Any other negated query expression raises
   `SigmaFeatureNotSupportedByBackendError`. A keyword (a value without a field name) of any value type other than a
   query expression, including one with `|windash`, `|lt`, `|fieldref` or `null`, raises
   `SigmaFeatureNotSupportedByBackendError` with one message, negated or not. Every feature the backend can't express
@@ -822,7 +823,10 @@ by AttackIQ as `pysigma-backend-secops`.
 - `not` in front of a data table or reference list lookup, which a pipeline's `query_expression_placeholders` step
   writes for a `|expand` placeholder, is converted on a field that holds one value
   ([#119](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/119)). On a field that can hold several
-  values, and with any other text, it is still an error. See
+  values, such as `target.ip`, a data table lookup that every event must pass, as in `selection and not filter`, becomes
+  a join with the table in a YARA-L rule, which leaves out an event when any of its values is in the table
+  ([#195](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/195)). Anywhere else on such a field, and
+  with any other text, `not` in front of a lookup is an error. See
   [Data table and reference list lookups](docs/data-tables.md).
 - The backend option `prepend_metadata`, so sigma-cli can leave out the `metadata.event_type` filter with
   `-O prepend_metadata=false`. It wins over the argument of `secops_udm_pipeline()`

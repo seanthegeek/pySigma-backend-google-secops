@@ -104,10 +104,13 @@ can't work around them.
 
   This applies to every value, including `null` and `|exists`. A query expression from your own processing pipeline is
   still written; under `not`, only a [data table or reference list lookup](data-tables.md#lookups-under-not) is.
-- **A negated list lookup needs a field that holds one value.** SecOps tests a lookup on
-  [one value at a time](https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields), so the backend refuses
-  `not` with a lookup on a field that can hold several values, such as `target.ip`, or on a grouped field with such a
-  member (see [Data table and reference list lookups](data-tables.md)).
+- **A negated list lookup on a field that can hold several values is written only in some YARA-L rules.** SecOps tests a
+  lookup on [one value at a time](https://docs.cloud.google.com/chronicle/docs/yara-l/repeated-fields). So on a field
+  such as `target.ip`, `not` with a lookup is an error in a UDM search. In a YARA-L rule it becomes a join with the data
+  table when every event the rule finds must pass it. Such a rule can't run in real time, and SecOps doesn't fetch every
+  event sample of its detections (see
+  [Data table and reference list lookups](data-tables.md#exclusions-on-a-field-that-can-hold-several-values)). On a
+  grouped field with a member that can hold several values, it is an error in both formats.
 - **A map field gives one text value for a key.** When an event has several values for the key, SecOps looks only at the
   first, and in some map fields it finds only text (see [Map fields](map-fields.md#limits)).
 - **Only text fields that hold one value can be compared with each other.** The backend refuses
