@@ -184,8 +184,8 @@ of `Category`, `category` and `LoggedByService` are checked on real events:
   `activityDisplayName`. It puts `ActivityDisplayName`, with a capital A, in `metadata.description`.
 - **For logs that write the result as `Result`**, with a capital letter, Google's page puts it in
   `security_result.description`, which a `Status` condition doesn't search.
-- **Two of SigmaHQ's rules convert to a search that finds nothing**, one of them only probably. See
-  [Limitations](limitations.md).
+- **A few of SigmaHQ's rules write something else in these fields** and convert to a search that finds nothing, or
+  probably nothing. See [Limitations](limitations.md).
 - **There is no event type filter**, unless the rule sets its own `event_types`.
 - **Other fields are an error**, such as the changed properties of a target (`TargetResources`). For many of them, the
   error says why.

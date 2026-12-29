@@ -27,13 +27,16 @@ can't work around them.
   aren't e-mail addresses in `principal.user.userid`, and the backend maps `actor.alternateId` to
   `principal.user.email_addresses`. So SigmaHQ's `okta_password_in_alternateid_field` rule doesn't exclude IDs that
   start with `0oa`, and can give extra results ([Okta](products.md#okta)).
-- **Two of SigmaHQ's Microsoft Entra ID audit rules convert to a search that finds nothing, or probably nothing.**
-  `azure_guest_to_member` asks for both an activity's name and a changed property in `metadata.product_event_type`,
-  which holds one value. `azure_tap_added` asks for a `Status` that reads as the reason for the result. The backend
-  searches `security_result.summary`, but Google's
-  [parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/azure-ad-audit) puts
-  `resultReason` in `security_result.description`, so it probably finds nothing. This isn't confirmed on an event
-  ([Entra ID audit logs](products.md#entra-id-audit-logs)).
+- **A few of SigmaHQ's Microsoft Entra ID audit rules convert to a search that finds nothing, or probably nothing,**
+  because they write something else in a field than the other rules do
+  ([Entra ID audit logs](products.md#entra-id-audit-logs)):
+  - `azure_guest_to_member` asks for both an activity's name and a changed property in `metadata.product_event_type`,
+    which holds one value, so it finds nothing.
+  - `azure_app_uri_modifications` asks for an activity's name with more text after it, so it probably finds nothing.
+  - `azure_tap_added` asks for a `Status` that reads as the reason for the result. The query searches
+    `security_result.summary`, but Google's
+    [parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/azure-ad-audit) puts
+    `resultReason` in `security_result.description`, so it probably finds nothing.
 - **Most fields of Microsoft Entra ID sign-in rules can't be converted.** Google has two parsers for those logs, and
   they store many fields in different places or without a named key. A rule converts when it tests only the mapped
   fields, and most of SigmaHQ's sign-in log rules test others. See
