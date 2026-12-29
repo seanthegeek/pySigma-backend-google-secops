@@ -8,10 +8,17 @@ caller.
 import pytest
 
 from sigma.exceptions import SigmaTransformationError
-from sigma.pipelines.secops.yara_l_sections import event_lines, event_variable, is_event_type_condition, sections_text
+from sigma.pipelines.secops.yara_l_sections import (
+    are_metadata_conditions,
+    event_lines,
+    event_variable,
+    sections_text,
+)
 
 TYPE = '$event1.metadata.event_type = "PROCESS_LAUNCH"'
 TWO_TYPES = f'{TYPE} OR $event1.metadata.event_type = "FILE_CREATION"'
+LOG = '$event1.metadata.log_type = "GITHUB"'
+TWO_LOGS = f'{LOG} OR $event1.metadata.log_type = "OKTA"'
 
 
 @pytest.mark.parametrize(("n", "written"), [(1, "$event1"), (2, "$event2"), (10, "$event10")])
@@ -27,54 +34,76 @@ def test_event_variable_rejects_anything_but_a_whole_number_of_at_least_one(n: o
 
 
 @pytest.mark.parametrize(
-    ("variable", "text", "expected"),
+    ("variable", "conditions", "expected"),
     [
-        ("$event1", TYPE, True),
-        ("$event1", TWO_TYPES, True),
-        ("$event2", TYPE.replace("$event1", "$event2"), True),
-        # The variable must be the one asked for, and the text must be the whole condition.
-        ("$event2", TYPE, False),
-        ("$event1", TYPE + " ", False),
-        ("$event1", f"{TYPE} AND a = 1", False),
-        ("$event1", '$event1.metadata.event_type = "process_launch"', False),
-        ("$event1", "", False),
+        ("$event1", [], True),
+        ("$event1", [TYPE], True),
+        ("$event1", [TWO_TYPES], True),
+        ("$event1", [LOG], True),
+        ("$event1", [TWO_LOGS], True),
+        ("$event1", [LOG, TYPE], True),
+        ("$event1", [TWO_LOGS, TWO_TYPES], True),
+        ("$event2", [LOG.replace("$event1", "$event2"), TYPE.replace("$event1", "$event2")], True),
+        # The variable must be the one asked for, in every condition.
+        ("$event2", [TYPE], False),
+        ("$event2", [LOG], False),
+        ("$event1", [LOG, TYPE.replace("$event1", "$event2")], False),
+        # Each text must be a whole condition with plain names.
+        ("$event1", [TYPE + " "], False),
+        ("$event1", [f"{TYPE} AND a = 1"], False),
+        ("$event1", ['$event1.metadata.event_type = "process_launch"'], False),
+        ("$event1", ['$event1.metadata.log_type = "GITHUB" nocase'], False),
+        ("$event1", [""], False),
+        # One condition is about one field, and only about these two.
+        ("$event1", [f"{LOG} OR {TYPE}"], False),
+        ("$event1", ['$event1.metadata.product_name = "GITHUB"'], False),
+        ("$event1", ['$event1.metadataxlog_type = "GITHUB"'], False),
+        # The log type comes first, and each condition only once.
+        ("$event1", [TYPE, LOG], False),
+        ("$event1", [LOG, LOG], False),
+        ("$event1", [TYPE, TYPE], False),
+        ("$event1", [LOG, TYPE, TYPE], False),
     ],
 )
-def test_is_event_type_condition(variable: str, text: str, expected: bool):
-    assert is_event_type_condition(variable, text) is expected
+def test_are_metadata_conditions(variable: str, conditions: list[str], expected: bool):
+    assert are_metadata_conditions(variable, conditions) is expected
 
 
 @pytest.mark.parametrize(
-    ("event_types", "no_bare_or", "lines"),
+    ("conditions", "no_bare_or", "lines"),
     [
-        (None, False, ["(a = 1)"]),
-        (None, True, ["a = 1"]),
-        (TYPE, False, [TYPE, "(a = 1)"]),
-        (TYPE, True, [TYPE, "a = 1"]),
-        (TWO_TYPES, True, [f"({TWO_TYPES})", "a = 1"]),
+        ([], False, ["(a = 1)"]),
+        ([], True, ["a = 1"]),
+        ([TYPE], False, [TYPE, "(a = 1)"]),
+        ([TYPE], True, [TYPE, "a = 1"]),
+        ([TWO_TYPES], True, [f"({TWO_TYPES})", "a = 1"]),
+        ([LOG], True, [LOG, "a = 1"]),
+        ([TWO_LOGS, TYPE], True, [f"({TWO_LOGS})", TYPE, "a = 1"]),
+        ([LOG, TWO_TYPES], False, [LOG, f"({TWO_TYPES})", "(a = 1)"]),
     ],
 )
-def test_event_lines(event_types: str | None, no_bare_or: bool, lines: list[str]):
-    assert event_lines("$event1", event_types, "a = 1", no_bare_or) == lines
+def test_event_lines(conditions: list[str], no_bare_or: bool, lines: list[str]):
+    assert event_lines("$event1", conditions, "a = 1", no_bare_or) == lines
 
 
 @pytest.mark.parametrize("variable", ["$event0", "$e", "event1", "$event1.x", "$event1\n"])
 def test_event_lines_rejects_a_variable_event_variable_did_not_write(variable: str):
     with pytest.raises(SigmaTransformationError) as excinfo:
-        event_lines(variable, None, "a = 1", True)
+        event_lines(variable, [], "a = 1", True)
     assert str(excinfo.value) == f"{variable!r} isn't a YARA-L event variable"
 
 
-def test_event_lines_rejects_event_types_for_another_variable():
+@pytest.mark.parametrize("conditions", [[TYPE], [LOG], [LOG, TYPE]])
+def test_event_lines_rejects_conditions_for_another_variable(conditions: list[str]):
     with pytest.raises(SigmaTransformationError) as excinfo:
-        event_lines("$event2", TYPE, "a = 1", True)
-    assert str(excinfo.value) == f"{TYPE!r} isn't an event-type condition for $event2"
+        event_lines("$event2", conditions, "a = 1", True)
+    assert str(excinfo.value) == f"{conditions!r} aren't metadata conditions for $event2"
 
 
 @pytest.mark.parametrize("query", ["", " ", "a = 1\nb = 2", "a = 1\u2028b = 2"])
 def test_event_lines_rejects_an_empty_query_or_one_with_a_line_break(query: str):
     with pytest.raises(SigmaTransformationError) as excinfo:
-        event_lines("$event1", TYPE, query, True)
+        event_lines("$event1", [TYPE], query, True)
     assert (
         str(excinfo.value) == "The YARA-L query has a line break or is empty, so it can't be put in the events: section"
     )

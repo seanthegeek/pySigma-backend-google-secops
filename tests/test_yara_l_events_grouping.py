@@ -241,6 +241,7 @@ def _parsed_rule() -> SigmaRule:
 
 
 def _yara_l_events(rule: SigmaRule, query: str) -> str:
+    rule.custom_attributes["event_types"] = ["T"]
     return YaraLPostprocessingTransformation().apply(rule, f'$event1.metadata.event_type = "T"\n\n{query}')
 
 
@@ -375,8 +376,9 @@ def test_has_or_outside_parentheses_rejects_text_it_cannot_read(query: str):
 # The checks _grouped_predicates makes on the text it is given.
 
 
-def _apply(query: str, recorded: str | None = None) -> str:
+def _apply(query: str, recorded: str | None = None, event_types: tuple[str, ...] = ("T",)) -> str:
     rule = _parsed_rule()
+    rule.custom_attributes["event_types"] = event_types
     if recorded is not None:
         record_query_without_bare_or(rule, recorded)
     return YaraLPostprocessingTransformation().apply(rule, query)
@@ -396,7 +398,9 @@ def test_an_unrecorded_query_keeps_its_parentheses_after_a_single_type():
 
 def test_a_type_line_with_several_types_keeps_its_parentheses():
     types = f'{TYPE_LINE} OR $event1.metadata.event_type = "U"'
-    assert _apply(f"{types}\n\na = 1", recorded="a = 1") == _template(f"    ({types})\n    a = 1")
+    assert _apply(f"{types}\n\na = 1", recorded="a = 1", event_types=("T", "U")) == _template(
+        f"    ({types})\n    a = 1"
+    )
 
 
 @pytest.mark.parametrize("recorded", [False, True])
@@ -408,6 +412,10 @@ def test_a_type_line_with_several_types_keeps_its_parentheses():
         ('a = "x\n\ny"', BLANK_LINE_MESSAGE),
         (f"{TYPE_LINE}\n\na = 1\n\nb = 2", BLANK_LINE_MESSAGE),
         (f"{TYPE_LINE}\nOR x\n\na = 1", BLANK_LINE_MESSAGE),
+        # A condition in the backend's form, but not the one it writes for this rule.
+        ('$event1.metadata.event_type = "U"\n\na = 1', BLANK_LINE_MESSAGE),
+        (f'{TYPE_LINE} OR $event1.metadata.event_type = "U"\n\na = 1', BLANK_LINE_MESSAGE),
+        ('$event1.metadata.log_type = "GITHUB"\n\na = 1', BLANK_LINE_MESSAGE),
         ("a = 1\u2028OR b = 2", LINE_BREAK_MESSAGE),
         ("", LINE_BREAK_MESSAGE),
         (f"{TYPE_LINE}\n\n", LINE_BREAK_MESSAGE),

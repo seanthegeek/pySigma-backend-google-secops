@@ -304,6 +304,31 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
         "registry_rename": {
             "TargetObject": "src.registry.registry_key",
         },
+        # For a rule with `product: github`, in front of all other groups (#127; `add_product_group`). The names are
+        # those of GitHub's audit log. Each comment quotes the row of the "UDM mapping table" on Google's GitHub page
+        # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/github, last updated 2026-12-21, read
+        # 2026-12-28) as "Log Field | UDM Mapping | Logic". The page has a second row for four of the names:
+        #   "action | security_result.summary | For syslog logs.", which this doesn't follow, because GitHub streams its
+        #   audit log as JSON;
+        #   "actor | principal.resource.attribute.labels | Mapped from changelog";
+        #   "user | target.user.user_display_name | Mapped from changelog";
+        #   "user_agent | network.http.parsed_user_agent | The value is parsed."
+        # `user` is also the name of a grouped field, so in a GitHub rule it is GitHub's field.
+        # Not mapped: the fields the page puts in `additional.fields` or in labels without saying which key they get,
+        # such as `business`, and `user_id`, which the page stores in `target.user.userid` as it does `user`.
+        "github": {
+            "action": "metadata.product_event_type",  # action | metadata.product_event_type | For JSON logs.
+            "actor": "principal.user.userid",  # actor | principal.user.userid |
+            "actor_ip": "principal.ip",  # actor_ip | principal.ip |
+            # actor_location.country_code | principal.location.country_or_region |
+            "actor_location.country_code": "principal.location.country_or_region",
+            "user": "target.user.userid",  # user | target.user.userid |
+            "org": "target.administrative_domain",  # org | target.administrative_domain |
+            "repo": "target.resource.name",  # repo | target.resource.name |
+            "user_agent": "network.http.user_agent",  # user_agent | network.http.user_agent |
+            "oauth_application": "principal.application",  # oauth_application | principal.application |
+            "hashed_token": "network.session_id",  # hashed_token | network.session_id |
+        },
     }
 
 

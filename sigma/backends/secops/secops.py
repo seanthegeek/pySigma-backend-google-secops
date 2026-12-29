@@ -645,7 +645,7 @@ class _Written:
     pySigma's writers, such as a query expression). It is false only where the writer knows the text's structure: a
     single comparison or function call, a condition that writes its own parentheses, a value list, a negated
     condition (whose AND has no OR beside it), and any AND, which puts a part that has a bare OR in parentheses (#16,
-    see SecOpsBackend._grouped_in). The YARA-L events: section and the default format's event-type prefix leave out
+    see SecOpsBackend._grouped_in). The YARA-L events: section and the default format's metadata prefix leave out
     the parentheses around a query only when bare_or is false (#102, see SecOpsBackend.finish_query).
     """
 
@@ -873,10 +873,10 @@ class SecOpsBackend(TextQueryBackend):
       convert_condition_not and convert_condition_field_eq_val methods, so a subclass that overrides those hooks
       doesn't change how a rule is converted.
     - The one backend option is prepend_metadata (sigma-cli's -O prepend_metadata=false): False leaves the
-      metadata.event_type filter out, True writes it. It wins over the argument of secops_udm_pipeline() and over the
-      state an earlier pipeline step set, and does nothing without that pipeline, which writes the filter. Without it,
-      the pipeline decides. Any other keyword argument is a TypeError, so a subclass with options of its own must
-      handle them before it calls super().__init__().
+      metadata.log_type and metadata.event_type conditions out, True writes them. It wins over the argument of
+      secops_udm_pipeline() and over the state an earlier pipeline step set, and does nothing without that pipeline,
+      which writes the conditions. Without it, the pipeline decides. Any other keyword argument is a TypeError, so a
+      subclass with options of its own must handle them before it calls super().__init__().
     """
 
     name: ClassVar[str] = "Google SecOps UDM backend"
@@ -1375,22 +1375,24 @@ class SecOpsBackend(TextQueryBackend):
         """Write the events: lines that make $event<slot.number> an event any of the slot's rules matches.
 
         One query gets the lines an ordinary rule has (event_lines). Several, from several rules or from one with
-        several conditions, are joined with OR on one line, each with its rule's event types (alternatives_line).
+        several conditions, are joined with OR on one line, each with its rule's metadata conditions
+        (alternatives_line).
         """
         variable = event_variable(slot.number)
-        alternatives: list[tuple[str | None, str, bool]] = []
+        alternatives: list[tuple[list[str], str, bool]] = []
         for position in slot.positions:
             base = asked.rules[position].rule
-            types: str | None = None
-            # The base rule's own event types, written under the same condition as for the rule itself: the
-            # prepend_metadata value in the state its conversion kept.
+            metadata: list[str] = []
+            # The base rule's own log types and event types, written under the same condition as for the rule itself:
+            # the prepend_metadata value in the state its conversion kept.
             if base.get_conversion_states()[0].processing_state.get("prepend_metadata") is True:
-                types = PrependMetadataPostprocessingTransformation.event_type_condition(base, slot.number)
-            alternatives += [(types, query, no_bare_or) for query, no_bare_or in self._slot_queries(base, slot.number)]
+                metadata = PrependMetadataPostprocessingTransformation.metadata_conditions(base, slot.number)
+            queries = self._slot_queries(base, slot.number)
+            alternatives += [(metadata, query, no_bare_or) for query, no_bare_or in queries]
         if len(alternatives) > 1:
-            return [alternatives_line(variable, [(types, query) for types, query, _ in alternatives])]
-        [(types, query, no_bare_or)] = alternatives
-        return event_lines(variable, types, query, no_bare_or)
+            return [alternatives_line(variable, [(metadata, query) for metadata, query, _ in alternatives])]
+        [(metadata, query, no_bare_or)] = alternatives
+        return event_lines(variable, metadata, query, no_bare_or)
 
     def convert_correlation_rule_from_template(
         self, rule: SigmaCorrelationRule, correlation_type: SigmaCorrelationTypeLiteral, method: str

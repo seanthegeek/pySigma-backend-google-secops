@@ -809,11 +809,11 @@ def test_a_step_that_raises_a_plain_not_implemented_error_passes_through(of_corr
 @pytest.mark.parametrize(
     ("write", "message"),
     [
-        (lambda: alternatives_line("event1", [(None, "a")]), "'event1' isn't a YARA-L event variable"),
+        (lambda: alternatives_line("event1", [([], "a")]), "'event1' isn't a YARA-L event variable"),
         (lambda: alternatives_line("$event1", []), "A YARA-L events: line needs at least one query"),
         (
-            lambda: alternatives_line("$event2", [(LOGIN_TYPES, "a")]),
-            f"{LOGIN_TYPES!r} isn't an event-type condition for $event2",
+            lambda: alternatives_line("$event2", [([LOGIN_TYPES], "a")]),
+            f"{[LOGIN_TYPES]!r} aren't metadata conditions for $event2",
         ),
         (lambda: every_event_condition([]), "A YARA-L condition: section needs at least one event variable"),
         (
@@ -875,7 +875,7 @@ def test_a_writer_refuses_what_it_cant_write(write: Callable[[], str], message: 
 @pytest.mark.parametrize("query", ["", " ", "a\nb", "a\u2028b"])
 def test_an_alternative_must_be_one_line(query: str):
     with pytest.raises(SigmaTransformationError) as excinfo:
-        alternatives_line("$event1", [(None, "a"), (None, query)])
+        alternatives_line("$event1", [([], "a"), ([], query)])
     assert str(excinfo.value) == (
         "The YARA-L query has a line break or is empty, so it can't be put in the events: section"
     )
