@@ -9,12 +9,14 @@ from typing import Any
 
 from sigma.correlations import SigmaCorrelationRule
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaRuleLocation, SigmaTransformationError
+from sigma.pipelines.secops.event_types import log_types
 from sigma.pipelines.secops.exclusions import TableExclusion, exclusion_of
 from sigma.pipelines.secops.field_types import is_repeated, strip_event_variable, udm_field_type
 from sigma.pipelines.secops.grouping import has_no_bare_or
 from sigma.pipelines.secops.quoting import quoted_string
 from sigma.pipelines.secops.yara_l_sections import (
     MAX_OUTCOME_VARIABLES,
+    METADATA_FIELDS,
     event_field,
     event_lines,
     event_variable,
@@ -23,7 +25,6 @@ from sigma.pipelines.secops.yara_l_sections import (
     exclusion_match_line,
     field_values_line,
     field_variable_fits,
-    is_event_type_condition,
     risk_score_line,
     sections_text,
     without_literals,
@@ -54,8 +55,10 @@ _OUTCOME_FIELD_KINDS = frozenset({"string", "number", "enum"})
 # The part before a grouped alias in the UDM field list's spelling, grouped.hash (#148).
 _GROUPED_PREFIX = "grouped."
 
-# UDM event type names are upper-case letters, digits and underscores only.
-_EVENT_TYPE_NAME = re.compile(r"[A-Z0-9_]+")
+# UDM event type names and SecOps log types are upper-case letters, digits and underscores only.
+_METADATA_NAME = re.compile(r"[A-Z0-9_]+")
+# What an error calls a name in the condition on each field of METADATA_FIELDS.
+_METADATA_NOUNS = ("SecOps log type", "UDM event type")
 
 # In the events: lines, without the text of their strings and regular expressions: a field of the event, with the "any"
 # or "all" in front of it, if any, and the name of a data table or reference list, with the "in" in front of it, if any.
@@ -105,48 +108,51 @@ _ATTACK_TECHNIQUE = re.compile(r"t[0-9]{4}(\.[0-9]{3})?")
 
 
 class PrependMetadataPostprocessingTransformation(QueryPostprocessingTransformation):
-    """Put the rule's event types in front of its query, as a metadata.event_type condition.
+    """Put the rule's metadata conditions in front of its query: its product's log types (#114) and its event types.
 
-    In the default format the result is "<event types> AND <query>". Several event types are joined with OR in
-    parentheses, and a single one has none. The query is put in parentheses unless the backend recorded that its
-    exact text has no OR outside parentheses (grouping.py, #102), so an OR in the query can't group with the event
-    types. For YARA-L output the event types and the query are written on lines of their own, separated by a blank
-    line, for YaraLPostprocessingTransformation's events: section.
+    In the default format the result is "<log types> AND <event types> AND <query>", without the conditions the rule
+    doesn't have. Several names in one condition are joined with OR in parentheses, and a single one has none. The query
+    is put in parentheses unless the backend recorded that its exact text has no OR outside parentheses (grouping.py,
+    #102), so an OR in the query can't group with the conditions. For YARA-L output the conditions and the query are
+    written on lines of their own, separated by blank lines, for YaraLPostprocessingTransformation's events: section.
     """
 
     def apply(self, rule: SigmaRule, query: str) -> str:  # type: ignore
         yara_l = self._pipeline.state.get("output_format", "default") == "yara_l"
-        metadata_eventtype = self.event_type_condition(rule, 1 if yara_l else None)
-        if metadata_eventtype is None:
-            # No event type applies (for example an unmapped log source): write no prefix, as with
-            # prepend_metadata=False. An empty prefix would be written as "() AND (...)", which is not valid UDM search.
-            return query
+        conditions = self.metadata_conditions(rule, 1 if yara_l else None)
         if yara_l:
-            return f"{metadata_eventtype}\n\n{query}"
-        if " OR " in metadata_eventtype:
-            metadata_eventtype = f"({metadata_eventtype})"
+            return "\n\n".join([*conditions, query])
+        if not conditions:
+            # Nothing applies (for example an unmapped log source): write the query as it is, as with
+            # prepend_metadata=False.
+            return query
         if not has_no_bare_or(rule, query):
             query = f"({query})"
-        return f"{metadata_eventtype} AND {query}"
+        return " AND ".join([*(f"({part})" if " OR " in part else part for part in conditions), query])
 
     @classmethod
-    def event_type_condition(cls, rule: SigmaRule, event: int | None) -> str | None:
-        """Write the rule's event types as metadata.event_type = "A" OR metadata.event_type = "B", without parentheses
-        around it, or return None when it has none.
+    def metadata_conditions(cls, rule: SigmaRule, event: int | None) -> list[str]:
+        """Write the conditions that go in front of the rule's query: its log types, then its event types, each left out
+        when the rule has none. This is the only code that writes them.
 
-        event is the number of the YARA-L event variable to put in front of each field, or None for the default
-        format. The backend calls this for each rule that a correlation rule refers to.
+        A condition is metadata.event_type = "A" OR metadata.event_type = "B", without parentheses around it. event is
+        the number of the YARA-L event variable to put in front of each field, or None for the default format. The
+        backend calls this for each rule that a correlation rule refers to.
         """
-        field = "metadata.event_type" if event is None else event_field(event, "metadata.event_type")
-        event_types = cls._checked_event_types(rule.custom_attributes.get("event_types", set()))
-        return " OR ".join(f'{field} = "{event_type}"' for event_type in event_types) or None
+        event_types = rule.custom_attributes.get("event_types", set())
+        conditions: list[str] = []
+        for name, values, noun in zip(METADATA_FIELDS, (log_types(rule), event_types), _METADATA_NOUNS, strict=True):
+            field = name if event is None else event_field(event, name)
+            conditions.append(" OR ".join(f'{field} = "{value}"' for value in cls._checked_names(values, noun)))
+        return [condition for condition in conditions if condition]
 
     @staticmethod
-    def _checked_event_types(value: object) -> list[str]:
-        """Return the event types sorted and without repeats, or raise if any is not a plain UDM event type name.
+    def _checked_names(value: object, noun: str) -> list[str]:
+        """Return the names sorted and without repeats, or raise if any isn't upper-case letters, digits and
+        underscores. noun is what the error calls a name.
 
-        This is the second check, after the pipeline's own check against the UDM enum, because the names are
-        written between quotes. A bare string counts as one name. The sort makes the output independent of Python's
+        For event types this is the second check, after the pipeline's own check against the UDM enum, because the names
+        are written between quotes. A bare string counts as one name. The sort makes the output independent of Python's
         string hashing (#3).
         """
         if isinstance(value, str):
@@ -154,13 +160,13 @@ class PrependMetadataPostprocessingTransformation(QueryPostprocessingTransformat
         elif isinstance(value, list | tuple | set | frozenset):
             names = list(value)
         else:
-            raise SigmaTransformationError(f"Invalid UDM event types: {value!r}")
-        event_types: set[str] = set()
+            raise SigmaTransformationError(f"Invalid {noun}s: {value!r}")
+        checked: set[str] = set()
         for name in names:
-            if not isinstance(name, str) or not _EVENT_TYPE_NAME.fullmatch(name):
-                raise SigmaTransformationError(f"Invalid UDM event type: {name!r}")
-            event_types.add(name)
-        return sorted(event_types)
+            if not isinstance(name, str) or not _METADATA_NAME.fullmatch(name):
+                raise SigmaTransformationError(f"Invalid {noun}: {name!r}")
+            checked.add(name)
+        return sorted(checked)
 
 
 # Name of the plain Python attribute that holds the sections the backend wrote for a correlation rule. It is not a
@@ -397,28 +403,26 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
 
     @staticmethod
     def _grouped_predicates(rule: SigmaRule, query: str) -> list[str]:
-        """Return the lines of the events: section: the event type, if any, then the query.
+        """Return the lines of the events: section: the metadata conditions, if any, then the query.
 
-        PrependMetadataPostprocessingTransformation writes the event-type condition, a blank line (two line feeds)
-        and the query. With prepend_metadata=False, or when no event type applies, there is only the query. The
+        PrependMetadataPostprocessingTransformation writes each metadata condition, a blank line (two line feeds) after
+        each, and the query. With prepend_metadata=False, or when no condition applies, there is only the query. The
         parts are handed to event_lines (yara_l_sections.py), which decides which lines need parentheses (#102):
         the query line has none only when the backend recorded that its exact text has no OR outside parentheses
         (grouping.py). Any other text keeps them, including one that a callback or another postprocessing step
         changed, and every query when this step runs without the SecOps backend.
 
-        A third part, or a first part that isn't an event-type condition, means the text has a blank line or a line
-        break the backend doesn't write, and this raises instead of joining lines that could change what the query
-        means.
+        What stands in front of the query must be exactly the conditions PrependMetadataPostprocessingTransformation
+        writes for this rule. Anything else means that a step or a callback added a blank line, or changed, added or
+        removed a condition, and this raises instead of writing lines that could change what the query means.
         """
-        variable = event_variable(1)
-        parts = query.split("\n\n")
-        if len(parts) > 2 or (len(parts) == 2 and not is_event_type_condition(variable, parts[0])):
+        *conditions, text = query.split("\n\n")
+        if conditions and conditions != PrependMetadataPostprocessingTransformation.metadata_conditions(rule, 1):
             raise SigmaTransformationError(
-                "The YARA-L query has a blank line or a line break that the backend doesn't write, so it can't be "
-                "put in the events: section"
+                "The text before the last blank line of the YARA-L query isn't exactly the log type and event type "
+                "conditions that the backend writes for this rule, so the query can't be put in the events: section"
             )
-        event_types = parts[0] if len(parts) == 2 else None
-        return event_lines(variable, event_types, parts[-1], has_no_bare_or(rule, parts[-1]))
+        return event_lines(event_variable(1), conditions, text, has_no_bare_or(rule, text))
 
     @staticmethod
     def _attack_ids(tags: Sequence[object]) -> tuple[list[str], list[str]]:

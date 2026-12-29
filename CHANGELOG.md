@@ -801,6 +801,15 @@ by AttackIQ as `pysigma-backend-secops`.
 - A documentation page about
   [writing your own pipeline](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/custom-pipelines.md): when
   you need one, when it runs, and examples
+- A rule that names a product searches only that product's logs
+  ([#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)), and `secops_udm` maps the fields of
+  that product's log ([#127](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/127)). GitHub is the
+  first product: a rule with `product: github` gets `metadata.log_type = "GITHUB"` in front of its query, and `action`,
+  `actor`, `actor_ip`, `actor_location.country_code`, `user`, `org`, `repo`, `user_agent`, `oauth_application` and
+  `hashed_token` are mapped. `prepend_metadata=false` leaves out the log type condition together with the event type
+  filter. Rules for operating systems, categories and services get no log type condition. The mappings follow Google's
+  parser page. See
+  [Products](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/products.md).
 - Image load, driver load, process access, remote thread and file description fields convert
   ([#108](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/108)). 1.0.0 had no mapping for them.
   With `secops_udm` alone, `ImageLoaded`, `SourceImage` and `TargetImage` are mapped, and `Description`, `Product` and
@@ -832,9 +841,10 @@ by AttackIQ as `pysigma-backend-secops`.
   ([#195](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/195)). Anywhere else on such a field, and
   with any other text, `not` in front of a lookup is an error. See
   [Data table and reference list lookups](docs/data-tables.md).
-- The backend option `prepend_metadata`, so sigma-cli can leave out the `metadata.event_type` filter with
-  `-O prepend_metadata=false`. It wins over the argument of `secops_udm_pipeline()`
-  ([#117](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/117)).
+- The backend option `prepend_metadata`, so sigma-cli can leave out the `metadata.event_type` filter and the
+  `metadata.log_type` condition with `-O prepend_metadata=false`. It wins over the argument of `secops_udm_pipeline()`
+  ([#117](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/117),
+  [#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)).
 - Sigma correlation rules convert to YARA-L rules with a `match:` section
   ([#97](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/97)): `event_count`, `value_count`,
   `value_sum`, `value_avg`, `value_median`, `temporal` and `temporal_ordered`. A temporal condition can need every

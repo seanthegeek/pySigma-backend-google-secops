@@ -4,11 +4,11 @@ A YARA-L rule's sections after meta: are events:, then match: and outcome: when 
 (https://docs.cloud.google.com/chronicle/docs/yara-l/getting-started). sections_text() is the only code that lays
 them out. The other functions here are the only writers of the text they return in the section layout and the outcome
 lines; the $event1. prefix inside the query comes from the yara_l pipeline (PrependEventVariableTransformation, and
-the event-type condition written by PrependMetadataPostprocessingTransformation):
+the metadata conditions written by PrependMetadataPostprocessingTransformation):
 
 - event_variable() writes an event variable, $event<N>;
-- event_lines() writes the lines of the events: section from the event-type condition and the query, and decides
-  which of them need parentheses (#102);
+- event_lines() writes the lines of the events: section from the metadata conditions (are_metadata_conditions) and the
+  query, and decides which of them need parentheses (#102);
 - event_field() writes a field of an event outside the query, $event<N>.<field>;
 - variable_name() writes the name of an outcome variable, and placeholder_name() the name of a match variable;
 - risk_score_line() writes the $risk_score line, from the fixed table RISK_SCORES;
@@ -70,6 +70,10 @@ _RISK_ENTITY_PREFIX = "risk_entity_to_score"
 _FIELD_PREFIX = "field_"
 # The prefix of the placeholder that holds the value of a correlation rule's group-by field.
 _GROUP_PREFIX = "group_"
+
+METADATA_FIELDS = ("metadata.log_type", "metadata.event_type")
+"""The fields of the metadata conditions, which are written in front of a rule's query, in the order they are written.
+The first names the log types of the rule's product (#114), and the second its event types."""
 
 MAX_RULE_CHARACTERS = 1_000_000
 """The longest YARA-L rule SecOps accepts, in characters. A tenant rejected a longer one with "compilation error
@@ -171,67 +175,74 @@ def event_variable(n: int) -> str:
     return f"$event{n}"
 
 
-def is_event_type_condition(variable: str, text: str) -> bool:
-    """Whether text is exactly an event-type condition for variable, as PrependMetadataPostprocessingTransformation
-    writes it: '<variable>.metadata.event_type = "NAME"', with several names joined by " OR "."""
-    one = re.escape(variable) + r'\.metadata\.event_type = "[A-Z0-9_]+"'
+def _is_condition_on(variable: str, field: str, text: str) -> bool:
+    """Whether text is exactly '<variable>.<field> = "NAME"', or several of these joined by " OR "."""
+    one = re.escape(f"{variable}.{field}") + r' = "[A-Z0-9_]+"'
     return re.fullmatch(f"{one}(?: OR {one})*", text) is not None
 
 
-def event_lines(variable: str, event_types: str | None, query: str, no_bare_or: bool) -> list[str]:
-    """Return the lines of the events: section for one event variable: the event-type condition, if any, then the
+def are_metadata_conditions(variable: str, conditions: Sequence[str]) -> bool:
+    """Whether conditions are metadata conditions for variable as PrependMetadataPostprocessingTransformation writes
+    them: one for each field of METADATA_FIELDS at most, in that order. No conditions at all are right too."""
+    # Each condition looks for its field after the field of the one before it, so none is found twice or out of order.
+    fields = iter(METADATA_FIELDS)
+    return all(any(_is_condition_on(variable, field, text) for field in fields) for text in conditions)
+
+
+def _check_event(variable: str, conditions: Sequence[str], query: str) -> None:
+    """Raise unless variable is an event variable, conditions are metadata conditions for it, and query is one line."""
+    if not _EVENT_VARIABLE.fullmatch(variable):
+        raise SigmaTransformationError(f"{variable!r} isn't a YARA-L event variable")
+    if not are_metadata_conditions(variable, conditions):
+        raise SigmaTransformationError(f"{list(conditions)!r} aren't metadata conditions for {variable}")
+    if not query.strip() or any(c in LINE_BREAK_CHARS for c in query):
+        raise SigmaTransformationError(_LINE_BREAK_MESSAGE)
+
+
+def event_lines(variable: str, conditions: Sequence[str], query: str, no_bare_or: bool) -> list[str]:
+    """Return the lines of the events: section for one event variable: the metadata conditions, if any, then the
     query.
 
-    event_types is the event-type condition for variable (see is_event_type_condition), or None when the rule has
-    none (prepend_metadata=False, or no event type applies). no_bare_or says whether the backend recorded that the
-    query's exact text has no OR outside parentheses (grouping.py).
+    conditions are the metadata conditions for variable (see are_metadata_conditions), which may be none
+    (prepend_metadata=False, or no log type and no event type applies). no_bare_or says whether the backend recorded
+    that the query's exact text has no OR outside parentheses (grouping.py).
 
     Google documents that predicates on separate lines are joined with "and", and that a predicate on either side of
     an explicit "or" is grouped with it (https://docs.cloud.google.com/chronicle/docs/yara-l/expressions, "Logical
     expressions"), but not how a line with an OR in the middle groups with the line before it (#40). So a line that
     could have an OR outside parentheses is written in parentheses, and the others aren't (#102):
 
-    - the event-type line has none when it names a single event type, and keeps them for several, joined with OR;
+    - the line of a metadata condition has none when it has a single name, and keeps them for several, joined with OR;
     - the query line has none only when no_bare_or is true.
 
     The backend writes the query on one line, because values containing a line break are rejected (quoting.py). So
-    an empty part, a part with a line break, or an event-type part that isn't an event-type condition for variable
-    means an earlier check failed, and this raises instead of writing lines that could change what the query means.
+    an empty query, one with a line break, or conditions that aren't metadata conditions for variable mean an earlier
+    check failed, and this raises instead of writing lines that could change what the query means.
     """
-    if not _EVENT_VARIABLE.fullmatch(variable):
-        raise SigmaTransformationError(f"{variable!r} isn't a YARA-L event variable")
-    if event_types is not None and not is_event_type_condition(variable, event_types):
-        raise SigmaTransformationError(f"{event_types!r} isn't an event-type condition for {variable}")
-    parts = [query] if event_types is None else [event_types, query]
-    for part in parts:
-        if not part.strip() or any(c in LINE_BREAK_CHARS for c in part):
-            raise SigmaTransformationError(_LINE_BREAK_MESSAGE)
-    lines = [f"({part})" for part in parts]
-    if event_types is not None and " OR " not in event_types:
-        lines[0] = event_types
-    if no_bare_or:
-        lines[-1] = query
-    return lines
+    _check_event(variable, conditions, query)
+    return [
+        *(f"({condition})" if " OR " in condition else condition for condition in conditions),
+        query if no_bare_or else f"({query})",
+    ]
 
 
-def alternatives_line(variable: str, alternatives: Sequence[tuple[str | None, str]]) -> str:
+def alternatives_line(variable: str, alternatives: Sequence[tuple[Sequence[str], str]]) -> str:
     """Write one line of the events: section that holds for an event matching any one of several queries.
 
-    Each alternative is the event-type condition for variable (or None, see event_lines) and the query. The line is
-    (((types1) AND (query1)) OR ((types2) AND (query2))): every part is in its own parentheses, and so is the whole
-    line, because a line with an OR outside parentheses could group with the line before it (see event_lines, #40).
+    Each alternative is the metadata conditions for variable (which may be none, see event_lines) and the query. The
+    line is (((conditions1) AND (query1)) OR ((conditions2) AND (query2))): every part is in its own parentheses, and so
+    is the whole line, because a line with an OR outside parentheses could group with the line before it (see
+    event_lines, #40).
     """
     if not _EVENT_VARIABLE.fullmatch(variable):
         raise SigmaTransformationError(f"{variable!r} isn't a YARA-L event variable")
     if not alternatives:
         raise SigmaTransformationError("A YARA-L events: line needs at least one query")
     texts: list[str] = []
-    for event_types, query in alternatives:
-        if event_types is not None and not is_event_type_condition(variable, event_types):
-            raise SigmaTransformationError(f"{event_types!r} isn't an event-type condition for {variable}")
-        if not query.strip() or any(c in LINE_BREAK_CHARS for c in query):
-            raise SigmaTransformationError(_LINE_BREAK_MESSAGE)
-        texts.append(f"({query})" if event_types is None else f"(({event_types}) AND ({query}))")
+    for conditions, query in alternatives:
+        _check_event(variable, conditions, query)
+        parts = " AND ".join(f"({part})" for part in (*conditions, query))
+        texts.append(f"({parts})" if conditions else parts)
     return f"({' OR '.join(texts)})"
 
 

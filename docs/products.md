@@ -1,0 +1,73 @@
+# Products
+
+When a rule names a product in the table below, `secops_udm` does two things by itself:
+
+- **It searches only that product's logs.** The query starts with a condition on the product's SecOps log type
+  ([#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)).
+- **It maps the fields of that product's log** to where Google's parser for the product stores them
+  ([#127](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/127)).
+
+## Which products
+
+| Product | Log source | Log type |
+| --- | --- | --- |
+| [GitHub](#github) | `product: github` | `GITHUB` |
+
+The rule's `product` must be written exactly as in the table. Rules for an operating system, such as
+`product: windows`, and rules with only a category or a service get no log type condition, because they don't say which
+product recorded the events. To limit those, see
+[Add a condition to every query](custom-pipelines.md#add-a-condition-to-every-query).
+
+## The log type condition
+
+A GitHub rule with `action: org.disable_two_factor_requirement` gives this UDM search:
+
+```text
+metadata.log_type = "GITHUB" AND metadata.product_event_type = "org.disable_two_factor_requirement" nocase
+```
+
+In a YARA-L rule the condition is a line of its own in `events:`:
+
+```text
+    $event1.metadata.log_type = "GITHUB"
+    $event1.metadata.product_event_type = "org.disable_two_factor_requirement" nocase
+```
+
+- The [event type filter](event-types.md), when the rule has one, comes after the log type.
+- A rule's own `event_types` key changes only the event types. The log type condition and the product's field mappings
+  stay.
+- In a [correlation rule](correlation-rules.md), each base rule keeps its own log type, so rules for different products
+  can be used together.
+- **If your logs have another log type**, for example because you use a parser of your own, set
+  [`prepend_metadata=false`](usage.md#backend-options). That leaves out the log type condition and also the event type
+  filter, for every rule you convert. The field mappings stay. You can add your own log type with
+  [a pipeline of your own](custom-pipelines.md#add-a-condition-to-every-query).
+
+## GitHub
+
+The mappings follow Google's
+[GitHub parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/github), as last updated on
+2026-12-21:
+
+| Sigma field | UDM field |
+| --- | --- |
+| `action` | `metadata.product_event_type` |
+| `actor` | `principal.user.userid` |
+| `actor_ip` | `principal.ip` |
+| `actor_location.country_code` | `principal.location.country_or_region` |
+| `user` | `target.user.userid` |
+| `org` | `target.administrative_domain` |
+| `repo` | `target.resource.name` |
+| `user_agent` | `network.http.user_agent` |
+| `oauth_application` | `principal.application` |
+| `hashed_token` | `network.session_id` |
+
+- **`action` is mapped for JSON logs**, which is what
+  [GitHub's audit log streaming](https://docs.github.com/en/enterprise-cloud@latest/admin/monitoring-activity-in-your-enterprise/reviewing-audit-logs-for-your-enterprise/streaming-the-audit-log-for-your-enterprise)
+  sends. For syslog, the page puts it in `security_result.summary`, so these rules don't find those events.
+- **`user` is the field of GitHub's log**, not the [grouped field](grouped-fields.md) `user`.
+- **There is no event type filter**, unless the rule sets its own `event_types`, because the page gives different event
+  types for different actions.
+- **Other fields are an error**, such as `business`. The page stores many of them in `additional.fields` or in labels
+  without saying under which key. Find the key in one of your events and
+  [map the field](custom-pipelines.md#map-a-field) yourself, or write the UDM field in the rule.

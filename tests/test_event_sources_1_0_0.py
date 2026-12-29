@@ -378,8 +378,25 @@ PROCESS_CREATION_MAPPING = {
 }
 
 
+# #127: the fields a rule with `product: github` maps besides those of its other groups.
+GITHUB_MAPPING = {
+    "action": "metadata.product_event_type",
+    "actor": "principal.user.userid",
+    "actor_ip": "principal.ip",
+    "actor_location.country_code": "principal.location.country_or_region",
+    "user": "target.user.userid",
+    "org": "target.administrative_domain",
+    "repo": "target.resource.name",
+    "user_agent": "network.http.user_agent",
+    "oauth_application": "principal.application",
+    "hashed_token": "network.session_id",
+}
+
+
 def expected_mapping(combination: Combination, mapping_before: dict[str, str]) -> dict[str, str]:
-    """The field mappings the combination must get, from those it would get without #69, #108 and #109."""
+    """The field mappings the combination must get, from those it would get without #69, #108, #109 and #127."""
+    if combination.product == "github":
+        mapping_before = {**mapping_before, **GITHUB_MAPPING}
     if requires_only_event_14(combination):
         return {**mapping_before, **RENAME_MAPPING}
     if is_image_load(combination):
@@ -454,6 +471,13 @@ def _combinations() -> list[Combination]:
         Combination(product="windows", service="security", event_ids=("4688",), shape="or_other"),
         Combination(service="sysmon", event_ids=("1",)),
     ]
+    # #127: a product with field mappings of its own, alone and with other names that choose a group.
+    combinations += [
+        Combination(product="github"),
+        Combination(product="github", category="process_creation"),
+        Combination(product="github", category="firewall"),
+        Combination(product="github", service="nginx"),
+    ]
     return list(dict.fromkeys(combinations))
 
 
@@ -514,7 +538,7 @@ EXPECTED_RENAME_ONLY = 11
 EXPECTED_IMAGE_LOAD = 7
 
 
-EXPECTED_COUNTS = {EXACT: 281, TYPES_ONLY: 278, NO_FILTER: 1045, TYPES_AND_MAPPINGS: 251, GOOGLE_TYPES: 138}
+EXPECTED_COUNTS = {EXACT: 285, TYPES_ONLY: 278, NO_FILTER: 1045, TYPES_AND_MAPPINGS: 251, GOOGLE_TYPES: 138}
 
 
 @pytest.mark.parametrize("name", sorted(MOVED_TO_CATEGORIES))

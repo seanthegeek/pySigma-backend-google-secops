@@ -1,0 +1,469 @@
+"""Rules that name a product: the condition on its log types (#114) and its field mappings (#127)."""
+
+import json
+import re
+from importlib import resources
+from pathlib import Path
+
+import pytest
+
+from sigma.collection import SigmaCollection
+from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaTransformationError
+from sigma.pipelines.secops import event_types, transformations
+from sigma.pipelines.secops.event_types import PRODUCT_LOG_TYPES
+from sigma.pipelines.secops.mappings import get_field_mappings
+from sigma.pipelines.secops.postprocessing import YaraLPostprocessingTransformation
+from sigma.pipelines.secops.validators import is_valid_udm_field
+from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline, QueryPostprocessingItem
+from sigma.processing.postprocessing import ReplaceQueryTransformation
+from sigma.processing.transformations import QueryExpressionPlaceholderTransformation
+from sigma.rule import SigmaRule
+from tests.correlation_helpers import (
+    NETWORK,
+    NETWORK_QUERY,
+    NETWORK_TYPES,
+    collection,
+    correlation,
+    expected_rule,
+    for_event,
+    new_backend,
+)
+
+PAGE = Path(__file__).resolve().parent.parent / "docs" / "products.md"
+UDM_SCHEMA = json.loads(
+    resources.files("sigma.pipelines.secops").joinpath("udm_field_schema.json").read_text(encoding="utf-8")
+)
+
+LOG = '$event1.metadata.log_type = "GITHUB"'
+ACTION = '$event1.metadata.product_event_type = "x" nocase'
+
+
+def _yaml(
+    detection: str = "{action: x}",
+    logsource: str = "product: github, service: audit",
+    extra: str = "",
+    condition: str = "sel",
+) -> str:
+    other = "  other: {repo: a/b}\n" if "other" in condition else ""
+    return (
+        f"title: Test rule\n{extra}logsource: {{{logsource}}}\n"
+        f"detection:\n  sel: {detection}\n{other}  condition: {condition}\n"
+    )
+
+
+def _search(yaml: str, prepend_metadata: bool = True) -> str:
+    [query] = new_backend(prepend_metadata=prepend_metadata).convert(SigmaCollection.from_yaml(yaml))
+    return query
+
+
+def _yara_l(yaml: str, prepend_metadata: bool = True) -> str:
+    [rule] = new_backend(prepend_metadata=prepend_metadata).convert(SigmaCollection.from_yaml(yaml), "yara_l")
+    return rule
+
+
+def _rule_with(*events: str) -> str:
+    """The whole YARA-L rule for _yaml()'s rule, from the lines of its events: section."""
+    lines = "\n".join(f"    {line}" for line in events)
+    return (
+        f'rule test_rule {{\n  meta:\n    rule_name = "Test rule"\n\n  events:\n{lines}\n\n'
+        "  condition:\n    $event1\n}"
+    )
+
+
+@pytest.fixture
+def two_log_types(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GitHub with two log types, which no product has yet. They aren't in sorted order in the table."""
+    monkeypatch.setattr(event_types, "PRODUCT_LOG_TYPES", {"github": ("GITHUB_B", "GITHUB_A")})
+
+
+# The field mappings
+
+
+@pytest.mark.parametrize(
+    ("field", "udm"),
+    [
+        ("action", "metadata.product_event_type"),
+        ("actor", "principal.user.userid"),
+        ("actor_location.country_code", "principal.location.country_or_region"),
+        ("user", "target.user.userid"),
+        ("org", "target.administrative_domain"),
+        ("repo", "target.resource.name"),
+        ("user_agent", "network.http.user_agent"),
+        ("oauth_application", "principal.application"),
+        ("hashed_token", "network.session_id"),
+    ],
+)
+def test_each_github_field(field: str, udm: str):
+    yaml = _yaml(f"{{{field}: x}}")
+    assert _search(yaml) == f'metadata.log_type = "GITHUB" AND {udm} = "x" nocase'
+    assert _yara_l(yaml) == _rule_with(LOG, f'$event1.{udm} = "x" nocase')
+
+
+def test_the_github_field_that_can_hold_several_values():
+    yaml = _yaml("{actor_ip: 192.0.2.1}")
+    assert _search(yaml) == 'metadata.log_type = "GITHUB" AND principal.ip = "192.0.2.1" nocase'
+    assert _yara_l(yaml) == _rule_with(LOG, 'any $event1.principal.ip = "192.0.2.1" nocase')
+
+
+@pytest.mark.parametrize(
+    ("detection", "condition", "query"),
+    [
+        ("{action: [org.a, org.b]}", "sel", r"FIELD = /^org\.a$|^org\.b$/ nocase"),
+        ("{action: org.a}", "not sel", 'FIELD != "org.a" nocase'),
+        ("{action|contains: org.}", "sel", r"FIELD = /org\./ nocase"),
+        ("{action|re: '^org.[ab]$'}", "sel", "FIELD = /^org.[ab]$/"),
+    ],
+)
+def test_value_shapes_on_a_github_field(detection: str, condition: str, query: str):
+    yaml = _yaml(detection, condition=condition)
+    assert _search(yaml) == 'metadata.log_type = "GITHUB" AND ' + query.replace("FIELD", "metadata.product_event_type")
+    assert _yara_l(yaml) == _rule_with(LOG, query.replace("FIELD", "$event1.metadata.product_event_type"))
+
+
+@pytest.mark.parametrize("field", ["user_id", "business", "operation_type"])
+def test_a_github_field_without_a_mapping_is_an_error(field: str):
+    with pytest.raises(SigmaTransformationError, match=f"^Field '{field}' isn't a UDM field"):
+        _search(_yaml(f"{{{field}: x}}"))
+
+
+@pytest.mark.parametrize("logsource", ["product: windows", "product: GitHub", "service: github", "category: github"])
+def test_only_product_github_has_its_mappings(logsource: str):
+    with pytest.raises(SigmaTransformationError, match="^Field 'action' isn't a UDM field"):
+        _search(_yaml(logsource=logsource))
+
+
+def test_user_is_the_grouped_field_in_other_rules():
+    assert _search(_yaml("{user: x}", "product: other")) == 'user = "x" nocase'
+
+
+@pytest.mark.parametrize("field", ["User", "AccountName", "grouped.user"])
+def test_a_second_conversion_maps_the_grouped_field_user(field: str):
+    # The first conversion makes `user` from these names, and in a GitHub rule that is also the name of GitHub's field.
+    rule = SigmaRule.from_yaml(_yaml(f"{{{field}: x}}"))
+    first = 'metadata.log_type = "GITHUB" AND user = "x" nocase'
+    second = 'metadata.log_type = "GITHUB" AND target.user.userid = "x" nocase'
+    assert new_backend().convert_rule(rule) == [first]
+    saved = rule.to_dict()
+    assert new_backend().convert_rule(rule) == [second]
+    assert new_backend().convert_rule(SigmaRule.from_dict(saved)) == [second]
+
+
+@pytest.fixture
+def overlapping_mappings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GitHub's group with a field of the process_creation group and one of the process group. It shares none now."""
+    mappings = get_field_mappings()
+    assert "Product" in mappings["process_creation"] and "CommandLine" in mappings["process"]
+    # A new table, because get_field_mappings() returns the one all conversions share.
+    changed = {**mappings, "github": {"Product": "target.resource.name", "CommandLine": "network.session_id"}}
+    monkeypatch.setattr(transformations, "get_field_mappings", lambda: changed)
+
+
+@pytest.mark.usefixtures("overlapping_mappings")
+@pytest.mark.parametrize(
+    ("logsource", "extra"),
+    [
+        # The groups come from the category.
+        ("product: github, category: process_creation", ""),
+        # The groups come from the rule's own event types.
+        ("product: github", "event_types: PROCESS_LAUNCH\n"),
+    ],
+)
+def test_the_products_group_wins_over_the_others(logsource: str, extra: str):
+    assert _search(_yaml("{Product: x, CommandLine: y, Image: z}", logsource, extra)) == (
+        'metadata.log_type = "GITHUB" AND metadata.event_type = "PROCESS_LAUNCH" AND '
+        'target.resource.name = "x" nocase AND network.session_id = "y" nocase AND '
+        'target.process.file.full_path = "z" nocase'
+    )
+
+
+def test_every_product_has_a_group_of_udm_fields():
+    mappings = get_field_mappings()
+    for product in PRODUCT_LOG_TYPES:
+        assert mappings[product]
+        assert [udm for udm in mappings[product].values() if not is_valid_udm_field(udm, UDM_SCHEMA)] == []
+
+
+# The condition on the log types
+
+
+@pytest.mark.parametrize(
+    "logsource",
+    [
+        "product: windows",
+        "product: windows, service: security",
+        "product: linux",
+        "product: macos",
+        "product: other",
+        "product: GitHub",
+        "product: github_enterprise",
+        "service: github",
+        "category: github",
+    ],
+)
+def test_other_rules_have_no_log_type_condition(logsource: str):
+    yaml = _yaml("{metadata.product_event_type: x}", logsource)
+    assert _search(yaml) == 'metadata.product_event_type = "x" nocase'
+    assert _yara_l(yaml) == _rule_with(ACTION)
+
+
+@pytest.mark.parametrize(
+    ("types", "search", "lines"),
+    [
+        ("", "", []),
+        (
+            "event_types: USER_LOGIN\n",
+            'metadata.event_type = "USER_LOGIN" AND ',
+            ['$event1.metadata.event_type = "USER_LOGIN"'],
+        ),
+        (
+            "event_types: [USER_LOGIN, STATUS_UPDATE]\n",
+            '(metadata.event_type = "STATUS_UPDATE" OR metadata.event_type = "USER_LOGIN") AND ',
+            ['($event1.metadata.event_type = "STATUS_UPDATE" OR $event1.metadata.event_type = "USER_LOGIN")'],
+        ),
+    ],
+)
+def test_one_log_type_with_the_rules_own_event_types(types: str, search: str, lines: list[str]):
+    yaml = _yaml(extra=types)
+    query = 'metadata.product_event_type = "x" nocase'
+    assert _search(yaml) == f'metadata.log_type = "GITHUB" AND {search}{query}'
+    assert _yara_l(yaml) == _rule_with(LOG, *lines, ACTION)
+    # The mappings stay without the two conditions.
+    assert _search(yaml, prepend_metadata=False) == query
+    assert _yara_l(yaml, prepend_metadata=False) == _rule_with(ACTION)
+
+
+@pytest.mark.usefixtures("two_log_types")
+def test_several_log_types_are_in_parentheses():
+    names = 'metadata.log_type = "GITHUB_A" OR metadata.log_type = "GITHUB_B"'
+    line = '($event1.metadata.log_type = "GITHUB_A" OR $event1.metadata.log_type = "GITHUB_B")'
+    query = 'metadata.product_event_type = "x" nocase'
+    assert _search(_yaml()) == f"({names}) AND {query}"
+    assert _yara_l(_yaml()) == _rule_with(line, ACTION)
+    login = _yaml(extra="event_types: USER_LOGIN\n")
+    assert _search(login) == f'({names}) AND metadata.event_type = "USER_LOGIN" AND {query}'
+    assert _yara_l(login) == _rule_with(line, '$event1.metadata.event_type = "USER_LOGIN"', ACTION)
+
+
+def test_a_query_with_an_or_keeps_its_parentheses():
+    yaml = _yaml(condition="sel or other")
+    assert _search(yaml) == (
+        'metadata.log_type = "GITHUB" AND '
+        '(metadata.product_event_type = "x" nocase OR target.resource.name = "a/b" nocase)'
+    )
+    assert _yara_l(yaml) == _rule_with(LOG, f'({ACTION} OR $event1.target.resource.name = "a/b" nocase)')
+
+
+@pytest.mark.parametrize("extra", ["", "event_types: USER_LOGIN\n"])
+def test_a_saved_rule_converts_to_the_same_query(extra: str):
+    rule = SigmaRule.from_yaml(_yaml("{action: x, user: y}", extra=extra))
+    [query] = new_backend().convert_rule(rule)
+    types = 'metadata.event_type = "USER_LOGIN" AND ' if extra else ""
+    assert query == (
+        f'metadata.log_type = "GITHUB" AND {types}'
+        'metadata.product_event_type = "x" nocase AND target.user.userid = "y" nocase'
+    )
+    saved = rule.to_dict()
+    # Nothing about the log type is stored on the rule.
+    assert "GITHUB" not in json.dumps(saved)
+    assert new_backend().convert_rule(SigmaRule.from_dict(saved)) == [query]
+
+
+@pytest.mark.parametrize("name", ["github", 'GITHUB" OR a = "b', "GITHUB\n", ""])
+def test_a_log_type_that_isnt_a_plain_name_is_refused(name: str, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(event_types, "PRODUCT_LOG_TYPES", {"github": (name,)})
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        _search(_yaml())
+    assert str(excinfo.value) == f"Invalid SecOps log type: {name!r}"
+
+
+def test_a_data_table_exclusion_with_a_log_type():
+    lookup = QueryExpressionPlaceholderTransformation(expression="{field} in %{id}", mapping={"known": "lists.known"})
+    backend = new_backend(ProcessingPipeline([ProcessingItem(lookup)]))
+    yaml = _yaml("{action: x}", condition="sel and not known").replace(
+        "  condition:", "  known: {actor_ip|expand: '%known%'}\n  condition:"
+    )
+    assert backend.convert(SigmaCollection.from_yaml(yaml), "yara_l") == [
+        'rule test_rule {\n  meta:\n    rule_name = "Test rule"\n\n'
+        f"  events:\n    {LOG}\n    {ACTION}\n"
+        "    $event_id = $event1.metadata.id\n    $listed = $event1.principal.ip\n    $listed = %lists.known\n\n"
+        "  match:\n    $event_id over 5m\n\n  condition:\n    $event1 and #lists = 0\n}"
+    ]
+
+
+# Correlation rules
+
+GITHUB = _yaml(extra="name: github\n")
+GITHUB_REPO = _yaml("{repo: a/b}", extra="name: repo\nevent_types: USER_LOGIN\n")
+REPO = '$event1.target.resource.name = "a/b" nocase'
+LOGIN = '$event1.metadata.event_type = "USER_LOGIN"'
+GROUP = "$group_principal_ip = $event1.principal.ip"
+
+
+def _correlated(*rules: str, prepend_metadata: bool = True) -> str:
+    [rule] = new_backend(prepend_metadata=prepend_metadata).convert(collection(*rules), "yara_l")
+    return rule
+
+
+def test_a_correlation_of_one_github_rule():
+    rules = (GITHUB, correlation(rules="[github]"))
+    assert _correlated(*rules) == expected_rule([LOG, ACTION, GROUP], "#event1 >= 10")
+    assert _correlated(*rules, prepend_metadata=False) == expected_rule([ACTION, GROUP], "#event1 >= 10")
+
+
+def test_a_correlation_of_two_rules_of_one_product():
+    rules = (GITHUB, GITHUB_REPO, correlation(rules="[github, repo]"))
+    line = f"((({LOG}) AND ({ACTION})) OR (({LOG}) AND ({LOGIN}) AND ({REPO})))"
+    assert _correlated(*rules) == expected_rule([line, GROUP], "#event1 >= 10")
+    assert _correlated(*rules, prepend_metadata=False) == expected_rule(
+        [f"(({ACTION}) OR ({REPO}))", GROUP], "#event1 >= 10"
+    )
+
+
+def test_a_correlation_of_a_product_and_a_rule_without_one():
+    line = f"((({LOG}) AND ({ACTION})) OR (({NETWORK_TYPES}) AND ({NETWORK_QUERY})))"
+    assert _correlated(GITHUB, NETWORK, correlation(rules="[github, network]")) == expected_rule(
+        [line, GROUP], "#event1 >= 10"
+    )
+
+
+def test_a_correlation_of_two_products(monkeypatch: pytest.MonkeyPatch):
+    # Another product, which borrows GitHub's field mappings.
+    mappings = {**get_field_mappings(), "acme": get_field_mappings()["github"]}
+    monkeypatch.setattr("sigma.pipelines.secops.transformations.get_field_mappings", lambda: mappings)
+    monkeypatch.setattr(event_types, "PRODUCT_LOG_TYPES", {"github": ("GITHUB",), "acme": ("ACME_A", "ACME_B")})
+    acme = _yaml("{repo: a/b}", "product: acme", "name: acme\n")
+    acme_log = '$event1.metadata.log_type = "ACME_A" OR $event1.metadata.log_type = "ACME_B"'
+    assert _correlated(GITHUB, acme, correlation("temporal", "[github, acme]", condition="{gte: 2}")) == expected_rule(
+        [LOG, ACTION, GROUP, *for_event(2, f"({acme_log})", REPO, GROUP)], "$event1 and $event2"
+    )
+    line = f"((({LOG}) AND ({ACTION})) OR (({acme_log}) AND ({REPO})))"
+    assert _correlated(GITHUB, acme, correlation(rules="[github, acme]")) == expected_rule(
+        [line, GROUP], "#event1 >= 10"
+    )
+
+
+# Reading the YARA-L text again
+
+
+CONDITIONS_MESSAGE = (
+    "The text before the last blank line of the YARA-L query isn't exactly the log type and event type conditions that "
+    "the backend writes for this rule, so the query can't be put in the events: section"
+)
+
+
+def _read(text: str, logsource: str = "product: github") -> str:
+    """The rule the YARA-L step writes from text, for a rule whose own event type is USER_LOGIN."""
+    rule = SigmaRule.from_yaml(_yaml(logsource=logsource, extra="event_types: USER_LOGIN\n"))
+    return YaraLPostprocessingTransformation().apply(rule, text)
+
+
+def test_the_conditions_of_the_rule_are_read():
+    assert _read(f"{LOG}\n\n{LOGIN}\n\na = 1") == _rule_with(LOG, LOGIN, "(a = 1)")
+    assert _read(f"{LOGIN}\n\na = 1", "product: other") == _rule_with(LOGIN, "(a = 1)")
+    # prepend_metadata=False
+    assert _read("a = 1") == _rule_with("(a = 1)")
+
+
+@pytest.mark.parametrize(
+    "conditions",
+    [
+        [LOGIN, LOG],
+        [LOG, LOG],
+        [LOG, LOG, LOGIN],
+        [LOG, LOGIN, LOGIN],
+        [LOG, LOGIN, "b = 2"],
+        ["b = 2", LOG, LOGIN],
+        [LOG, "b = 2"],
+        [LOG, '$event1.metadata.product_name = "GITHUB"'],
+        ['$event1.metadata.log_type = "OKTA"', LOGIN],
+        [f'{LOG} OR $event1.metadata.log_type = "OKTA"', LOGIN],
+        [LOG, '$event1.metadata.event_type = "USER_LOGOUT"'],
+        [f"({LOG})", LOGIN],
+        [f"{LOG} nocase", LOGIN],
+        [LOG.replace("$event1", "$event2"), LOGIN],
+        # One of the two alone, which the backend doesn't write for this rule.
+        [LOG],
+        [LOGIN],
+        [""],
+    ],
+)
+def test_any_other_text_in_front_of_the_query_is_refused(conditions: list[str]):
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        _read("\n\n".join([*conditions, "a = 1"]))
+    assert str(excinfo.value) == CONDITIONS_MESSAGE
+
+
+def test_a_log_type_condition_is_refused_for_a_rule_without_a_listed_product():
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        _read(f"{LOG}\n\n{LOGIN}\n\na = 1", "product: other")
+    assert str(excinfo.value) == CONDITIONS_MESSAGE
+
+
+def test_a_step_that_changes_the_log_type_is_an_error_in_yara_l():
+    step = QueryPostprocessingItem(ReplaceQueryTransformation(pattern="GITHUB", replacement="OKTA"))
+    backend = new_backend(ProcessingPipeline(postprocessing_items=[step]))
+    # The step does change the condition: a search has the other log type.
+    assert backend.convert(SigmaCollection.from_yaml(_yaml())) == [
+        'metadata.log_type = "OKTA" AND metadata.product_event_type = "x" nocase'
+    ]
+    with pytest.raises(SigmaTransformationError) as excinfo:
+        backend.convert(SigmaCollection.from_yaml(_yaml()), "yara_l")
+    assert str(excinfo.value) == CONDITIONS_MESSAGE
+
+
+def test_text_of_a_rule_that_looks_like_a_condition_stays_in_the_query():
+    # A condition of the rule on the same field is part of its query line.
+    assert _yara_l(_yaml("{metadata.log_type: OKTA}")) == _rule_with(LOG, '$event1.metadata.log_type = "OKTA" nocase')
+    assert _yara_l(_yaml("{metadata.log_type: GITHUB}", "product: other")) == _rule_with(
+        '$event1.metadata.log_type = "GITHUB" nocase'
+    )
+    # A value stays inside its quotes.
+    assert _yara_l(_yaml(f"{{action: '{LOG}'}}")) == _rule_with(
+        LOG, r'$event1.metadata.product_event_type = "$event1.metadata.log_type = \"GITHUB\"" nocase'
+    )
+
+
+def test_a_value_with_a_blank_line_is_refused():
+    value = f"{LOG}\n\nx"
+    for logsource in ("product: github", "product: other"):
+        with pytest.raises(SigmaFeatureNotSupportedByBackendError) as excinfo:
+            _yara_l(_yaml(f"{{metadata.product_event_type: {json.dumps(value)}}}", logsource))
+        # The message starts with the value, in which the double quotes are escaped.
+        assert str(excinfo.value).endswith(
+            "\\n\\nx' contains the line break character U+000A, which the SecOps backend can't write into a query"
+        )
+
+
+# docs/products.md
+
+
+def _page_tables() -> list[tuple[str, list[tuple[str, ...]]]]:
+    """The tables of the page, each with the ## heading it is under, and its rows without the header."""
+    tables: list[tuple[str, list[tuple[str, ...]]]] = []
+    heading, previous = "", ""
+    for line in PAGE.read_text(encoding="utf-8").splitlines():
+        if line.startswith("## "):
+            heading = line[3:]
+        elif re.fullmatch(r"\|( -+ \|)+", line):
+            tables.append((heading, []))
+        elif line.startswith("|") and previous.startswith("|"):
+            tables[-1][1].append(tuple(cell.strip() for cell in line.strip("|").split("|")))
+        previous = line
+    return tables
+
+
+def test_the_tables_of_the_page_match_the_code():
+    products = [
+        (f"[{name}](#{name.lower()})", f"`product: {product}`", ", ".join(f"`{log}`" for log in logs))
+        for (product, logs), name in zip(PRODUCT_LOG_TYPES.items(), ["GitHub"], strict=True)
+    ]
+    github = [(f"`{sigma}`", f"`{udm}`") for sigma, udm in get_field_mappings()["github"].items()]
+    assert _page_tables() == [("Which products", products), ("GitHub", github)]
+
+
+def test_the_queries_of_the_page():
+    text = PAGE.read_text(encoding="utf-8")
+    yaml = _yaml("{action: org.disable_two_factor_requirement}")
+    assert f"```text\n{_search(yaml)}\n```" in text
+    events = _yara_l(yaml).split("  events:\n")[1].split("\n\n")[0]
+    assert f"```text\n{events}\n```" in text

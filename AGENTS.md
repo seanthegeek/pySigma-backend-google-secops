@@ -515,11 +515,15 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
 - **Design rule for pipelines (the maintainer's decision):** `secops_udm` stays generic. It maps each Sigma field to
   exactly one UDM field, and holds the mappings Google's parsers agree on. When a rule itself names the product that
   recorded the event (for example `product: okta`), that product's mappings go in `secops_udm`, which applies them by
-  itself (the maintainer's decision, 2026-12-28; only Sysmon's, for `product: windows` with `service: sysmon`, are
-  written so far). A separate pipeline is for products that differ where the rule doesn't name them, such as Sysmon or
-  an EDR behind `category: process_creation`. An operating system (`product: windows`) doesn't name the recording
-  product. So mappings that belong to one parser (fields that live in a map, such as `additional.fields[...]`, and
-  fields a parser fills differently, see
+  itself (the maintainer's decision, 2026-12-28; so far Sysmon's, for `product: windows` with `service: sysmon`, and
+  GitHub's). A rule that names a product such as GitHub also gets a condition on the product's log type in front of its
+  query ([#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)). Only products do (the
+  maintainer's decision): operating systems, Windows logs (Sysmon's included), Linux services and categories don't. A
+  product is added with a row in `PRODUCT_LOG_TYPES` (`event_types.py`), a field group of the same name in
+  `mappings.py`, and a table on `docs/products.md`. A separate pipeline is for products that differ where the rule
+  doesn't name them, such as Sysmon or an EDR behind `category: process_creation`. An operating system
+  (`product: windows`) doesn't name the recording product. So mappings that belong to one parser (fields that live in a
+  map, such as `additional.fields[...]`, and fields a parser fills differently, see
   [#109](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/109)) and that the rule doesn't name go in
   separate pipelines for that parser, as Sysmon's do in `secops_sysmon`. Where a rule may name the product or not, one
   function makes the steps for both pipelines (`sysmon_items`), so they can't differ. Users add such a pipeline with
@@ -528,8 +532,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   (`UNMAPPED_FIELD_REASONS` in `mappings.py`, #109). No Sigma field maps to a list of UDM fields by default, because
   pySigma turns a list into an OR of the alternatives in every rule that uses the field
   (`FieldMappingTransformationBase.apply_detection_item` in pySigma 2.4.1's `sigma/processing/transformations/base.py`
-  builds a `SigmaDetection` with `item_linking=ConditionOR`). A parser's pipeline is also where that parser's
-  `metadata.log_type` filter belongs ([#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)).
+  builds a `SigmaDetection` with `item_linking=ConditionOR`). A condition on `metadata.log_type`
+  for rules that don't name the product belongs in the user's own pipeline (`docs/custom-pipelines.md`).
   One exception, also the maintainer's decision: in YARA-L the backend writes a grouped alias (`hash`, `user` and the
   others) as an OR of its member fields. The alias is Google's own and that OR is what it means in UDM search (#55, U2);
   a rule has no field for it (#145). This is how the backend writes an alias, not a mapping choice. The default format
@@ -548,9 +552,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      that a step of the backend's or the caller's pipelines left after `secops_udm` (one left by a step added after it
      in an output format pipeline isn't covered). That is too late for the values `secops_udm` converts itself, such as
      integrity levels and hash prefixes: a step that empties part of one must come before `secops_udm`;
-  2. records whether the event-type filter is written (`SetPrependMetadataTransformation`): the backend option
-     `prepend_metadata` if given, else a state an earlier step set, else the pipeline's argument. It is the only
-     place that decides this; the postprocessing step and the correlation code read the state it sets;
+  2. records whether the metadata conditions (log types and event types) are written
+     (`SetPrependMetadataTransformation`): the backend option `prepend_metadata` if given, else a state an earlier step
+     set, else the pipeline's argument. It is the only place that decides this; the postprocessing step and the
+     correlation code read the state it sets;
   3. sets the event types, from the log source and, for `product: windows` with `service: sysmon` or one of the
      channels in `CHANNEL_PROVIDERS` (Security, System, Application, PowerShell and four others), the event IDs the
      rule's condition requires (looked up under the provider the rule pins in `Provider_Name`, or else the channel's
@@ -631,21 +636,26 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      removes an `IMPHASH=` or `IMPHASH|` prefix, rejects a prefix naming MD5, SHA1, SHA256 or SHA512 (and any unknown
      `ALGO=`), and never moves or splits the item.
 
-  When `prepend_metadata` is true (the default), a postprocessing step adds `metadata.event_type = ...` in front of
-  each query, joined to it with AND: `metadata.event_type = "PROCESS_LAUNCH" AND <query>`. Several event types are
-  joined with OR in parentheses, and the query is put in parentheses unless the backend recorded that its text has
-  no OR outside them (#102). When a rule has no event types (for example, an unmapped log source), it adds nothing,
-  so the output equals the `prepend_metadata=False` output.
+  When `prepend_metadata` is true (the default), a postprocessing step adds the metadata conditions in front of each
+  query, joined to it with AND: first `metadata.log_type = ...` when the rule names a product in `PRODUCT_LOG_TYPES`
+  (#114), then `metadata.event_type = ...` when it has event types, as in
+  `metadata.event_type = "PROCESS_LAUNCH" AND <query>`. Several names in one condition are joined with OR in
+  parentheses, and the query is put in parentheses unless the backend recorded that its text has no OR outside them
+  (#102). When a rule has neither (for example, an unmapped log source), it adds nothing, so the output equals the
+  `prepend_metadata=False` output.
 - `sigma/pipelines/secops/yara_l.py`: the YARA-L output pipeline. It prefixes fields with `$event1.`, and
   `YaraLPostprocessingTransformation` wraps the query in the rule template.
 - `sigma/pipelines/secops/`:
   - `transformations.py`: the pipeline's transformations, among them `DropEmptyTextTransformation`, which removes
     empty text parts from string values (also inside `|windash` and `|base64offset` expansions) and keeps the value's
     type and recorded hash algorithm, and `StarToExistsTransformation`, which replaces `*` alone with `|exists: true`;
-  - `postprocessing.py`: the `metadata.event_type` prefix and the YARA-L rule: the rule name built by `_rule_name`,
+  - `postprocessing.py`: the metadata conditions in front of the query, which only `metadata_conditions` writes, for
+    ordinary rules in both formats and for the base rules of a correlation rule. It reads the log types from the rule's
+    log source each time and stores nothing on the rule. Also the YARA-L rule: the rule name built by `_rule_name`,
     the `meta:` block, each line written by `_meta_line`, and the sections after it, laid out by `yara_l_sections.py`.
-    `_grouped_predicates` splits the event-type condition from the query, rejecting a third part or a first part that
-    isn't an event-type condition, and hands both to `event_lines`. The query after the default format's prefix is put
+    `_grouped_predicates` splits the metadata conditions from the query, rejecting any text in front of the query that
+    isn't exactly what `metadata_conditions` writes for this rule, and hands both to `event_lines`. The query after the
+    default format's prefix is put
     in parentheses unless its exact text is recorded by the backend (`grouping.py`), as in `events:`. The `meta:` keys
     are, in this order (the Sigma specification's section order, except that `tags`, `severity`, `tactic` and
     `technique` stay together):
@@ -674,8 +684,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     lower case, `related` is `<id> (<type>)` pairs, `taxonomy` is left out when it is `sigma` (pySigma gives a rule
     with none that value), `modified` is written like `date`, and a key that holds several values (`reference`,
     `tags`, `tactic`, `technique`, `fields`, `false_positives`, `scope`) joins them with `", "`. `logsource` and
-    `detection` aren't written under a key: the log source becomes the event types and the detection becomes
-    `events:` (#114 covers how the output expresses the log source). `custom_attributes` aren't written, because a
+    `detection` aren't written under a key: the log source becomes the metadata conditions and the detection becomes
+    the rest of `events:`. `custom_attributes` aren't written, because a
     rule could then choose meta keys, and the other `SigmaRule` fields (`source`, `errors`, `policy`,
     `applied_processing_items`) aren't metadata. `tests/test_yara_l_meta_layout.py` lists every `SigmaRule` field as
     written under a key or not written for a stated reason, so a field a later pySigma adds fails the test.
@@ -698,15 +708,17 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     table exclusion (#195) it is the only writer of the join (`exclusion_lines`), its `match:` line
     (`exclusion_match_line`) and its `condition:` line (`exclusion_condition`), and `exclusion_is_written` says whether
     a finished rule has them. A line of
-    `events:` is put in parentheses unless it can't have an OR outside them (#40, #102): the event-type line has none
-    when it is a single event type
+    `events:` is put in parentheses unless it can't have an OR outside them (#40, #102): the line of a metadata
+    condition has none when it has a single name
     and keeps them for several; the query has none only when its exact text is recorded by the backend
     (`grouping.py`), so a query that a callback, a query template or another postprocessing step changed keeps them,
-    and so does every query when the steps run without this backend. `event_lines` rejects an empty line or one with
-    a line break. The `$event1.` prefix inside the query isn't written here: it comes from the yara_l pipeline
-    (`PrependEventVariableTransformation`, and `PrependMetadataPostprocessingTransformation` for the event-type
-    condition), and `EVENT_VARIABLE_PREFIX` in `field_types.py` holds the same text. `MAX_RULE_CHARACTERS` is the
-    longest rule SecOps accepts, which the backend checks. It imports nothing from the backend;
+    and so does every query when the steps run without this backend. `event_lines` and
+    `alternatives_line` reject an empty query, one with a line break, and conditions that `are_metadata_conditions`
+    doesn't accept: at most one on each field of `METADATA_FIELDS`, in that order. The `$event1.` prefix inside the
+    query isn't written here: it comes from the yara_l pipeline (`PrependEventVariableTransformation`, and
+    `PrependMetadataPostprocessingTransformation` for the metadata conditions), and `EVENT_VARIABLE_PREFIX` in
+    `field_types.py` holds the same text. `MAX_RULE_CHARACTERS` is the longest rule SecOps accepts, which the backend
+    checks. It imports nothing from the backend;
   - `quoting.py`: `quoted_string`, which writes text between double quotes for both the backend and the YARA-L
     `meta:` block, and `LINE_BREAK_CHARS`. It imports nothing from the backend, so the pipeline modules can use it;
   - `grouping.py`: the record of query texts the backend proved have no OR outside parentheses (#102): the name of
@@ -738,7 +750,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - `mappings.py`: field mappings, `sysmon_registry_event_types`, `integrity_level_rids` (the integrity level
     names and SIDs, with the numbers they stand for) and `dns_record_types` (DNS record type names and numbers, read
     from `dns_record_types.json`);
-  - `event_types.py`: two separate decisions. `resolve_event_types` chooses the `metadata.event_type` filter from
+  - `event_types.py`: three separate decisions. `resolve_event_types` chooses the `metadata.event_type` filter from
     tables that follow Google's WINDOWS_SYSMON and WINEVTLOG parser pages (`CHANNEL_PROVIDERS` lists the Windows
     channels and their default providers, and `_winevtlog_provider` chooses the provider). `resolve_field_groups`
     chooses the field-mapping groups from 1.0.0's tables, with the changes that the module's docstring lists, so the
@@ -747,7 +759,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `event_types` value replaces both; `SetRuleEventSourceTransformation` in `transformations.py` handles that value.
     A [registry rename](docs/field-mappings.md#registry-renames) rule gets `registry_rename` in front,
     an [image load](docs/field-mappings.md#image-loads) rule `image_load` (#109), and a
-    [process creation](docs/field-mappings.md#process-creation) rule `process_creation` (#108);
+    [process creation](docs/field-mappings.md#process-creation) rule `process_creation` (#108). `log_types` reads the
+    log types of the rule's product from `PRODUCT_LOG_TYPES`, the only place that says which products have a source
+    condition (#114). A rule that names one of them, with its exact name, also gets the product's field group in front
+    of all others (#127), whatever its own `event_types`. `tests/test_products.py` compares both tables with
+    `docs/products.md`;
   - `utils.py`: `get_rule_detection_fields`;
   - `field_types.py`: `udm_field_type()`, which finds a UDM field's type (string, number, enum, and so on) in the
     schema, and the `$event1.` prefix helper; `validators.py` uses it to check field names. `value_type()` and
@@ -1124,7 +1140,8 @@ third. Read the detail page, not only an overview, because overviews leave out e
   `docs/field-values/`.
 - **Tests that read the pages:** `tests/test_event_types_pages.py` compares the tables in `docs/event-types.md` and
   `docs/field-mappings.md` with the tables in `event_types.py`; `test_page_tables_match_the_code` reads every table
-  on those two pages, so any other table added to them fails it. `tests/test_doc_links.py` checks that the inline
+  on those two pages, so any other table added to them fails it. `tests/test_products.py` does the same for
+  `docs/products.md`. `tests/test_doc_links.py` checks that the inline
   links and `#anchor`s it reads in the README and `docs/` resolve, that the README has no relative links, that
   links to this repository's files use `blob/main`, and that each `docs/` page is linked (see below). It reads inline
   links and images, an image inside a link, and links to this repository in the forms it accepts. It reports as
@@ -1446,11 +1463,11 @@ These rules come from bugs that reviews found in this package.
   Python's `re`. A pattern that engine can't compile, or that can't be encoded as UTF-8 (a lone surrogate), raises
   `SigmaFeatureNotSupportedByBackendError`. Elsewhere the package's own regexes have fixed patterns:
   `_LEADING_VARIABLE`, `_VARIABLE`, `_LOOKUP_EXPRESSION` and `_LOOKUP_NAME` in `sigma/backends/secops/secops.py`,
-  `_PLAIN_FIELD_NAME` and `_ESCAPED_CHAR` in `sigma/pipelines/secops/field_types.py`, `_EVENT_TYPE_NAME`,
+  `_PLAIN_FIELD_NAME` and `_ESCAPED_CHAR` in `sigma/pipelines/secops/field_types.py`, `_METADATA_NAME`,
   `_RULE_NAME_OTHER_CHARS`, `_ATTACK_TECHNIQUE`, `_NAMED_FIELD` and `_NAMED_LIST` in
   `sigma/pipelines/secops/postprocessing.py`, `_EVENT_VARIABLE`, `_VARIABLE_NAME`, `_VARIABLE_NAME_OTHER_CHARS`,
   `_TIMESPAN`, `_TABLE_NAME`, `_COLUMN_NAME`, `_LITERAL`, `_ANY_VARIABLE`, the match window that `match_line`
-  checks and the event-type condition that `is_event_type_condition` builds from an event variable in
+  checks and the metadata conditions that `_is_condition_on` builds from an event variable in
   `sigma/pipelines/secops/yara_l_sections.py`, `_PLAIN_NUMBER`, `_HEX_NUMBER`, `_HASH_PREFIX` and `_SHA512_DIGITS` in
   `sigma/pipelines/secops/transformations.py`, and `_INTEGER_TEXT` and `_DECIMAL_TEXT` in
   `sigma/backends/secops/secops.py`.
@@ -1571,6 +1588,11 @@ These rules come from bugs that reviews found in this package.
 - **Event types:** a rule's own top-level `event_types` value, and every event type the pipeline takes from its own
   tables, must be a name from the UDM `metadata.event_type` enum (`SetRuleEventSourceTransformation`), and
   `PrependMetadataPostprocessingTransformation` checks each name against `[A-Z0-9_]+` again before writing it.
+- **Log types:** a rule's `product` only chooses a row of `PRODUCT_LOG_TYPES`, and never reaches the query itself. The
+  names in the row get the same `[A-Z0-9_]+` check.
+- **Reading the metadata conditions again:** the YARA-L step gets the conditions and the query as one text, with a blank
+  line after each condition. It compares the text in front of the query with the conditions `metadata_conditions` writes
+  for the rule, so text of a rule can't pass as a condition, and a value can't hold a blank line (`LINE_BREAK_CHARS`).
 - **YARA-L rule names and `meta:` values** (`YaraLPostprocessingTransformation` in `postprocessing.py`):
   - `_meta_line` is the only code that writes a `meta:` value. It writes only a `str` (a value of any other type
     raises `SigmaTransformationError` naming the key, because `str()` of it would write a Python representation),

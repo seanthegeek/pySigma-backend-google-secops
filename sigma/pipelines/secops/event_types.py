@@ -1,6 +1,7 @@
-"""Which UDM event types a Sigma rule's query is filtered on, and which groups of field mappings it uses.
+"""Which UDM event types a Sigma rule's query is filtered on, which groups of field mappings it uses, and which log
+types it searches.
 
-These are two separate decisions, made by separate code from separate tables, so that a change to one can't change
+The first two are separate decisions, made by separate code from separate tables, so that a change to one can't change
 the other:
 
 - **The filter.** The pipeline writes `metadata.event_type = ...` in front of every query and joins it to the rest
@@ -29,19 +30,24 @@ the other:
   not services), #20 (event IDs inside a list of maps are read when the rule has no others), #68 and #69
   (`category: registry_rename` is known, and a registry rename rule gets the `registry_rename` group in front of its
   others; which rules those are is under "Registry renames" in `docs/field-mappings.md`), #109 (an image load
-  rule gets the `image_load` group in front of the `process` group) and #108 (a process creation rule gets the
-  `process_creation` group in front of the `process` group). The filter decision never removes field mappings.
+  rule gets the `image_load` group in front of the `process` group), #108 (a process creation rule gets the
+  `process_creation` group in front of the `process` group) and #127 (a rule that names a product in
+  `PRODUCT_LOG_TYPES` gets that product's group in front of all others). The filter decision never removes field
+  mappings.
   `tests/test_event_sources_1_0_0.py` checks both against a copy of 1.0.0's tables.
 
 `resolve_event_source` returns both. A rule's own top-level `event_types` value replaces them (see
-`SetRuleEventSourceTransformation` in `transformations.py`, which also puts `registry_rename`, `image_load` or
-`process_creation` in front for a registry rename, image load or process creation rule).
+`SetRuleEventSourceTransformation` in `transformations.py`, which also puts the groups of `add_front_groups` in front).
+
+The log types are a third decision, which nothing in a rule but `product` changes: `log_types` reads them from
+`PRODUCT_LOG_TYPES` for the `metadata.log_type = ...` condition (#114).
 """
 
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from importlib import resources
+from types import MappingProxyType
 
 from sigma.conditions import (
     ConditionAND,
@@ -49,6 +55,7 @@ from sigma.conditions import (
     ConditionNOT,
     ConditionOR,
 )
+from sigma.correlations import SigmaCorrelationRule
 from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaRule
 from sigma.types import NoPlainConversionMixin, SigmaNumber, SigmaString, SigmaType
 
@@ -332,6 +339,34 @@ def _load_winevtlog_event_types() -> dict[str, dict[str, frozenset[str]]]:
 # type the page names for the pair, including conditional types and a fallback type the parser uses when fields are
 # missing. Pairs the generator couldn't read cleanly are left out (the file's `skipped` list), so they get no filter.
 WINEVTLOG_EVENT_TYPES: dict[str, dict[str, frozenset[str]]] = _load_winevtlog_event_types()
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The log types: a rule that names a product searches only that product's logs.
+# ---------------------------------------------------------------------------------------------------------------------
+
+PRODUCT_LOG_TYPES: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        # "GitHub | SaaS Application | GITHUB"
+        "github": ("GITHUB",),
+    }
+)
+"""The SecOps log types of each Sigma product whose rules search only that product's logs (#114). This is the only place
+that says which products do. Each comment quotes the row of Google's list of default parsers as "Vendor / Product |
+Category | Log type" (https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/supported-default-parsers, read
+2026-12-28).
+
+A product here also needs a field group of the same name in `get_field_mappings()`, with the fields of its parser
+(`add_product_group`). Operating systems aren't here: `product: windows` or `linux` doesn't name the program that
+recorded the event."""
+
+
+def log_types(rule: SigmaRule | SigmaCorrelationRule) -> tuple[str, ...]:
+    """The log types a rule's query is limited to, or none. The product must be a name in `PRODUCT_LOG_TYPES`, letter
+    for letter. A correlation rule has no log source, so it has none of its own."""
+    if isinstance(rule, SigmaCorrelationRule) or rule.logsource.product is None:
+        return ()
+    return PRODUCT_LOG_TYPES.get(rule.logsource.product, ())
+
 
 # ---------------------------------------------------------------------------------------------------------------------
 # The field mappings: 1.0.0's choice, with the changes listed at the top of this module.
@@ -769,15 +804,26 @@ def add_process_creation_group(rule: SigmaRule, field_groups: tuple[str, ...]) -
     return field_groups
 
 
+def add_product_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
+    """Put the group of the rule's product in front of `field_groups` when the product is in `PRODUCT_LOG_TYPES` (#127).
+    The group has the product's name."""
+    product = rule.logsource.product
+    if product is not None and product in PRODUCT_LOG_TYPES:
+        return (product, *field_groups)
+    return field_groups
+
+
 def add_front_groups(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
-    """Add the groups that go in front of others: `registry_rename`, `image_load` and `process_creation`."""
-    return add_process_creation_group(rule, add_image_load_group(rule, add_registry_rename_group(rule, field_groups)))
+    """Add the groups that go in front of others: `registry_rename`, `image_load` and `process_creation`, and in front
+    of them all the group of the product the rule names."""
+    for add_group in (add_registry_rename_group, add_image_load_group, add_process_creation_group, add_product_group):
+        field_groups = add_group(rule, field_groups)
+    return field_groups
 
 
 def resolve_field_groups(rule: SigmaRule) -> tuple[str, ...]:
-    """Return the field groups for a rule's field mappings: those of `_log_source_field_groups`, with `registry_rename`,
-    `image_load` or `process_creation` in front for a registry rename, image load or process creation rule
-    (`add_front_groups`)."""
+    """Return the field groups for a rule's field mappings: those of `_log_source_field_groups`, with the groups of
+    `add_front_groups` in front."""
     return add_front_groups(rule, _log_source_field_groups(rule))
 
 
