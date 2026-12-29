@@ -51,7 +51,7 @@ pip install --force-reinstall --no-deps pysigma-backend-google-secops
 
 ## Installing into an existing environment
 
-Installing this package upgrades the environment's sigma-cli and pySigma, or adds them, which can break other pySigma
+The install command below upgrades the environment's sigma-cli and pySigma, or adds them, which can break other pySigma
 packages installed there, such as backends and pipelines. First save the list of installed packages, so you can
 undo the install:
 
