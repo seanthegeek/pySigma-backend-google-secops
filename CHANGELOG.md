@@ -797,6 +797,9 @@ by AttackIQ as `pysigma-backend-secops`.
 
 ### Added
 
+- A documentation page about
+  [writing your own pipeline](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/custom-pipelines.md): when
+  you need one, when it runs, and examples
 - Image load, driver load, process access, remote thread and file description fields convert
   ([#108](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/108)). 1.0.0 had no mapping for them.
   With `secops_udm` alone, `ImageLoaded`, `SourceImage` and `TargetImage` are mapped, and `Description`, `Product` and

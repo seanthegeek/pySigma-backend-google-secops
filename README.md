@@ -114,6 +114,7 @@ Details are in these pages:
 
 - [Installing into an existing environment](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/installation.md): install into an environment that already has other pySigma packages.
 - [Usage](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/usage.md): sigma-cli, Python scripts, output formats, the processing pipelines and their arguments.
+- [Writing your own pipeline](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/custom-pipelines.md): how and when to add field mappings, conditions and other steps of your own.
 - [Event types](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/event-types.md): how the `metadata.event_type` filter is chosen.
 - [Field mappings](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md): how the field mapping groups are chosen.
 - [Sysmon](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/sysmon.md): the `secops_sysmon` pipeline, for events recorded by Sysmon for Windows.

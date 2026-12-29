@@ -633,7 +633,7 @@ def _mapping() -> ProcessingPipeline:
     # A key may hold a "|" here. In a rule's detection pySigma reads what follows it as a modifier.
     return ProcessingPipeline.from_yaml("""
 name: My parser
-priority: 10
+priority: 5
 transformations:
   - type: field_name_mapping
     mapping:

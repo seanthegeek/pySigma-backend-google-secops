@@ -351,6 +351,9 @@ Under `not`, or with `|neq`, it is written:
 
 ## Processing Pipelines
 
+To map more fields, limit queries to a log source or change values, add a pipeline of your own: see
+[Writing your own pipeline](custom-pipelines.md).
+
 The backend provides the following processing pipelines in `sigma.pipelines.secops`:
 
 - `secops_udm_pipeline`: Converts Sigma rules into Google SecOps UDM (Unified Data Model) compatible format.
