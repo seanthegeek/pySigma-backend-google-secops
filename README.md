@@ -19,8 +19,8 @@ It is published on PyPI as `pysigma-backend-google-secops`. The Python modules (
 ### Key Features
 
 - **Backend**: `sigma.backends.secops` with `SecOpsBackend` class
-- **Pipelines**: Provides `secops_udm_pipeline` for query tables and field renames, and `secops_sysmon_pipeline` for
-  events recorded by Sysmon for Windows
+- **Pipelines**: Provides `secops_udm_pipeline` for query tables and field renames, `secops_sysmon_pipeline` for
+  events recorded by Sysmon for Windows, and `secops_defender_pipeline` for those of Microsoft Defender for Endpoint
 - **Output**: Query strings in Google SecOps UDM (Unified Data Model) format and YARA-L 2.0 Detection Rules format
 
 ### Maintainer
@@ -89,6 +89,7 @@ Details are in these pages:
 - [Field mappings](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md): how the field mapping groups are chosen.
 - [Products](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/products.md): rules that name a product, such as GitHub: the log type they search and their field mappings.
 - [Sysmon](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/sysmon.md): the `secops_sysmon` pipeline, for events recorded by Sysmon for Windows.
+- [EDR pipelines](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/edr-pipelines.md): the `secops_defender` pipeline, for events recorded by Microsoft Defender for Endpoint.
 - [Field values](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-values.md): how the backend converts the values of particular Sigma fields, one section per field.
 - [Correlation rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/correlation-rules.md): converting Sigma correlation rules to YARA-L, and what is refused.
 - [Grouped fields](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/grouped-fields.md): grouped fields such as `hash` and `user`, and when the backend writes them as their member fields.

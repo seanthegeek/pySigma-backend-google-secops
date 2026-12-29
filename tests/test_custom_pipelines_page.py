@@ -8,7 +8,7 @@ import pytest
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaTransformationError
-from sigma.pipelines.secops import secops_sysmon_pipeline, secops_udm_pipeline
+from sigma.pipelines.secops import secops_defender_pipeline, secops_sysmon_pipeline, secops_udm_pipeline
 from sigma.processing.pipeline import ProcessingPipeline
 from sigma.processing.resolver import ProcessingPipelineResolver
 
@@ -121,7 +121,8 @@ def test_the_page_pipelines_also_work_in_yara_l(
 def test_every_pipeline_on_the_page_runs_before_this_packages_pipelines():
     priorities = re.findall(r"^priority: (\d+)$", _PAGE.read_text(encoding="utf-8"), re.M)
     assert priorities == ["5", "5", "5"]
-    assert (secops_sysmon_pipeline().priority, secops_udm_pipeline().priority) == (10, 20)
+    own = (secops_sysmon_pipeline(), secops_defender_pipeline(), secops_udm_pipeline())
+    assert [pipeline.priority for pipeline in own] == [10, 10, 20]
 
 
 def test_a_value_step_at_the_pages_priority_reaches_a_field_that_secops_sysmon_renames(tmp_path: Path):

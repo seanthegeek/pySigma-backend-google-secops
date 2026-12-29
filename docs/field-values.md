@@ -87,6 +87,9 @@ the UDM field written directly (`principal.process.integrity_level_rid`, for exa
 on any other numeric field ([Numeric and boolean fields](numeric-and-boolean-fields.md)). So `IntegrityLevel: High`
 gives `target.process.integrity_level_rid = 12288`.
 
+With the [`secops_defender` pipeline](edr-pipelines.md#stored-elsewhere), the field is a label that holds the name, and
+the value stays as the rule writes it.
+
 Google's [WINDOWS_SYSMON parser](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)
 page sets the field from the Sysmon `IntegrityLevel` value: "if the IntegrityLevel log field value matches the regular
 expression pattern (?i)(Untrusted) then, the target.process.integrity_level_rid UDM field is set to 0", and likewise for

@@ -64,6 +64,10 @@ can't work around them.
   field it fills in the rule, or map `CurrentDirectory` to it in a
   [processing pipeline of your own](custom-pipelines.md) that runs before `secops_udm`. A rule's `fields` list keeps
   an unmapped name as written.
+- **With the [`secops_defender` pipeline](edr-pipelines.md#refused-in-a-condition), many fields can't be used in a
+  condition**, such as `TargetObject` and `Details` in registry rules, `User`, `Initiated` and `QueryName`. Microsoft
+  Defender for Endpoint doesn't log them, or its events hold them in another form or in two fields. The mappings of the
+  other fields haven't been checked on real events.
 - **`Image` in a pipe rule needs the `secops_sysmon` pipeline to match Sysmon's events.** With `secops_udm` alone, a
   `category: pipe_created` rule has the `file` mappings, so its `Image` is `principal.process.file.full_path`. Google's
   [WINDOWS_SYSMON parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)

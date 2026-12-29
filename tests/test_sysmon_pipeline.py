@@ -17,7 +17,7 @@ import yaml
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaValueError
-from sigma.pipelines.secops import secops_sysmon_pipeline, secops_udm_pipeline
+from sigma.pipelines.secops import secops_defender_pipeline, secops_sysmon_pipeline, secops_udm_pipeline
 from sigma.pipelines.secops.errors import InvalidUDMFieldError
 from sigma.plugins import InstalledSigmaPlugins
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
@@ -385,10 +385,14 @@ def test_a_rule_that_names_sysmon_is_the_same_with_and_without_the_pipeline(outp
         )
 
 
-def test_sigma_cli_finds_both_pipelines():
+def test_sigma_cli_finds_every_pipeline():
     plugins = InstalledSigmaPlugins.autodiscover(include_backends=False, include_validators=False)
     found = {name: pipeline for name, pipeline in plugins.pipelines.items() if name.startswith("secops")}
-    assert found == {"secops_udm": secops_udm_pipeline, "secops_sysmon": secops_sysmon_pipeline}
+    assert found == {
+        "secops_udm": secops_udm_pipeline,
+        "secops_sysmon": secops_sysmon_pipeline,
+        "secops_defender": secops_defender_pipeline,
+    }
 
 
 def test_the_pipeline_itself():

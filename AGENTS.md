@@ -19,7 +19,7 @@ since 2025-11-28. These names are easy to mix up:
 | PyPI package (this fork) | `pysigma-backend-google-secops` |
 | PyPI package (AttackIQ's) | `pysigma-backend-secops` |
 | Python modules (both packages) | `sigma.backends.secops`, `sigma.pipelines.secops` |
-| sigma-cli backend and pipelines | `-t secops`, `-p secops_udm`, `-p secops_sysmon` (this fork only) |
+| sigma-cli backend and pipelines | `-t secops`, `-p secops_udm`, `-p secops_sysmon` and `-p secops_defender` (this fork only) |
 
 Both PyPI packages install the same module files, so installing or uninstalling one changes the other. pySigma's
 plugin directory still maps `secops` to AttackIQ's package, so `sigma plugin install secops` installs the old package
@@ -505,11 +505,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     (`_OWN_STEPS`, recognized by identity), wherever they are in the three pipelines it combines
     (`_own_steps_copied`). `tests/test_output_format_pipelines.py` compares the combined pipeline with the one
     pySigma's method makes. A step that a caller or subclass supplies isn't copied, and neither is a condition someone
-    adds to one of this package's steps: everything that uses it shares it. The steps of `secops_udm_pipeline()` and
-    `secops_sysmon_pipeline()` aren't copied either, so each thread needs its own backend and its own pipelines. (The
-    Sysmon step also keeps the mapping of the rule it is working on.) A subclass that
-    overrides `init_processing_pipeline` must call `super()` (`SecOpsBackend`'s method), or its backends share this
-    package's steps and conversions in different threads can fail.
+    adds to one of this package's steps: everything that uses it shares it. The steps of `secops_udm_pipeline()`,
+    `secops_sysmon_pipeline()` and `secops_defender_pipeline()` aren't copied either, so each thread needs its own
+    backend and its own pipelines. (The Sysmon and EDR steps also keep the mapping of the rule they are working on.) A
+    subclass that overrides `init_processing_pipeline` must call `super()` (`SecOpsBackend`'s method), or its backends
+    share this package's steps and conversions in different threads can fail.
   - It does not add the SecOps pipeline by itself (`requires_pipeline = True`). Callers pass
     `secops_udm_pipeline()`, or `-p secops_udm` in sigma-cli.
 - **Design rule for pipelines (the maintainer's decision):** `secops_udm` stays generic. It maps each Sigma field to
@@ -526,21 +526,21 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   (`product: windows`) doesn't name the recording product. So mappings that belong to one parser (fields that live in a
   map, such as `additional.fields[...]`, and fields a parser fills differently, see
   [#109](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/109)) and that the rule doesn't name go in
-  separate pipelines for that parser, as Sysmon's do in `secops_sysmon`. Where a rule may name the product or not, one
-  function makes the steps for both pipelines (`sysmon_items`), so they can't differ. Users add such a pipeline with
-  sigma-cli's `-p` only for the products they ingest, as pySigma's Splunk backend does (`splunk_windows`, `splunk_cim`).
-  A Sigma field with no one UDM field, such as `CurrentDirectory`, is left unmapped and refused with the reason
-  (`UNMAPPED_FIELD_REASONS` in `mappings.py`, #109). No Sigma field maps to a list of UDM fields by default, because
-  pySigma turns a list into an OR of the alternatives in every rule that uses the field
-  (`FieldMappingTransformationBase.apply_detection_item` in pySigma 2.4.1's `sigma/processing/transformations/base.py`
-  builds a `SigmaDetection` with `item_linking=ConditionOR`). A condition on `metadata.log_type`
-  for rules that don't name the product belongs in the user's own pipeline (`docs/custom-pipelines.md`).
-  One exception, also the maintainer's decision: in YARA-L the backend writes a grouped alias (`hash`, `user` and the
-  others) as an OR of its member fields. The alias is Google's own and that OR is what it means in UDM search (#55, U2);
-  a rule has no field for it (#145). This is how the backend writes an alias, not a mapping choice. The default format
-  keeps the alias, except where no member may match or none may be set (#199). Another is `User` in Sysmon's events:
-  Google's parser stores the two parts of `DOMAIN\name` in two fields, so a condition on it is split between them
-  (#109).
+  separate pipelines for that parser, as Sysmon's do in `secops_sysmon` and those of EDR products in `edr.py`. Where a
+  rule may name the product or not, one function makes the steps for both pipelines (`sysmon_items`), so they can't
+  differ. Users add such a pipeline with sigma-cli's `-p` only for the products they ingest, as pySigma's Splunk backend
+  does (`splunk_windows`, `splunk_cim`). A Sigma field with no one UDM field, such as `CurrentDirectory`, is left
+  unmapped and refused with the reason (`UNMAPPED_FIELD_REASONS` in `mappings.py`, #109). No Sigma field maps to a list
+  of UDM fields by default, because pySigma turns a list into an OR of the alternatives in every rule that uses the
+  field (`FieldMappingTransformationBase.apply_detection_item` in pySigma 2.4.1's
+  `sigma/processing/transformations/base.py` builds a `SigmaDetection` with `item_linking=ConditionOR`). A condition on
+  `metadata.log_type` for rules that don't name the product belongs in the user's own pipeline
+  (`docs/custom-pipelines.md`). One exception, also the maintainer's decision: in YARA-L the backend writes a grouped
+  alias (`hash`, `user` and the others) as an OR of its member fields. The alias is Google's own and that OR is what it
+  means in UDM search (#55, U2); a rule has no field for it (#145). This is how the backend writes an alias, not a
+  mapping choice. The default format keeps the alias, except where no member may match or none may be set (#199).
+  Another is `User` in Sysmon's events: Google's parser stores the two parts of `DOMAIN\name` in two fields, so a
+  condition on it is split between them (#109).
 - `sigma/backends/secops/correlation.py`: reads and checks a correlation rule for the backend (`checked_correlation`,
   `check_reachable`, `grouping_field`, `check_comparable` and `counted_field`), and holds the messages for what can't
   be converted. It imports nothing from `secops.py`.
@@ -749,6 +749,21 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     - pySigma can't save a detection that mixes conditions and groups of conditions, so a rule in which `User` was
       split next to other fields can't be saved, as with a mixed `Hashes` list. Neither can some lists with `|all` or
       `|neq`, which become several groups joined with AND.
+  - `edr.py`: the pipelines of endpoint detection and response (EDR) products (#215), so far
+    `secops_defender_pipeline()` for Microsoft Defender for Endpoint. One step (`EdrFieldMappingTransformation`) does
+    the work for every product. Each product has one table (`EdrProduct`), which has only what differs from
+    `secops_udm`: `stored`, the fields that Google's page for its parser stores elsewhere, and `refused`, those that a
+    condition can't use, with the reason. Each row names the Sigma categories it is about and has the quote it rests on
+    in a comment, or says that the page has none. The step builds its mapping for each rule from the rows for the rule's
+    category, and changes nothing when it runs a second time.
+    - `IsEndpointRuleCondition` accepts a rule with one of the table's categories that doesn't say what recorded the
+      events: `names_recorder` (`event_types.py`) is true for a rule with any `service`, or with a product in
+      `PRODUCT_SOURCES`.
+    - A refused field is an error only in a condition, compared fields (`|fieldref`) included. In a rule's `fields` and
+      in a correlation rule it gets the name `secops_udm` gives it.
+    - A pipeline changes no event type filter and adds no log type condition.
+    - `tests/test_edr_pipelines.py` has its own list of the rows, so change both, and compares the tables on
+      `docs/edr-pipelines.md` with the code.
   - `mappings.py`: field mappings, `sysmon_registry_event_types`, `integrity_level_rids` (the integrity level
     names and SIDs, with the numbers they stand for) and `dns_record_types` (DNS record type names and numbers, read
     from `dns_record_types.json`);
@@ -1432,10 +1447,10 @@ These rules come from bugs that reviews found in this package.
 ### Public entry points
 
 - `SecOpsBackend.convert()` and `SecOpsBackend.convert_rule()`, with `secops_udm_pipeline()` applied, alone or after
-  `secops_sysmon_pipeline()` (`sigma/backends/secops/secops.py`, `sigma/pipelines/secops/secops.py`,
-  `sigma/pipelines/secops/sysmon.py`).
-- `sigma convert -t secops -p secops_udm <rule>` in sigma-cli, with or without `-p secops_sysmon`, in both output
-  formats.
+  `secops_sysmon_pipeline()` or `secops_defender_pipeline()` (`sigma/backends/secops/secops.py`,
+  `sigma/pipelines/secops/secops.py`, `sigma/pipelines/secops/sysmon.py`, `sigma/pipelines/secops/edr.py`).
+- `sigma convert -t secops -p secops_udm <rule>` in sigma-cli, with or without `-p secops_sysmon` or
+  `-p secops_defender`, in both output formats.
 
 ### Supported versions
 

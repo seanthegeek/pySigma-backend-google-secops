@@ -845,6 +845,13 @@ by AttackIQ as `pysigma-backend-secops`.
   (`-p secops_sysmon -p secops_udm`). For rules with `product: windows` and `service: sysmon`, `secops_udm` makes the
   same changes by itself. The mappings follow Google's parser page and haven't been checked on real Sysmon events. See
   [Sysmon](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/sysmon.md).
+- The `secops_defender` pipeline, for events recorded by Microsoft Defender for Endpoint
+  ([#215](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/215)). It maps the fields that Google's
+  parser for Defender stores in other places than `secops_udm` looks in, such as `Image` in process creations. A field
+  that Defender doesn't log, or logs in another form than Sigma rules expect, such as `TargetObject` in registry rules,
+  is an error that says why. Use it together with `secops_udm` (`-p secops_defender -p secops_udm`), and not with
+  `secops_sysmon`. The mappings follow Google's parser page and haven't been checked on real Defender events. See
+  [EDR pipelines](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/edr-pipelines.md).
 - `not` in front of a data table or reference list lookup, which a pipeline's `query_expression_placeholders` step
   writes for a `|expand` placeholder, is converted on a field that holds one value
   ([#119](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/119)). On a field that can hold several
