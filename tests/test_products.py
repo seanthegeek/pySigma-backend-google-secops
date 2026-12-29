@@ -825,8 +825,8 @@ _DEVICE_ID = (
     "DeviceDetail.deviceId in security_result.detection_fields"
 )
 _RESOURCE_NAME = (
-    f"The newest change log entries of {_PARSERS} put it in target.resource.attribute.labels without saying under "
-    "which key"
+    f"The latest change log entries about it for {_PARSERS} put it in target.resource.attribute.labels without saying "
+    "under which key"
 )
 _GROUP_OF_VALUES = (
     f"In the sign-in log it is a group of values, such as errorCode and failureReason, which {_PARSERS} store in "

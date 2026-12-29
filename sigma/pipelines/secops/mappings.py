@@ -148,8 +148,8 @@ PRODUCT_UNMAPPED_FIELD_REASONS: Mapping[tuple[str | None, str | None], Mapping[s
                     "DeviceDetail.deviceId",
                 ),
                 **_left_unmapped(
-                    f"The newest change log entries of {_SIGNIN_PARSERS} put it in target.resource.attribute.labels "
-                    "without saying under which key",
+                    f"The latest change log entries about it for {_SIGNIN_PARSERS} put it in "
+                    "target.resource.attribute.labels without saying under which key",
                     "ResourceDisplayName",
                 ),
                 **_left_unmapped(
@@ -523,7 +523,7 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             "action": "security_result.action_details",
             "cfgpath": 'additional.fields["cfgpath"]',  # cfgpath | additional.fields[cfgpath] |
         },
-        # For a rule with `product: okta` and `service: okta` (#121). Each comment quotes the row of the "UDM mapping
+        # For a rule with `product: okta` and `service: okta` (#123). Each comment quotes the row of the "UDM mapping
         # table" on Google's Okta page (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/okta,
         # last updated 2026-12-29, read 2026-12-29) as "Log Field | UDM Mapping | Logic", or of its change log
         # (https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/okta-changelog). Three mappings, which the
@@ -551,15 +551,16 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             # security_result.detection_fields.
             "securityContext.isProxy": "network.is_proxy",
         },
-        # For a rule with `product: azure` and `service: auditlogs`, Microsoft Entra ID's audit logs (#123). Each
+        # For a rule with `product: azure` and `service: auditlogs`, Microsoft Entra ID's audit logs (#121). Each
         # comment quotes the row of the "UDM mapping table" on Google's page
         # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/azure-ad-audit, last updated
         # 2026-12-29, read 2026-12-29) as "Log Field | UDM Mapping | Logic", or of its change log
         # (https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/azure-ad-audit-changelog).
         "entra_audit": {
             # SigmaHQ's rules write an activity's name, such as "Add member to role", in this field. The page stores the
-            # name in metadata.product_event_type (the rows below). The change log of 2025-10-08 puts a field called
-            # record.properties.message in metadata.description.
+            # name in metadata.product_event_type (the rows below). The page has "record_properties_message |
+            # metadata.description | Mapped when record_properties_message != ``", and its change log of 2025-10-08
+            # puts record.properties.message there.
             "properties.message": "metadata.product_event_type",
             "operationName": "metadata.product_event_type",  # operationName | metadata.product_event_type |
             "OperationName": "metadata.product_event_type",  # OperationName | metadata.product_event_type |
