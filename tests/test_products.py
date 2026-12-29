@@ -10,7 +10,6 @@ import pytest
 from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaTransformationError
 from sigma.pipelines.secops import event_types, transformations
-from sigma.pipelines.secops.event_types import PRODUCT_LOG_TYPES
 from sigma.pipelines.secops.mappings import get_field_mappings
 from sigma.pipelines.secops.postprocessing import YaraLPostprocessingTransformation
 from sigma.pipelines.secops.validators import is_valid_udm_field
@@ -70,10 +69,18 @@ def _rule_with(*events: str) -> str:
     )
 
 
+def _set_sources(monkeypatch: pytest.MonkeyPatch, **log_types_of: tuple[str, ...]) -> None:
+    """Replace the table with products that have these log types, for every service, and field groups of their names."""
+    sources = {
+        (product, None): event_types.ProductSource(product, log_types) for product, log_types in log_types_of.items()
+    }
+    monkeypatch.setattr(event_types, "PRODUCT_SOURCES", sources)
+
+
 @pytest.fixture
 def two_log_types(monkeypatch: pytest.MonkeyPatch) -> None:
     """GitHub with two log types, which no product has yet. They aren't in sorted order in the table."""
-    monkeypatch.setattr(event_types, "PRODUCT_LOG_TYPES", {"github": ("GITHUB_B", "GITHUB_A")})
+    _set_sources(monkeypatch, github=("GITHUB_B", "GITHUB_A"))
 
 
 # The field mappings
@@ -178,9 +185,9 @@ def test_the_products_group_wins_over_the_others(logsource: str, extra: str):
 
 def test_every_product_has_a_group_of_udm_fields():
     mappings = get_field_mappings()
-    for product in PRODUCT_LOG_TYPES:
-        assert mappings[product]
-        assert [udm for udm in mappings[product].values() if not is_valid_udm_field(udm, UDM_SCHEMA)] == []
+    for source in event_types.PRODUCT_SOURCES.values():
+        assert mappings[source.field_group]
+        assert [udm for udm in mappings[source.field_group].values() if not is_valid_udm_field(udm, UDM_SCHEMA)] == []
 
 
 # The condition on the log types
@@ -270,7 +277,7 @@ def test_a_saved_rule_converts_to_the_same_query(extra: str):
 
 @pytest.mark.parametrize("name", ["github", 'GITHUB" OR a = "b', "GITHUB\n", ""])
 def test_a_log_type_that_isnt_a_plain_name_is_refused(name: str, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(event_types, "PRODUCT_LOG_TYPES", {"github": (name,)})
+    _set_sources(monkeypatch, github=(name,))
     with pytest.raises(SigmaTransformationError) as excinfo:
         _search(_yaml())
     assert str(excinfo.value) == f"Invalid SecOps log type: {name!r}"
@@ -330,7 +337,7 @@ def test_a_correlation_of_two_products(monkeypatch: pytest.MonkeyPatch):
     # Another product, which borrows GitHub's field mappings.
     mappings = {**get_field_mappings(), "acme": get_field_mappings()["github"]}
     monkeypatch.setattr("sigma.pipelines.secops.transformations.get_field_mappings", lambda: mappings)
-    monkeypatch.setattr(event_types, "PRODUCT_LOG_TYPES", {"github": ("GITHUB",), "acme": ("ACME_A", "ACME_B")})
+    _set_sources(monkeypatch, github=("GITHUB",), acme=("ACME_A", "ACME_B"))
     acme = _yaml("{repo: a/b}", "product: acme", "name: acme\n")
     acme_log = '$event1.metadata.log_type = "ACME_A" OR $event1.metadata.log_type = "ACME_B"'
     assert _correlated(GITHUB, acme, correlation("temporal", "[github, acme]", condition="{gte: 2}")) == expected_rule(
@@ -453,12 +460,14 @@ def _page_tables() -> list[tuple[str, list[tuple[str, ...]]]]:
 
 
 def test_the_tables_of_the_page_match_the_code():
-    products = [
-        (f"[{name}](#{name.lower()})", f"`product: {product}`", ", ".join(f"`{log}`" for log in logs))
-        for (product, logs), name in zip(PRODUCT_LOG_TYPES.items(), ["GitHub"], strict=True)
-    ]
-    github = [(f"`{sigma}`", f"`{udm}`") for sigma, udm in get_field_mappings()["github"].items()]
-    assert _page_tables() == [("Which products", products), ("GitHub", github)]
+    names = ["GitHub", "OneLogin", "Duo", "FortiGate"]
+    products, sections = [], []
+    for ((product, service), source), name in zip(event_types.PRODUCT_SOURCES.items(), names, strict=True):
+        log_source = f"`product: {product}`" + (f", `service: {service}`" if service else "")
+        products.append((f"[{name}](#{name.lower()})", log_source, ", ".join(f"`{log}`" for log in source.log_types)))
+        mappings = get_field_mappings()[source.field_group].items()
+        sections.append((name, [(f"`{sigma}`", f"`{udm}`") for sigma, udm in mappings]))
+    assert _page_tables() == [("Which products", products), *sections]
 
 
 def test_the_queries_of_the_page():
@@ -467,3 +476,157 @@ def test_the_queries_of_the_page():
     assert f"```text\n{_search(yaml)}\n```" in text
     events = _yara_l(yaml).split("  events:\n")[1].split("\n\n")[0]
     assert f"```text\n{events}\n```" in text
+
+
+# OneLogin, Duo and FortiGate
+
+# For each log source: its logsource, its log type, and each Sigma field with its UDM field and whether that field can
+# hold several values.
+NEW_PRODUCTS = {
+    "onelogin": (
+        "product: onelogin, service: onelogin.events",
+        "ONELOGIN_SSO",
+        {"event_type_id": ("metadata.product_event_type", False)},
+    ),
+    "duo": (
+        "product: cisco, service: duo",
+        "DUO_AUTH",
+        {"event_type": ("metadata.product_event_type", False), "reason": ("security_result.summary", True)},
+    ),
+    "fortigate": (
+        "product: fortigate, service: event",
+        "FORTINET_FIREWALL",
+        {
+            "action": ("security_result.action_details", True),
+            "cfgpath": ('additional.fields["cfgpath"]', False),
+        },
+    ),
+}
+NEW_FIELDS = [(product, field) for product, (_, _, fields) in NEW_PRODUCTS.items() for field in fields]
+
+
+def _log_line(log_type: str, event: int = 1) -> str:
+    return f'$event{event}.metadata.log_type = "{log_type}"'
+
+
+@pytest.mark.parametrize(("product", "field"), NEW_FIELDS)
+@pytest.mark.parametrize(
+    ("modifier", "value", "condition", "query", "several"),
+    [
+        ("", "a", "sel", 'FIELD = "a" nocase', "any"),
+        ("", "[a.b, c]", "sel", r"FIELD = /^a\.b$|^c$/ nocase", "any"),
+        ("", "a", "not sel", 'FIELD != "a" nocase', "all"),
+        ("|contains", "a.b", "sel", r"FIELD = /a\.b/ nocase", "any"),
+        ("|re", "'^a[bc]$'", "sel", "FIELD = /^a[bc]$/", "any"),
+    ],
+)
+def test_each_field_of_the_new_products(
+    product: str, field: str, modifier: str, value: str, condition: str, query: str, several: str
+):
+    logsource, log_type, fields = NEW_PRODUCTS[product]
+    udm, repeated = fields[field]
+    yaml = _yaml(f"{{'{field}{modifier}': {value}}}", logsource, condition=condition)
+    # A search never writes `any`, which is what a bare name means there.
+    searched = f"all {udm}" if repeated and several == "all" else udm
+    assert _search(yaml) == f'metadata.log_type = "{log_type}" AND ' + query.replace("FIELD", searched)
+    name = f"{several} $event1.{udm}" if repeated else f"$event1.{udm}"
+    assert _yara_l(yaml) == _rule_with(_log_line(log_type), query.replace("FIELD", name))
+
+
+@pytest.mark.parametrize(
+    ("value", "query"),
+    [("532", 'FIELD = "532" nocase'), ("[532, 553]", "FIELD = /^532$|^553$/ nocase")],
+)
+def test_a_onelogin_event_type_id_number_is_written_as_text(value: str, query: str):
+    yaml = _yaml(f"{{event_type_id: {value}}}", NEW_PRODUCTS["onelogin"][0])
+    udm = "metadata.product_event_type"
+    assert _search(yaml) == 'metadata.log_type = "ONELOGIN_SSO" AND ' + query.replace("FIELD", udm)
+    assert _yara_l(yaml) == _rule_with(_log_line("ONELOGIN_SSO"), query.replace("FIELD", f"$event1.{udm}"))
+
+
+@pytest.mark.parametrize("product", NEW_PRODUCTS)
+def test_a_field_without_a_mapping_is_an_error(product: str):
+    logsource, log_type, fields = NEW_PRODUCTS[product]
+    # A mapped field converts, so the error below is for the unmapped one only.
+    [field] = list(fields)[:1]
+    assert _search(_yaml(f"{{{field}: x}}", logsource)).startswith(f'metadata.log_type = "{log_type}" AND ')
+    with pytest.raises(SigmaTransformationError, match="^Field 'nope' isn't a UDM field"):
+        _search(_yaml("{nope: x}", logsource))
+
+
+@pytest.mark.parametrize(
+    ("product", "log_source"),
+    [
+        ("cisco", "product: cisco"),
+        ("cisco", "product: cisco, service: aaa"),
+        ("cisco", "product: cisco, service: bgp"),
+        ("cisco", "product: cisco, service: ldp"),
+        ("cisco", "product: cisco, service: syslog"),
+        ("cisco", "product: cisco, service: other"),
+        ("cisco", "product: cisco, service: Duo"),
+        ("cisco", "product: Cisco, service: duo"),
+        ("cisco", "service: duo"),
+        ("onelogin", "product: onelogin"),
+        ("onelogin", "product: onelogin, service: other"),
+        ("onelogin", "service: onelogin.events"),
+        ("fortigate", "product: fortigate"),
+        ("fortigate", "product: fortigate, service: traffic"),
+        ("fortigate", "product: fortigate, service: Event"),
+        ("fortigate", "product: FortiGate, service: event"),
+    ],
+)
+def test_only_the_listed_service_gets_the_log_type_and_mappings(product: str, log_source: str):
+    name = "duo" if product == "cisco" else product
+    logsource, log_type, fields = NEW_PRODUCTS[name]
+    field, (udm, repeated) = next(iter(fields.items()))
+    listed = _yaml(f"{{{field}: x}}", logsource)
+    assert _search(listed) == f'metadata.log_type = "{log_type}" AND {udm} = "x" nocase'
+    other = _yaml("{metadata.product_event_type: x}", log_source)
+    assert _search(other) == 'metadata.product_event_type = "x" nocase'
+    assert _yara_l(other) == _rule_with(ACTION)
+    # `action`, `event_type` and the others aren't UDM fields, so without the mappings they are an error.
+    with pytest.raises(SigmaTransformationError, match=f"^Field '{field}' isn't a UDM field"):
+        _search(_yaml(f"{{{field}: x}}", log_source))
+
+
+@pytest.mark.parametrize("product", NEW_PRODUCTS)
+def test_a_new_product_with_the_rules_own_event_types(product: str):
+    logsource, log_type, fields = NEW_PRODUCTS[product]
+    field, (udm, repeated) = next(iter(fields.items()))
+    yaml = _yaml(f"{{{field}: x}}", logsource, "event_types: USER_LOGIN\n")
+    assert _search(yaml) == (
+        f'metadata.log_type = "{log_type}" AND metadata.event_type = "USER_LOGIN" AND {udm} = "x" nocase'
+    )
+    name = f"any $event1.{udm}" if repeated else f"$event1.{udm}"
+    assert _yara_l(yaml) == _rule_with(_log_line(log_type), LOGIN, f'{name} = "x" nocase')
+
+
+@pytest.mark.parametrize("product", NEW_PRODUCTS)
+def test_a_saved_rule_of_a_new_product_converts_to_the_same_query(product: str):
+    logsource, log_type, fields = NEW_PRODUCTS[product]
+    detection = ", ".join(f"{field}: x" for field in fields)
+    rule = SigmaRule.from_yaml(_yaml(f"{{{detection}}}", logsource))
+    conditions = " AND ".join(f'{udm} = "x" nocase' for udm, _ in fields.values())
+    query = f'metadata.log_type = "{log_type}" AND {conditions}'
+    assert new_backend().convert_rule(rule) == [query]
+    saved = rule.to_dict()
+    assert log_type not in json.dumps(saved)
+    assert new_backend().convert_rule(SigmaRule.from_dict(saved)) == [query]
+
+
+def test_a_correlation_of_two_of_the_new_products():
+    onelogin = _yaml("{event_type_id: 532}", NEW_PRODUCTS["onelogin"][0], "name: onelogin\n")
+    duo = _yaml("{reason: bypass_user}", NEW_PRODUCTS["duo"][0], "name: duo\n")
+    locked = '$event1.metadata.product_event_type = "532" nocase'
+    onelogin_log = _log_line("ONELOGIN_SSO")
+    bypass = 'any $event2.security_result.summary = "bypass_user" nocase'
+    assert _correlated(
+        onelogin, duo, correlation("temporal", "[onelogin, duo]", condition="{gte: 2}")
+    ) == expected_rule(
+        [onelogin_log, locked, GROUP, *for_event(2, _log_line("DUO_AUTH", 2), bypass, GROUP)], "$event1 and $event2"
+    )
+    either = bypass.replace("$event2", "$event1")
+    line = f"((({onelogin_log}) AND ({locked})) OR (({_log_line('DUO_AUTH')}) AND ({either})))"
+    assert _correlated(onelogin, duo, correlation(rules="[onelogin, duo]")) == expected_rule(
+        [line, GROUP], "#event1 >= 10"
+    )

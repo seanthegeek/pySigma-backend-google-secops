@@ -31,16 +31,16 @@ the other:
   (`category: registry_rename` is known, and a registry rename rule gets the `registry_rename` group in front of its
   others; which rules those are is under "Registry renames" in `docs/field-mappings.md`), #109 (an image load
   rule gets the `image_load` group in front of the `process` group), #108 (a process creation rule gets the
-  `process_creation` group in front of the `process` group) and #127 (a rule that names a product in
-  `PRODUCT_LOG_TYPES` gets that product's group in front of all others). The filter decision never removes field
+  `process_creation` group in front of the `process` group) and #127 (a rule whose log source is in
+  `PRODUCT_SOURCES` gets that product's group in front of all others). The filter decision never removes field
   mappings.
   `tests/test_event_sources_1_0_0.py` checks both against a copy of 1.0.0's tables.
 
 `resolve_event_source` returns both. A rule's own top-level `event_types` value replaces them (see
 `SetRuleEventSourceTransformation` in `transformations.py`, which also puts the groups of `add_front_groups` in front).
 
-The log types are a third decision, which nothing in a rule but `product` changes: `log_types` reads them from
-`PRODUCT_LOG_TYPES` for the `metadata.log_type = ...` condition (#114).
+The log types are a third decision, which nothing in a rule but `product` and `service` changes: `log_types` reads them
+from `PRODUCT_SOURCES` for the `metadata.log_type = ...` condition (#114).
 """
 
 import json
@@ -344,28 +344,50 @@ WINEVTLOG_EVENT_TYPES: dict[str, dict[str, frozenset[str]]] = _load_winevtlog_ev
 # The log types: a rule that names a product searches only that product's logs.
 # ---------------------------------------------------------------------------------------------------------------------
 
-PRODUCT_LOG_TYPES: Mapping[str, tuple[str, ...]] = MappingProxyType(
+
+@dataclass(frozen=True)
+class ProductSource:
+    """What a rule that names a product gets: the log types its query is limited to, and the field group with the
+    mappings of that product's parser, a key of `get_field_mappings()`."""
+
+    field_group: str
+    log_types: tuple[str, ...]
+
+
+PRODUCT_SOURCES: Mapping[tuple[str, str | None], ProductSource] = MappingProxyType(
     {
         # "GitHub | SaaS Application | GITHUB"
-        "github": ("GITHUB",),
+        ("github", None): ProductSource("github", ("GITHUB",)),
+        # "OneLogin | SSO | ONELOGIN_SSO"
+        ("onelogin", "onelogin.events"): ProductSource("onelogin", ("ONELOGIN_SSO",)),
+        # "Duo Auth | Authentication | DUO_AUTH"
+        ("cisco", "duo"): ProductSource("cisco_duo", ("DUO_AUTH",)),
+        # "FortiGate | FIREWALL | FORTINET_FIREWALL"
+        ("fortigate", "event"): ProductSource("fortigate", ("FORTINET_FIREWALL",)),
     }
 )
-"""The SecOps log types of each Sigma product whose rules search only that product's logs (#114). This is the only place
-that says which products do. Each comment quotes the row of Google's list of default parsers as "Vendor / Product |
-Category | Log type" (https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/supported-default-parsers, read
-2026-12-28).
+"""The log sources whose rules search only one product's logs (#114, #127), by Sigma product and service. A key with the
+service `None` covers every service of the product, and rules with no service. This is the only place that says which
+log sources do. Each comment quotes the row of Google's list of default parsers as "Vendor / Product | Category | Log
+type" (https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/supported-default-parsers, read 2026-12-28).
 
-A product here also needs a field group of the same name in `get_field_mappings()`, with the fields of its parser
-(`add_product_group`). Operating systems aren't here: `product: windows` or `linux` doesn't name the program that
-recorded the event."""
+The field group of each entry holds the fields of its parser (`add_product_group`). Operating systems aren't here:
+`product: windows` or `linux` doesn't name the program that recorded the event."""
+
+
+def product_source(rule: SigmaRule | SigmaCorrelationRule) -> ProductSource | None:
+    """The entry of `PRODUCT_SOURCES` for a rule's log source, or `None`. This is the only place that chooses one. The
+    product and service must be written letter for letter. A correlation rule has no log source, so it has none."""
+    if isinstance(rule, SigmaCorrelationRule) or rule.logsource.product is None:
+        return None
+    product = rule.logsource.product
+    return PRODUCT_SOURCES.get((product, rule.logsource.service)) or PRODUCT_SOURCES.get((product, None))
 
 
 def log_types(rule: SigmaRule | SigmaCorrelationRule) -> tuple[str, ...]:
-    """The log types a rule's query is limited to, or none. The product must be a name in `PRODUCT_LOG_TYPES`, letter
-    for letter. A correlation rule has no log source, so it has none of its own."""
-    if isinstance(rule, SigmaCorrelationRule) or rule.logsource.product is None:
-        return ()
-    return PRODUCT_LOG_TYPES.get(rule.logsource.product, ())
+    """The log types a rule's query is limited to, or none (see `product_source`)."""
+    source = product_source(rule)
+    return source.log_types if source else ()
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -805,17 +827,17 @@ def add_process_creation_group(rule: SigmaRule, field_groups: tuple[str, ...]) -
 
 
 def add_product_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
-    """Put the group of the rule's product in front of `field_groups` when the product is in `PRODUCT_LOG_TYPES` (#127).
-    The group has the product's name."""
-    product = rule.logsource.product
-    if product is not None and product in PRODUCT_LOG_TYPES:
-        return (product, *field_groups)
+    """Put the group of the rule's product in front of `field_groups` when `PRODUCT_SOURCES` has the rule's log source
+    (#127)."""
+    source = product_source(rule)
+    if source:
+        return (source.field_group, *field_groups)
     return field_groups
 
 
 def add_front_groups(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
     """Add the groups that go in front of others: `registry_rename`, `image_load` and `process_creation`, and in front
-    of them all the group of the product the rule names."""
+    of them all the group of the product the rule names (`add_product_group`)."""
     for add_group in (add_registry_rename_group, add_image_load_group, add_process_creation_group, add_product_group):
         field_groups = add_group(rule, field_groups)
     return field_groups

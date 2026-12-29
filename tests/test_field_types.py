@@ -412,6 +412,8 @@ REPEATED_PIPELINE_FIELDS = [
     "principal.user.email_addresses",
     "security_result.about.file.sha256",
     "security_result.about.user.email_addresses",
+    "security_result.action_details",
+    "security_result.summary",
     "src.asset.ip",
     "src.ip",
     "target.asset.ip",

@@ -332,6 +332,37 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             "oauth_application": "principal.application",  # oauth_application | principal.application |
             "hashed_token": "network.session_id",  # hashed_token | network.session_id |
         },
+        # For a rule with `product: onelogin` and `service: onelogin.events` (#132). The comment quotes the row of the
+        # "UDM mapping table" on Google's OneLogin page
+        # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/onelogin-sso, last updated 2026-12-21,
+        # read 2026-12-28) as "Log Field | UDM Mapping | Logic". Rules write the ID as a number, and the field holds
+        # text.
+        "onelogin": {
+            # event_type_id | metadata.product_event_type | Directly mapped, converted to string
+            "event_type_id": "metadata.product_event_type",
+        },
+        # For a rule with `product: cisco` and `service: duo`, Duo's authentication logs (#132). Each comment quotes the
+        # row of the "UDM mapping table" on Google's Duo page
+        # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/duo-auth, last updated 2026-12-21,
+        # read 2026-12-28) as "Log Field | UDM Mapping | Logic".
+        "cisco_duo": {
+            # event_type | metadata.product_event_type AND metadata.event_type | The value is mapped to
+            # metadata.product_event_type. [...]
+            "event_type": "metadata.product_event_type",
+            # reason | security_result.summary | If present, the value is mapped to the UDM.
+            "reason": "security_result.summary",
+        },
+        # For a rule with `product: fortigate` and `service: event` (#130). Each comment quotes the row of the "Field
+        # mapping reference: Fortinet_Firewall - Common Fields" table on Google's Fortinet page
+        # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/fortinet-firewall, last updated
+        # 2026-12-21, read 2026-12-28) as "Log field | UDM mapping | Logic". The page stores `utmaction` instead of
+        # `action` when `utmaction` says block and `action` says accept or close.
+        "fortigate": {
+            # action | security_result.action_details | [...] If the action log field value is not empty then, action
+            # log field is mapped to the security_result.action_details UDM field. [...]
+            "action": "security_result.action_details",
+            "cfgpath": 'additional.fields["cfgpath"]',  # cfgpath | additional.fields[cfgpath] |
+        },
     }
 
 

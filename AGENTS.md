@@ -515,13 +515,14 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
 - **Design rule for pipelines (the maintainer's decision):** `secops_udm` stays generic. It maps each Sigma field to
   exactly one UDM field, and holds the mappings Google's parsers agree on. When a rule itself names the product that
   recorded the event (for example `product: okta`), that product's mappings go in `secops_udm`, which applies them by
-  itself (the maintainer's decision, 2026-12-28; so far Sysmon's, for `product: windows` with `service: sysmon`, and
-  GitHub's). A rule that names a product such as GitHub also gets a condition on the product's log type in front of its
-  query ([#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)). Only products do (the
-  maintainer's decision): operating systems, Windows logs (Sysmon's included), Linux services and categories don't. A
-  product is added with a row in `PRODUCT_LOG_TYPES` (`event_types.py`), a field group of the same name in
-  `mappings.py`, and a table on `docs/products.md`. A separate pipeline is for products that differ where the rule
-  doesn't name them, such as Sysmon or an EDR behind `category: process_creation`. An operating system
+  itself (the maintainer's decision, 2026-12-28; so far Sysmon's, for `product: windows` with `service: sysmon`,
+  GitHub's, OneLogin's, Duo's and FortiGate's). A rule that names a product such as GitHub also gets a condition on the
+  product's log type in front of its query
+  ([#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)). Only products do (the maintainer's
+  decision): operating systems, Windows logs (Sysmon's included), Linux services and categories don't. A
+  product is added with a row in `PRODUCT_SOURCES` (`event_types.py`), keyed by product and service, the field group
+  the row names in `mappings.py`, and a table on `docs/products.md`. A separate pipeline is for products that differ
+  where the rule doesn't name them, such as Sysmon or an EDR behind `category: process_creation`. An operating system
   (`product: windows`) doesn't name the recording product. So mappings that belong to one parser (fields that live in a
   map, such as `additional.fields[...]`, and fields a parser fills differently, see
   [#109](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/109)) and that the rule doesn't name go in
@@ -567,7 +568,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      `image_load` group in front of `process` (`add_image_load_group`, #109; see
      [Image loads](docs/field-mappings.md#image-loads)). A process creation rule gets the `process_creation` group in
      front of `process` (`add_process_creation_group`, #108), which maps `Description`, `Product` and `Company`, so no
-     other rule gets them. The step stores the types in the
+     other rule gets them. A rule whose log source is in `PRODUCT_SOURCES` gets that product's group in front of all of
+     these (`add_product_group`, #127). The step stores the types in the
      rule's `event_types` custom attribute as a sorted list, and removes it when there are none (#189). `to_dict()`
      saves it, and converting the saved rule reads it as the rule's own value: a filter that came from event IDs
      would otherwise be lost, because the field mappings have renamed `EventID` by then;
@@ -637,7 +639,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      `ALGO=`), and never moves or splits the item.
 
   When `prepend_metadata` is true (the default), a postprocessing step adds the metadata conditions in front of each
-  query, joined to it with AND: first `metadata.log_type = ...` when the rule names a product in `PRODUCT_LOG_TYPES`
+  query, joined to it with AND: first `metadata.log_type = ...` when the rule's log source is in `PRODUCT_SOURCES`
   (#114), then `metadata.event_type = ...` when it has event types, as in
   `metadata.event_type = "PROCESS_LAUNCH" AND <query>`. Several names in one condition are joined with OR in
   parentheses, and the query is put in parentheses unless the backend recorded that its text has no OR outside them
@@ -759,11 +761,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `event_types` value replaces both; `SetRuleEventSourceTransformation` in `transformations.py` handles that value.
     A [registry rename](docs/field-mappings.md#registry-renames) rule gets `registry_rename` in front,
     an [image load](docs/field-mappings.md#image-loads) rule `image_load` (#109), and a
-    [process creation](docs/field-mappings.md#process-creation) rule `process_creation` (#108). `log_types` reads the
-    log types of the rule's product from `PRODUCT_LOG_TYPES`, the only place that says which products have a source
-    condition (#114). A rule that names one of them, with its exact name, also gets the product's field group in front
-    of all others (#127), whatever its own `event_types`. `tests/test_products.py` compares both tables with
-    `docs/products.md`;
+    [process creation](docs/field-mappings.md#process-creation) rule `process_creation` (#108).
+    `product_source` finds the rule's product and service in `PRODUCT_SOURCES`, the only place that says which log
+    sources have a source condition (#114), and `log_types` and `add_product_group` both use it. A rule in the table,
+    with its exact names, gets the log type condition and the field group in front of all others (#127), whatever its
+    own `event_types`. `tests/test_products.py` compares both tables with `docs/products.md`;
   - `utils.py`: `get_rule_detection_fields`;
   - `field_types.py`: `udm_field_type()`, which finds a UDM field's type (string, number, enum, and so on) in the
     schema, and the `$event1.` prefix helper; `validators.py` uses it to check field names. `value_type()` and
@@ -1588,7 +1590,7 @@ These rules come from bugs that reviews found in this package.
 - **Event types:** a rule's own top-level `event_types` value, and every event type the pipeline takes from its own
   tables, must be a name from the UDM `metadata.event_type` enum (`SetRuleEventSourceTransformation`), and
   `PrependMetadataPostprocessingTransformation` checks each name against `[A-Z0-9_]+` again before writing it.
-- **Log types:** a rule's `product` only chooses a row of `PRODUCT_LOG_TYPES`, and never reaches the query itself. The
+- **Log types:** a rule's `product` and `service` only choose a row of `PRODUCT_SOURCES`, and never reach the query. The
   names in the row get the same `[A-Z0-9_]+` check.
 - **Reading the metadata conditions again:** the YARA-L step gets the conditions and the query as one text, with a blank
   line after each condition. It compares the text in front of the query with the conditions `metadata_conditions` writes

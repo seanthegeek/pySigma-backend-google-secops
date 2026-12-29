@@ -810,6 +810,12 @@ by AttackIQ as `pysigma-backend-secops`.
   filter. Rules for operating systems, categories and services get no log type condition. The mappings follow Google's
   parser page. See
   [Products](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/products.md).
+- Rules for OneLogin, Cisco Duo and FortiGate search only that product's logs and have their fields mapped
+  ([#132](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/132),
+  [#130](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/130)): `product: onelogin` with
+  `service: onelogin.events` (`event_type_id`), `product: cisco` with `service: duo` (`event_type` and `reason`, Duo's
+  authentication logs only) and `product: fortigate` with `service: event` (`action` and `cfgpath`). The mappings follow
+  Google's parser pages and haven't been checked on real events.
 - Image load, driver load, process access, remote thread and file description fields convert
   ([#108](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/108)). 1.0.0 had no mapping for them.
   With `secops_udm` alone, `ImageLoaded`, `SourceImage` and `TargetImage` are mapped, and `Description`, `Product` and
