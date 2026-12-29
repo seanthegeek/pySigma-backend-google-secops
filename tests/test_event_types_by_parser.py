@@ -277,15 +277,15 @@ CASES = {
             '$event1.metadata.product_event_type = "12" nocase AND $event1.target.registry.registry_key = "k" nocase',
         ),
     ),
-    # Sysmon 1 (process mappings) and 3 (network mappings): merged in main's sorted order (#3), so CommandLine, which
-    # only the process mappings have, is mapped, and Image takes the network mapping, which wins. Same output as main.
+    # Sysmon 1 (process mappings) and 3 (network mappings): merged in main's sorted order (#3), so CommandLine and Image
+    # take the network mappings (#224), which win.
     "sysmon-1-3-commandline": (
         _rule(_windows_service("sysmon"), "    selection:\n        EventID: [1, 3]\n        CommandLine: x"),
         _expected(
             ["NETWORK_CONNECTION", "PROCESS_LAUNCH"],
-            'metadata.product_event_type = /^1$|^3$/ nocase AND target.process.command_line = "x" nocase',
+            'metadata.product_event_type = /^1$|^3$/ nocase AND principal.process.command_line = "x" nocase',
             "$event1.metadata.product_event_type = /^1$|^3$/ nocase"
-            ' AND $event1.target.process.command_line = "x" nocase',
+            ' AND $event1.principal.process.command_line = "x" nocase',
         ),
     ),
     "sysmon-1-3-image": (
@@ -675,7 +675,7 @@ def test_converting_one_parsed_rule_again_gives_the_same_output(name):
 # #32: the field mappings of one rule must not carry over to the next.
 RULE_A = _rule(_category("process_creation"), "    selection:\n        CommandLine|contains: x")
 RULE_B = _rule("{product: windows}", "    selection:\n        Image: foo.exe")
-RULE_FILE = _rule(_category("file_event"), "    selection:\n        CommandLine: foo.exe")
+RULE_FILE = _rule(_category("file_event"), "    selection:\n        ParentCommandLine: foo.exe")
 EXPECTED_A = _expected(
     ["PROCESS_LAUNCH"], "target.process.command_line = /x/ nocase", "$event1.target.process.command_line = /x/ nocase"
 )
@@ -701,13 +701,13 @@ def test_field_mappings_do_not_leak_between_convert_calls(output_format):
 
 @pytest.mark.parametrize("output_format", ["default", "yara_l"])
 def test_an_invalid_field_is_still_rejected_after_another_rule(output_format):
-    # CommandLine has no mapping for file events; a process_creation rule converted before it must not supply one.
+    # ParentCommandLine has no mapping for file events; a process_creation rule converted before it must not supply one.
     with pytest.raises(InvalidUDMFieldError) as excinfo:
         SecOpsBackend(secops_udm_pipeline()).convert(
             SigmaCollection.from_yaml(RULE_A + "---\n" + RULE_FILE), output_format
         )
-    assert (
-        str(excinfo.value) == "Field 'CommandLine' isn't a UDM field, and the secops_udm pipeline didn't map it to one"
+    assert str(excinfo.value) == (
+        "Field 'ParentCommandLine' isn't a UDM field, and the secops_udm pipeline didn't map it to one"
     )
 
 

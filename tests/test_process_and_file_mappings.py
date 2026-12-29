@@ -1,5 +1,5 @@
 """Where the program, the file and the file's name go in process, image load and file rules, and the refusal of
-CurrentDirectory (#109)."""
+CurrentDirectory (#109). Where `CommandLine` goes in file, network, registry and image load rules (#224)."""
 
 from typing import Any
 
@@ -27,6 +27,8 @@ IMAGE_LOAD = {"category": "image_load", "product": "windows"}
 FILE = {"category": "file_event", "product": "windows"}
 DRIVER = {"category": "driver_load", "product": "windows"}
 SYSMON = {"service": "sysmon", "product": "windows"}
+NETWORK = {"category": "network_connection", "product": "windows"}
+REGISTRY = {"category": "registry_set", "product": "windows"}
 UNKNOWN = {"product": "nosuch"}
 
 PROCESS_ORIGINAL = "target.process.file.exif_info.original_file"
@@ -34,6 +36,8 @@ FILE_ORIGINAL = "target.file.exif_info.original_file"
 TARGET_FILE = "target.file.full_path"
 PROGRAM = "principal.process.file.full_path"
 STARTED = "target.process.file.full_path"
+ACTING_COMMAND = "principal.process.command_line"
+STARTED_COMMAND = "target.process.command_line"
 
 WHY = (
     ": SecOps has no single field for a process's working directory, because Google's parsers store it in different "
@@ -81,6 +85,10 @@ ROWS = {
     "file TargetFilename": (FILE, "TargetFilename", TARGET_FILE),
     "file Image": (FILE, "Image", PROGRAM),
     "image load Image": (IMAGE_LOAD, "Image", PROGRAM),
+    "image load CommandLine": (IMAGE_LOAD, "CommandLine", ACTING_COMMAND),
+    "file CommandLine": (FILE, "CommandLine", ACTING_COMMAND),
+    "network CommandLine": (NETWORK, "CommandLine", ACTING_COMMAND),
+    "registry CommandLine": (REGISTRY, "CommandLine", ACTING_COMMAND),
 }
 
 # The modifier, the value, whether the condition is negated, and the query with {f} for the field.
@@ -137,7 +145,7 @@ def test_an_image_load_rule_keeps_the_process_mappings(output_format: str):
         "IntegrityLevel": "High",
     }
     assert _convert(_rules(IMAGE_LOAD, selection), output_format) == _expected(
-        f'{{e}}{PROGRAM} = "a" nocase AND {{e}}target.process.command_line = "b" nocase '
+        f'{{e}}{PROGRAM} = "a" nocase AND {{e}}{ACTING_COMMAND} = "b" nocase '
         'AND {e}target.user.userid = "u" nocase AND {e}target.process.pid = "1" nocase '
         f'AND {{e}}{PROGRAM} = "p" nocase AND {{e}}target.process.integrity_level_rid = 12288',
         output_format,
@@ -151,6 +159,14 @@ def test_an_image_load_rule_keeps_the_process_mappings(output_format: str):
         (DRIVER, {"Image": "a"}, f'{STARTED} = "a" nocase'),
         (DRIVER, {"OriginalFileName": "a"}, f'{PROCESS_ORIGINAL} = "a" nocase'),
         (PROCESS, {"Image": "a"}, f'{STARTED} = "a" nocase'),
+        (DRIVER, {"CommandLine": "a"}, f'{STARTED_COMMAND} = "a" nocase'),
+        (PROCESS, {"CommandLine": "a"}, f'{STARTED_COMMAND} = "a" nocase'),
+        ({"category": "process_access", "product": "windows"}, {"CommandLine": "a"}, f'{STARTED_COMMAND} = "a" nocase'),
+        (
+            {"category": "create_remote_thread", "product": "windows"},
+            {"CommandLine": "a"},
+            f'{STARTED_COMMAND} = "a" nocase',
+        ),
     ],
 )
 def test_other_process_group_rules(logsource: dict[str, str], selection: dict[str, str], query: str):
@@ -164,6 +180,104 @@ def test_a_rule_in_none_of_the_groups_has_only_the_common_mappings():
         _convert(_rules(UNKNOWN, {"OriginalFileName": "a"}), "default")
     assert str(error.value) == (
         "Field 'OriginalFileName' isn't a UDM field, and the secops_udm pipeline didn't map it to one"
+    )
+
+
+# --- The command line of the program that acted (#224) --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "category",
+    [
+        "image_load",
+        "network_connection",
+        "dns_query",
+        "dns",
+        "firewall",
+        "proxy",
+        "webserver",
+        "file_event",
+        "file_change",
+        "file_rename",
+        "file_delete",
+        "file_access",
+        "create_stream_hash",
+        "pipe_created",
+        "registry_add",
+        "registry_delete",
+        "registry_set",
+        "registry_event",
+        "registry_rename",
+    ],
+)
+def test_every_category_of_the_changed_groups(category: str):
+    logsource = {"category": category, "product": "windows"}
+    assert _convert(_rules(logsource, {"CommandLine": "a"}), "default") == f'{ACTING_COMMAND} = "a" nocase'
+
+
+@FORMATS
+@pytest.mark.parametrize(
+    "event_ids, command_line, program",
+    [([1, 11], ACTING_COMMAND, PROGRAM), ([1, 13], STARTED_COMMAND, STARTED)],
+    ids=["process and file", "process and registry"],
+)
+def test_a_command_line_where_two_groups_merge(
+    event_ids: list[int], command_line: str, program: str, output_format: str
+):
+    rules = _rules(SYSMON, {"EventID": event_ids, "CommandLine": "c", "Image": "i"})
+    first, second = event_ids
+    assert _convert(rules, output_format) == _expected(
+        f'{{e}}metadata.product_event_type = /^{first}$|^{second}$/ nocase AND {{e}}{command_line} = "c" nocase '
+        f'AND {{e}}{program} = "i" nocase',
+        output_format,
+    )
+
+
+@FORMATS
+@pytest.mark.parametrize(
+    "event_types, command_line",
+    [
+        (["PROCESS_LAUNCH"], STARTED_COMMAND),
+        (["FILE_CREATION"], ACTING_COMMAND),
+        (["PROCESS_LAUNCH", "FILE_CREATION"], ACTING_COMMAND),
+        (["PROCESS_LAUNCH", "NETWORK_CONNECTION"], ACTING_COMMAND),
+        (["PROCESS_LAUNCH", "REGISTRY_MODIFICATION"], STARTED_COMMAND),
+    ],
+    ids=["process", "file", "process and file", "process and network", "process and registry"],
+)
+def test_a_command_line_in_a_rule_with_its_own_event_types(
+    event_types: list[str], command_line: str, output_format: str
+):
+    rule: dict[str, Any] = {
+        "title": "Case",
+        "logsource": {"product": "windows"},
+        "event_types": event_types,
+        "detection": {"sel": {"CommandLine": "c"}, "condition": "sel"},
+    }
+    rules = SigmaCollection.from_dicts([rule])
+    assert _convert(rules, output_format) == _expected(f'{{e}}{command_line} = "c" nocase', output_format)
+
+
+@FORMATS
+def test_parent_command_line_is_unchanged(output_format: str):
+    for logsource in (IMAGE_LOAD, PROCESS):
+        assert _convert(_rules(logsource, {"ParentCommandLine": "a"}), output_format) == _expected(
+            f'{{e}}{ACTING_COMMAND} = "a" nocase', output_format
+        )
+    for logsource in (FILE, NETWORK, REGISTRY):
+        with pytest.raises(InvalidUDMFieldError):
+            _convert(_rules(logsource, {"ParentCommandLine": "a"}), output_format)
+
+
+@FORMATS
+def test_an_exclusion_on_the_loading_programs_command_line(output_format: str):
+    selection = {"ImageLoaded|endswith": "\\dbghelp.dll"}
+    excluded = {"Image|endswith": "\\svchost.exe", "CommandLine|endswith": ["-k a", "-k b"]}
+    rules = _rules(IMAGE_LOAD, selection, "sel and not filter", filter=excluded)
+    assert _convert(rules, output_format) == _expected(
+        f"{{e}}{STARTED} = /\\\\dbghelp\\.dll$/ nocase AND (({{e}}{PROGRAM} != /\\\\svchost\\.exe$/ nocase) OR "
+        f"(({{e}}{ACTING_COMMAND} != /-k a$/ nocase AND {{e}}{ACTING_COMMAND} != /-k b$/ nocase)))",
+        output_format,
     )
 
 
@@ -247,8 +361,9 @@ def test_a_saved_image_load_rule_converts_to_the_same_query():
         (FILE, {"OriginalFileName|fieldref": "TargetFilename"}, FILE_ORIGINAL, TARGET_FILE),
         (PROCESS, {"OriginalFileName|fieldref": "Image"}, PROCESS_ORIGINAL, STARTED),
         (IMAGE_LOAD, {"OriginalFileName|fieldref": "Image"}, FILE_ORIGINAL, PROGRAM),
+        (IMAGE_LOAD, {"CommandLine|fieldref": "Image"}, ACTING_COMMAND, PROGRAM),
     ],
-    ids=["file target", "file name", "process", "image load"],
+    ids=["file target", "file name", "process", "image load", "command line"],
 )
 def test_fieldref(logsource: dict[str, str], selection: dict[str, str], first: str, second: str, output_format: str):
     assert _convert(_rules(logsource, selection), output_format) == _expected(

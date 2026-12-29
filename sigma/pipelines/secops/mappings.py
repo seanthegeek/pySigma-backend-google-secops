@@ -223,6 +223,21 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             "SourcePort": "principal.port",
             "DestinationPort": "target.port",
             "Protocol": "network.ip_protocol",
+            # `CommandLine` in the `network`, `file`, `registry` and `image_load` groups is the command line of the
+            # program that acted, the one in `Image` (#224). The rows, read 2026-12-29, as "Log field | UDM mapping |
+            # Logic", under https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/:
+            #   microsoft-defender-endpoint, in its DeviceImageLoadEvents, DeviceFileEvents, DeviceNetworkEvents and
+            #   DeviceRegistryEvents tables:
+            #   "properties.InitiatingProcessCommandLine | principal.process.command_line |"
+            #   sentinelone-cf, which depends on the network direction:
+            #   "src.process.cmdline | principal.process.command_line | If the event.network.direction log field value
+            #   is not equal to INCOMING then, src.process.cmdline log field is mapped to the
+            #   principal.process.command_line UDM field."
+            #   pan-cortex-xdr-events:
+            #   "os_actor_process_command_line | principal.process.command_line | Directly mapped"
+            #   symantec-edr:
+            #   "actor.cmd_line | principal.process.command_line | The command line executed by the actor process."
+            "CommandLine": "principal.process.command_line",
             "Image": "principal.process.file.full_path",
             "Initiated": "network.direction",
             "User": "principal.user.userid",
@@ -252,6 +267,7 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             # maps `os_actor_process_image_path` there. The WINDOWS_SYSMON page puts Image in `target` for the pipe
             # events (17 and 18), which have these mappings too.
             "Image": "principal.process.file.full_path",
+            "CommandLine": "principal.process.command_line",  # See `CommandLine` in the `network` group.
             "ObjectName": "target.file.full_path",
             "OldName": "target.file.names",
             "NewName": "target.file.names",
@@ -266,6 +282,7 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
         # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/cs-edr) maps the OriginalFilename of
         # its DriverLoad event to `target.file.exif_info.original_file`.
         "image_load": {
+            "CommandLine": "principal.process.command_line",  # See `CommandLine` in the `network` group.
             "Image": "principal.process.file.full_path",
             "OriginalFileName": "target.file.exif_info.original_file",
         },
@@ -284,6 +301,7 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             "TargetObject": "target.registry.registry_key",
             "Details": "target.registry.registry_value_data",
             "EventType": "metadata.event_type",
+            "CommandLine": "principal.process.command_line",  # See `CommandLine` in the `network` group.
             "Image": "principal.process.file.full_path",
             "ProcessId": "principal.process.pid",
             "User": "principal.user.userid",
