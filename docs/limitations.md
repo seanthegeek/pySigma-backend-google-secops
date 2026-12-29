@@ -68,8 +68,8 @@ can't work around them.
   condition**, such as `TargetObject` and `Details` in registry rules, `User`, `Initiated` and `QueryName`. Microsoft
   Defender for Endpoint doesn't log them, or its events hold them in another form or in two fields. `Image` in a
   `process_creation` rule can be used in a condition, but [can't be compared with another field, and a correlation rule
-  can't group by it or count its values](edr-pipelines.md#stored-elsewhere). The mappings of the other fields haven't
-  been checked on real events.
+  can't group by it or count its values](edr-pipelines.md#stored-elsewhere). None of the
+  pipeline's mappings has been checked on real events.
 - **`Image` in a pipe rule needs the `secops_sysmon` pipeline to match Sysmon's events.** With `secops_udm` alone, a
   `category: pipe_created` rule has the `file` mappings, so its `Image` is `principal.process.file.full_path`. Google's
   [WINDOWS_SYSMON parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)
