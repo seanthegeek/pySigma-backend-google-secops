@@ -352,8 +352,9 @@ def requires_only_event_14(combination: Combination) -> bool:
     return combination.event_ids == ("14",) and combination.shape in ("selection", "list_of_maps")
 
 
-# #109: the fields an image load rule maps differently from the other process rules.
+# #109 and #224: the fields an image load rule maps differently from the other process rules.
 IMAGE_LOAD_MAPPING = {
+    "CommandLine": "principal.process.command_line",
     "Image": "principal.process.file.full_path",
     "OriginalFileName": "target.file.exif_info.original_file",
 }
@@ -563,6 +564,7 @@ def test_the_registry_rename_category_is_new(product):
         "TargetObject": "src.registry.registry_key",
         "Details": "target.registry.registry_value_data",
         "EventType": "metadata.event_type",
+        "CommandLine": "principal.process.command_line",
         "Image": "principal.process.file.full_path",
         "ProcessId": "principal.process.pid",
         "User": "principal.user.userid",
@@ -601,7 +603,7 @@ MAIN_FILE_GROUP = {
 }
 
 
-def test_the_groups_changed_by_108_and_109_change_only_as_listed():
+def test_the_groups_changed_by_108_109_and_224_change_only_as_listed():
     mappings = get_field_mappings()
     process = {name: field for name, field in MAIN_PROCESS_GROUP.items() if name != "CurrentDirectory"}
     assert mappings["process"] == {
@@ -617,5 +619,6 @@ def test_the_groups_changed_by_108_and_109_change_only_as_listed():
         "TargetFilename": "target.file.full_path",
         "Image": "principal.process.file.full_path",
         "OriginalFileName": "target.file.exif_info.original_file",
+        "CommandLine": "principal.process.command_line",
     }
     assert mappings["image_load"] == IMAGE_LOAD_MAPPING

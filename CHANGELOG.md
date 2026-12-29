@@ -777,6 +777,11 @@ by AttackIQ as `pysigma-backend-secops`.
   - `TargetFilename` in a file rule is `target.file.full_path` (1.0.0: `target.file.names`);
   - `Image` in a file or image load rule is the program that acts, `principal.process.file.full_path` (1.0.0:
     `target.process.file.full_path`);
+  - `CommandLine` in a file, network, DNS, registry or image load rule is the command line of the program that acts,
+    `principal.process.command_line` (1.0.0: an error, except in an image load rule, where it was
+    `target.process.command_line`). So is it in a rule whose event IDs or event types give it both process and file or
+    network mappings (1.0.0: `target.process.command_line`)
+    ([#224](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/224));
   - `CurrentDirectory` is an error, because SecOps has no single field for it (1.0.0:
     `target.process.file.full_path`, the program's own path).
 
