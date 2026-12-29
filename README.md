@@ -32,40 +32,7 @@ It was originally developed by Stephen Lincoln at AttackIQ. See the
 
 ## Quick Start
 
-1. Install sigma-cli and the package in a new virtual environment. The package needs Python 3.11 to 3.15 and
-   pySigma 2.4.1 or newer, so first check that `python3 --version` (on Windows, `py --version`) shows 3.11 to 3.15. If
-   it doesn't, use a supported interpreter in the first command below, for example `python3.12` (on Windows,
-   `py -3.12`).
-
-   ```bash
-   python3 -m venv secops-env
-   source secops-env/bin/activate      # fish: activate.fish; csh: activate.csh
-   pip install --upgrade sigma-cli pysigma-backend-google-secops
-   ```
-
-   On Windows, create the environment with `py -m venv secops-env` and activate it with `secops-env\Scripts\activate`.
-   PowerShell may first need `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser` to allow the
-   activation script to run. Activate the environment again in each new terminal before running `sigma` or your own
-   Python scripts.
-
-   To use the backend only from Python, `pip install pysigma-backend-google-secops` in the new environment is enough.
-
-   A new environment matters because all pySigma packages in one environment, such as backends and pipelines, share
-   a single pySigma, and some still need an older one. To install into an existing environment instead, read
-   [Installing into an existing environment](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/installation.md) first.
-
-   > **Warning:** Don't manage this backend with sigma-cli's plugin commands. pySigma's plugin directory still points
-   > `secops` at the old AttackIQ package, so `sigma plugin install secops` replaces this package with an old release
-   > of that one. With pySigma 2.x, sigma-cli then fails with an `ImportError` on every command, including
-   > `sigma plugin uninstall`. `sigma plugin upgrade` doesn't update this package either. Install and upgrade it with pip.
-   > If `sigma plugin install secops` has already been run, restore this package with:
-   >
-   > ```bash
-   > pip uninstall pysigma-backend-secops
-   > pip install --force-reinstall --no-deps pysigma-backend-google-secops
-   > ```
-
-   **Note:** pySigma checks regular expressions with Google's RE2 engine by default, which rejects some Python regex features such as lookaheads (`(?=...)`).
+1. Follow the [installation instructions](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/installation.md).
 
 2. Convert a Sigma rule to Google SecOps UDM query using sigma-cli:
 
@@ -108,11 +75,14 @@ It was originally developed by Stephen Lincoln at AttackIQ. See the
    metadata.event_type = "PROCESS_LAUNCH" AND target.process.command_line = /mimikatz\.exe/ nocase
    ```
 
+pySigma checks regular expressions with Google's RE2 engine by default, which rejects some Python regex features, such
+as lookaheads (`(?=...)`).
+
 ## Documentation
 
 Details are in these pages:
 
-- [Installing into an existing environment](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/installation.md): install into an environment that already has other pySigma packages.
+- [Installation](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/installation.md): install the package in a new or an existing environment, upgrade it, and what to avoid.
 - [Usage](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/usage.md): sigma-cli, Python scripts, output formats, the processing pipelines and their arguments.
 - [Writing your own pipeline](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/custom-pipelines.md): how and when to add field mappings, conditions and other steps of your own.
 - [Event types](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/event-types.md): how the `metadata.event_type` filter is chosen.
