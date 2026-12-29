@@ -50,11 +50,32 @@ All other rules are left alone, such as those for Linux or macOS, for `service: 
 | `ParentUser` | all | `principal.user.userid` | `additional.fields["ParentUser"]` |
 | `User` | all but clipboard changes (EventID 24) | `target.user.userid`, `principal.user.userid` or the grouped field `user`, by [field mappings](field-mappings.md) | `principal.administrative_domain` and `principal.user.userid` |
 | `QueryStatus` | DNS query (EventID 22) | `network.dns.response_code` | an error that says what to write instead |
+| `ImageLoaded` | driver load (EventID 6) | `target.process.file.full_path` | `principal.process.file.full_path` |
+| `Description` | process creation and image load (EventIDs 1 and 7) | `target.process.file.exif_info.file_description` in a process creation, otherwise an error | `target.asset.software.description` |
+| `Product` | process creation and image load | `target.process.file.exif_info.product` in a process creation, otherwise an error | `target.asset.software.name` |
+| `Company` | process creation and image load | `target.process.file.exif_info.company` in a process creation, otherwise an error | `target.asset.software.vendor_name` |
+| `FileVersion` | process creation and image load | an error | `target.asset.software.version` |
+| `PipeName` | pipes (EventIDs 17 and 18) | an error | `target.resource.name` |
+| `Signed`, `Signature`, `SignatureStatus` | driver and image load (EventIDs 6 and 7) | an error | `target.resource.attribute.labels["Signed"]` and so on |
+| `CallTrace`, `StartModule`, `StartFunction`, `StartAddress` | all | an error | `additional.fields["CallTrace"]` and so on |
 
-- **`OriginalFileName` and `Image` change only in rules about the events in their row.** A rule is about the events of
-  its category. A `service: sysmon` rule without such a category is about the EventIDs its condition requires, and all
-  of them must be in the row. The other fields change in every rule the pipeline
-  changes, also where the page gives only the event in the row.
+- **A field with events in its row changes only in rules about those events**, except `CurrentDirectory`, `User` and
+  `QueryStatus`. A rule is about the events of its category. A `service: sysmon` rule without such a category is about
+  the EventIDs its condition requires, and all of them must be in the row. The fields marked "all", and those three,
+  change in every rule the pipeline changes, also where the page gives only the event in the row.
+- **`ImageLoaded` needs a rule about one kind of load.** The page stores it in
+  `principal.process.file.full_path` for a driver load and in `target.process.file.full_path` for an image load. So a
+  Sysmon rule with a condition on it about anything else, such as `EventID: [6, 7]` or no EventID at all, is an error.
+- **`ImageLoaded` outside a condition can miss driver loads.** In a Sysmon rule with the `process`
+  [field mappings](field-mappings.md) that isn't limited to one of EventIDs 6 and 7, such as `EventID: [6, 7]`,
+  `ImageLoaded` in the rule's `fields` (so also in the YARA-L `outcome:` line) and in the `group-by`, aliases and
+  `field` of a correlation rule becomes `target.process.file.full_path`, which is wrong for a driver load.
+- **Booleans on `Signed` and `Initiated` become text**, because labels and `additional.fields` hold text:
+  `Signed: true` is `target.resource.attribute.labels["Signed"] = "true" nocase`.
+- **The page stores no `Description`, `Product`, `Company` or `FileVersion` whose value is `-`**, which Sysmon writes
+  for a missing one, so a rule that looks for `-` finds nothing.
+- **`target.asset.software` can hold several values**, so these four get `any` or `all` in YARA-L (see
+  [Fields that can hold several values](usage.md#fields-that-can-hold-several-values)).
 - **`OriginalFileName` in an image load** (EventID 7) stays as `secops_udm` maps it, because the page doesn't say where
   the parser stores it.
 - **`Initiated`** is text there, so `true` and `'true'` both become `"true"`:
@@ -92,6 +113,9 @@ value of a condition at its backslash:
 
 ## Limits
 
+- **`GrantedAccess` can't be used in a condition**, with or without this pipeline. The page writes the name of a right,
+  such as `PROCESS_VM_READ`, in `target.resource.name`, and only when the mask is one of the few values it lists, such
+  as `0x0010`. It doesn't store the number, so a query for a mask such as `0x1410` would find nothing.
 - **A name without a domain finds that user in every domain.** `User: SYSTEM` finds `NT AUTHORITY\SYSTEM`, although the
   two texts differ.
 - **A user that Sysmon wrote without a domain** has only a name in SecOps. `User|startswith` doesn't find it, and

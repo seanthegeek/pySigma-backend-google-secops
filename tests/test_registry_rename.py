@@ -158,7 +158,7 @@ def test_event_14_on_a_rule_without_the_registry_group_changes_nothing():
     rule = SigmaRule.from_yaml(
         _yaml("{category: process_creation, product: windows}", "  sel:\n    EventID: 14\n  condition: sel\n")
     )
-    assert resolve_field_groups(rule) == ("process",)
+    assert resolve_field_groups(rule) == ("process_creation", "process")
 
 
 def test_the_listed_fields_take_the_rename_mappings():

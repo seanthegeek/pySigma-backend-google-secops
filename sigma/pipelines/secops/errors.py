@@ -8,6 +8,8 @@ class InvalidUDMFieldError(SigmaTransformationError):
     Raised for a field that isn't a UDM field and that the pipeline didn't map to one.
 
     For a field in `UNMAPPED_FIELD_REASONS` (`mappings.py`), which is left unmapped on purpose, the message says why.
+    The caller can give a `reason` instead, which it does for some fields that an image load or driver load rule can't
+    use (#108).
 
     It is a pySigma error, so sigma-cli prints it as one line, and `collect_errors` (`sigma convert -s`) skips the
     rule instead of stopping. `field` is the field name, and `message` is the text without the rule file.
@@ -17,14 +19,15 @@ class InvalidUDMFieldError(SigmaTransformationError):
     `source` is `None` and the message has no suffix.
     """
 
-    def __init__(self, field: str, source: SigmaRuleLocation | None = None):
+    def __init__(self, field: str, source: SigmaRuleLocation | None = None, reason: str | None = None):
         self.field = field
+        self.reason = reason
         self.message = f"Field {field!r} isn't a UDM field, and the secops_udm pipeline didn't map it to one"
-        if reason := UNMAPPED_FIELD_REASONS.get(field):
+        if reason := reason or UNMAPPED_FIELD_REASONS.get(field):
             self.message += f": {reason}"
         super().__init__(self.message, source=source)
 
     def __reduce__(self):
         # The default rebuilds the error from `args`, which holds the message and not `field`, so a copy or a
         # pickle round trip would build a different message.
-        return (type(self), (self.field, self.source))
+        return (type(self), (self.field, self.source, self.reason))
