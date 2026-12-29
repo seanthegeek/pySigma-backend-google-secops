@@ -9,6 +9,7 @@ from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaTransformationError
 from sigma.pipelines.secops import secops_sysmon_pipeline, secops_udm_pipeline
+from sigma.processing.pipeline import ProcessingPipeline
 from sigma.processing.resolver import ProcessingPipelineResolver
 
 _PAGE = Path(__file__).parents[1] / "docs" / "custom-pipelines.md"
@@ -119,7 +120,7 @@ def test_the_page_pipelines_also_work_in_yara_l(
 
 def test_every_pipeline_on_the_page_runs_before_this_packages_pipelines():
     priorities = re.findall(r"^priority: (\d+)$", _PAGE.read_text(encoding="utf-8"), re.M)
-    assert priorities == ["5", "5", "5"]
+    assert priorities == ["5", "5", "5", "5"]
     assert (secops_sysmon_pipeline().priority, secops_udm_pipeline().priority) == (10, 20)
 
 
@@ -143,3 +144,59 @@ detection:
         'metadata.event_type = "PROCESS_LAUNCH" AND principal.administrative_domain = "OLD" nocase AND '
         'principal.user.userid = "bob" nocase'
     ]
+
+
+_SHA256 = "0123456789abcdef" * 4
+_PROCESS = "product: windows, category: process_creation"
+
+
+@pytest.mark.parametrize(
+    ("condition", "expected"),
+    [
+        (f"Hashes|contains: SHA256={_SHA256}", f"/{_SHA256}/"),
+        (f"Hashes: sha256={_SHA256}", f'"{_SHA256}"'),
+        (f"Hashes: {_SHA256}", f'"{_SHA256}"'),
+        ("Hashes|contains: MD5=0123", "/MD5=0123/"),
+    ],
+)
+def test_the_page_maps_hashes_without_their_prefix(tmp_path: Path, condition: str, expected: str):
+    field = "target.process.file.sha256"
+    assert _converted("SHA-256 hashes", tmp_path, _PROCESS, condition) == (
+        f'metadata.event_type = "PROCESS_LAUNCH" AND {field} = {expected} nocase'
+    )
+    rule = _converted("SHA-256 hashes", tmp_path, _PROCESS, condition, output_format="yara_l")
+    assert rule.split("  events:\n")[1].split("\n\n")[0] == (
+        f'    $event1.metadata.event_type = "PROCESS_LAUNCH"\n    $event1.{field} = {expected} nocase'
+    )
+
+
+def test_the_page_leaves_the_hashes_of_other_rules_to_secops_udm(tmp_path: Path):
+    condition = f"Hashes|contains: SHA256={_SHA256}"
+    assert _converted("SHA-256 hashes", tmp_path, "product: windows, category: file_event", condition) == (
+        f'metadata.event_type = "FILE_CREATION" AND hash = /{_SHA256}/ nocase'
+    )
+
+
+def test_mapping_an_event_id_leaves_out_the_event_type_filter():
+    own = ProcessingPipeline.from_yaml("""
+name: Own field for the event ID
+priority: 5
+transformations:
+  - type: field_name_mapping
+    mapping:
+      EventID: metadata.product_event_type
+""")
+    rule = """
+title: Test
+status: test
+logsource: {product: windows, service: security}
+detection:
+  selection:
+    EventID: 4625
+  condition: selection
+"""
+    query = 'metadata.product_event_type = "4625" nocase'
+    assert SecOpsBackend(secops_udm_pipeline()).convert(SigmaCollection.from_yaml(rule)) == [
+        f'metadata.event_type = "USER_LOGIN" AND {query}'
+    ]
+    assert SecOpsBackend(own + secops_udm_pipeline()).convert(SigmaCollection.from_yaml(rule)) == [query]
