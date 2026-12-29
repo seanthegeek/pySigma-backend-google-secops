@@ -141,10 +141,13 @@ several fields are where [Sysmon](sysmon.md#what-changes) says.
 
 - With the `process` mappings, it is the started program's, `target.process.command_line`.
 - With the `file`, `network` or `registry` mappings, and in an [image load](#image-loads) rule, it is the command line
-  of the program that acted, `principal.process.command_line`, next to its `Image`.
+  of the program that acted, `principal.process.command_line`.
 
 A rule whose event IDs or event types give it both the `process` mappings and the `file` or `network` mappings, such as
-`EventID: [1, 3]`, gets the program that acted, as it does for `Image`.
+`EventID: [1, 3]`, gets the program that acted, as it does for `Image`. On a process creation that program is the
+parent, so such a Sysmon rule searches the parent's command line there and doesn't find the new process's: write a
+separate rule for process creations. A rule with the `process` and `registry` mappings, such as `EventID: [1, 13]`,
+keeps `target.process.command_line`.
 
 For the program that acted, the
 [Microsoft Defender for Endpoint](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/microsoft-defender-endpoint),
@@ -154,8 +157,9 @@ command line there, and so does the
 [SentinelOne page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/sentinelone-cf) unless the
 network direction is incoming. The
 [WINDOWS_SYSMON page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon) maps
-`CommandLine` for EventID 1, not for Sysmon's file, network, DNS, registry or image load events. So in Sysmon's events
-of those kinds, a condition that asks for a command line finds nothing, and an exclusion on one leaves nothing out.
+`CommandLine` for EventID 1, not for Sysmon's file, pipe (EventIDs 17 and 18), network, DNS, registry or image load
+events. So in Sysmon's events of those kinds, a condition that asks for a command line finds nothing, and an exclusion
+on one leaves nothing out.
 
 ## PowerShell script and service fields
 

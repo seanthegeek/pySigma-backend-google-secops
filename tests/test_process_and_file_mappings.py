@@ -216,6 +216,49 @@ def test_every_category_of_the_changed_groups(category: str):
 
 
 @FORMATS
+@pytest.mark.parametrize(
+    "event_ids, command_line, program",
+    [([1, 11], ACTING_COMMAND, PROGRAM), ([1, 13], STARTED_COMMAND, STARTED)],
+    ids=["process and file", "process and registry"],
+)
+def test_a_command_line_where_two_groups_merge(
+    event_ids: list[int], command_line: str, program: str, output_format: str
+):
+    rules = _rules(SYSMON, {"EventID": event_ids, "CommandLine": "c", "Image": "i"})
+    first, second = event_ids
+    assert _convert(rules, output_format) == _expected(
+        f'{{e}}metadata.product_event_type = /^{first}$|^{second}$/ nocase AND {{e}}{command_line} = "c" nocase '
+        f'AND {{e}}{program} = "i" nocase',
+        output_format,
+    )
+
+
+@FORMATS
+@pytest.mark.parametrize(
+    "event_types, command_line",
+    [
+        (["PROCESS_LAUNCH"], STARTED_COMMAND),
+        (["FILE_CREATION"], ACTING_COMMAND),
+        (["PROCESS_LAUNCH", "FILE_CREATION"], ACTING_COMMAND),
+        (["PROCESS_LAUNCH", "NETWORK_CONNECTION"], ACTING_COMMAND),
+        (["PROCESS_LAUNCH", "REGISTRY_MODIFICATION"], STARTED_COMMAND),
+    ],
+    ids=["process", "file", "process and file", "process and network", "process and registry"],
+)
+def test_a_command_line_in_a_rule_with_its_own_event_types(
+    event_types: list[str], command_line: str, output_format: str
+):
+    rule: dict[str, Any] = {
+        "title": "Case",
+        "logsource": {"product": "windows"},
+        "event_types": event_types,
+        "detection": {"sel": {"CommandLine": "c"}, "condition": "sel"},
+    }
+    rules = SigmaCollection.from_dicts([rule])
+    assert _convert(rules, output_format) == _expected(f'{{e}}{command_line} = "c" nocase', output_format)
+
+
+@FORMATS
 def test_parent_command_line_is_unchanged(output_format: str):
     for logsource in (IMAGE_LOAD, PROCESS):
         assert _convert(_rules(logsource, {"ParentCommandLine": "a"}), output_format) == _expected(
