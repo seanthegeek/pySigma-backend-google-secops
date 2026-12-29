@@ -84,45 +84,10 @@ sigma convert -t secops -p acme.yml -p secops_udm -f yara_l rule.yml
 Map each field to one UDM field. pySigma also takes a list of fields, and then searches for the value in any of them.
 That makes every query longer, and under `not` none of the fields may match.
 
-### Fields that secops_udm also reads
-
-**A field you map yourself is yours to convert.** `secops_udm` no longer changes its values or uses it to choose the
-event type. For these fields nothing warns you:
-
-- **`Hashes`:** `secops_udm` [removes a prefix](field-values.md#hashes) such as `SHA256=`, which the UDM hash fields
-  don't hold. If you map the field, remove the prefix in the same pipeline, or the query finds nothing.
-- **`EventID` and `Provider_Name`:** `secops_udm` uses them to choose the [event type filter](event-types.md). If you
-  map one of them, the query can lose the filter and search more events.
-
-This pipeline maps `Hashes` for a parser that stores only the SHA-256 hash of the program that started. It changes
-process creation rules only, because a rule about files needs another field:
-
-```yaml
-name: SHA-256 hashes
-priority: 5
-transformations:
-  - id: remove_sha256_prefix
-    type: replace_string
-    regex: '(?i)^(\*?)SHA256='
-    replacement: '\1'
-    field_name_conditions:
-      - type: include_fields
-        fields:
-          - Hashes
-    rule_conditions:
-      - type: logsource
-        category: process_creation
-  - id: sha256_field
-    type: field_name_mapping
-    mapping:
-      Hashes: target.process.file.sha256
-    rule_conditions:
-      - type: logsource
-        category: process_creation
-```
-
-The first step also finds the prefix after the `*` that `|contains` puts in front. A hash of another kind, such as
-`MD5=...`, keeps its prefix and finds nothing, because the field holds only SHA-256 hashes.
+**Don't map `Hashes`, `EventID`, `Provider_Name` or `User` yourself** unless you have to. This package's pipelines read
+the values of these fields, so a mapping of your own can give a query that finds too much or nothing, without an error.
+`Hashes` already searches the import hash field and the MD5, SHA-1 and SHA-256 fields of the
+[grouped field](grouped-fields.md) `hash`.
 
 ## Add a condition to every query
 

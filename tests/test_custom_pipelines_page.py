@@ -120,7 +120,7 @@ def test_the_page_pipelines_also_work_in_yara_l(
 
 def test_every_pipeline_on_the_page_runs_before_this_packages_pipelines():
     priorities = re.findall(r"^priority: (\d+)$", _PAGE.read_text(encoding="utf-8"), re.M)
-    assert priorities == ["5", "5", "5", "5"]
+    assert priorities == ["5", "5", "5"]
     assert (secops_sysmon_pipeline().priority, secops_udm_pipeline().priority) == (10, 20)
 
 
@@ -146,57 +146,45 @@ detection:
     ]
 
 
-_SHA256 = "0123456789abcdef" * 4
-_PROCESS = "product: windows, category: process_creation"
-
-
 @pytest.mark.parametrize(
-    ("condition", "expected"),
+    ("logsource", "condition", "udm", "with_own_mapping", "without"),
     [
-        (f"Hashes|contains: SHA256={_SHA256}", f"/{_SHA256}/"),
-        (f"Hashes: sha256={_SHA256}", f'"{_SHA256}"'),
-        (f"Hashes: {_SHA256}", f'"{_SHA256}"'),
-        ("Hashes|contains: MD5=0123", "/MD5=0123/"),
+        (
+            "product: windows, service: security",
+            "EventID: 4625",
+            "metadata.product_event_type",
+            'metadata.product_event_type = "4625" nocase',
+            'metadata.event_type = "USER_LOGIN" AND metadata.product_event_type = "4625" nocase',
+        ),
+        (
+            "product: windows, category: process_creation",
+            "Hashes: SHA256=0123",
+            "target.process.file.sha256",
+            'metadata.event_type = "PROCESS_LAUNCH" AND target.process.file.sha256 = "SHA256=0123" nocase',
+            'metadata.event_type = "PROCESS_LAUNCH" AND hash = "0123" nocase',
+        ),
     ],
 )
-def test_the_page_maps_hashes_without_their_prefix(tmp_path: Path, condition: str, expected: str):
-    field = "target.process.file.sha256"
-    assert _converted("SHA-256 hashes", tmp_path, _PROCESS, condition) == (
-        f'metadata.event_type = "PROCESS_LAUNCH" AND {field} = {expected} nocase'
-    )
-    rule = _converted("SHA-256 hashes", tmp_path, _PROCESS, condition, output_format="yara_l")
-    assert rule.split("  events:\n")[1].split("\n\n")[0] == (
-        f'    $event1.metadata.event_type = "PROCESS_LAUNCH"\n    $event1.{field} = {expected} nocase'
-    )
-
-
-def test_the_page_leaves_the_hashes_of_other_rules_to_secops_udm(tmp_path: Path):
-    condition = f"Hashes|contains: SHA256={_SHA256}"
-    assert _converted("SHA-256 hashes", tmp_path, "product: windows, category: file_event", condition) == (
-        f'metadata.event_type = "FILE_CREATION" AND hash = /{_SHA256}/ nocase'
-    )
-
-
-def test_mapping_an_event_id_leaves_out_the_event_type_filter():
-    own = ProcessingPipeline.from_yaml("""
-name: Own field for the event ID
+def test_mapping_a_field_the_page_warns_about_changes_the_query_without_an_error(
+    logsource: str, condition: str, udm: str, with_own_mapping: str, without: str
+):
+    field = condition.split(":")[0]
+    own = ProcessingPipeline.from_yaml(f"""
+name: Own mapping
 priority: 5
 transformations:
   - type: field_name_mapping
     mapping:
-      EventID: metadata.product_event_type
+      {field}: {udm}
 """)
-    rule = """
+    rule = f"""
 title: Test
 status: test
-logsource: {product: windows, service: security}
+logsource: {{{logsource}}}
 detection:
   selection:
-    EventID: 4625
+    {condition}
   condition: selection
 """
-    query = 'metadata.product_event_type = "4625" nocase'
-    assert SecOpsBackend(secops_udm_pipeline()).convert(SigmaCollection.from_yaml(rule)) == [
-        f'metadata.event_type = "USER_LOGIN" AND {query}'
-    ]
-    assert SecOpsBackend(own + secops_udm_pipeline()).convert(SigmaCollection.from_yaml(rule)) == [query]
+    assert SecOpsBackend(own + secops_udm_pipeline()).convert(SigmaCollection.from_yaml(rule)) == [with_own_mapping]
+    assert SecOpsBackend(secops_udm_pipeline()).convert(SigmaCollection.from_yaml(rule)) == [without]
