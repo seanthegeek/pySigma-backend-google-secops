@@ -445,9 +445,9 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             "action": "security_result.action",
             "blocked": "security_result.action",
         },
-        # For a `service: netflow` rule whose log source isn't in `PRODUCT_SOURCES` (#232; `add_netflow_group`). The
-        # names are those of SigmaHQ's rules-compliance/other/netflow_cleartext_protocols.yml (`destination.port`) and
-        # their `source` counterparts. The rows, under
+        # For a `service: netflow` rule whose log source isn't in `PRODUCT_SOURCES` (#232; `add_netflow_group`).
+        # `destination.port` is the name SigmaHQ's rules-compliance/other/netflow_cleartext_protocols.yml uses. The
+        # other three names follow the same pattern. The rows, under
         # https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/ (each last updated 2026-12-21, read
         # 2026-12-29):
         #   netflow-otel: "source.address | principal.ip", "source.port | principal.port",

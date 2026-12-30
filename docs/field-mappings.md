@@ -215,13 +215,14 @@ the rule, write the UDM field that your firewall's events have.
 
 A network flow log records which addresses and ports talked to each other. `category: firewall` rules and
 `service: netflow` rules search `NETWORK_CONNECTION` and `NETWORK_FLOW` events. Google's
-[Azure NSG Flow parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/azure-nsg-flow) gives
-its flow records the type `NETWORK_FLOW`. Google's pages for
+[Azure NSG Flow parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/azure-nsg-flow)
+gives its flow records the type `NETWORK_FLOW`. Google's pages for
 [NETFLOW_OTEL](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/netflow-otel),
 [AWS VPC flow logs](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/aws-vpc-flow) and
 [Google Cloud VPC flow logs](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/gcp-vpc-flow)
 don't clearly say which type their ordinary flow records get. If your flow logs have another type, list it in the rule's
-own [`event_types`](event-types.md).
+own [`event_types`](event-types.md). In a `category: firewall` rule, keep `NETWORK_FLOW` or another network type in the
+list, because its field mappings depend on it.
 
 If the [Event types](event-types.md) page lists a `service: netflow` rule's category for its product, the category
 decides the event types instead. For example, `category: dns` searches `NETWORK_DNS`. A category with no types there,
@@ -234,8 +235,8 @@ In a `service: netflow` rule:
 
 Google's [NETFLOW_OTEL parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/netflow-otel)
 puts the source and destination addresses and ports in these UDM fields. The `netflow` group has these mappings. A rule
-that names a [product](products.md) with mappings of its own doesn't have the group. The group maps no other names, so
-for other data, write the UDM field in the rule.
+that [Products](products.md) covers, such as one with `product: github`, doesn't have the group. The group maps no other
+names, so for other data, write the UDM field in the rule.
 
 ## PowerShell script and service fields
 
