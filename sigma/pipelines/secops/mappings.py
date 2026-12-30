@@ -246,6 +246,17 @@ FIREWALL_UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
 #   response from the remote server."
 #   Host in web server logs: iis: "cs-host | additional.fields", cloudflare: "ClientRequestHost |
 #   read_only_udm.target.asset.hostname , read_only_udm.target.hostname", apache: "http_host | principal.hostname"
+#   Bytes in web server logs (#235), which the parsers count from either side: iis: "cs-bytes | network.received_bytes"
+#   and "sc-bytes | network.sent_bytes", apache: "jsonPayload.csBytes | network.sent_bytes" and "jsonPayload.scBytes |
+#   network.received_bytes", but "bytes_out | network.sent_bytes | Bytes sent to the client.", nginx:
+#   "jsonPayload.requestSize | event.idm.read_only_udm.network.sent_bytes" and "jsonPayload.responseSize |
+#   event.idm.read_only_udm.network.received_bytes", aws-cloudfront: "cs-bytes | network.sent_bytes"
+#   How long a request took (#236): iis has it twice, "time-taken | additional.fields" and "time-taken |
+#   network.session_duration", and reads the field `duration` as either unit: "duration |
+#   network.session_duration.nanos (if [ duration ] < 1000)" and "duration | network.session_duration.seconds (if [
+#   duration ] > 1000)"
+#   Windows' status: iis: "sc-win32-status | additional.fields"
+#   When the request was made: iis: "date | metadata.event_timestamp" and "time | metadata.event_timestamp"
 _WEB_UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
     {
         **_left_unmapped(
@@ -266,7 +277,49 @@ _WEB_UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
     }
 )
 
-# The reasons for the rules of a field group that `add_front_groups` (`event_types.py`) gives by the rule's category.
+# A time in a log. The WINDOWS_SYSMON page (read 2026-12-29) has "UtcTime | metadata.event_timestamp" for every event.
+_EVENT_TIME_REASON = (
+    "It is part of the event's time, which SecOps keeps in metadata.event_timestamp, and the backend can't write a "
+    "condition on a time. Leave it out of the rule, and choose the time range where you run the search or the rule"
+)
+
+# Fields of rules with `category: network` and `service: connection` that are left unmapped (#236). The rows, from the
+# pages and on the date given at the `network_connections` group below:
+#   network.type: netflow-otel: "network.type | network.ip_version | IP version (ipv4, ipv6)" and "network.type |
+#   event.idm.read_only_udm.security_result.detection_fields | Mapped from changelog". UDM has no field ip_version.
+#   network.state: bro-json: "conn_state | conn.log | metadata.description", corelight, for conn.log: "conn_state
+#   (string) | metadata.description" with a sentence for each state, such as "S0: Connection attempt seen, no reply"
+#   network.history: bro-json: "history | conn.log | additional.fields.key/value", corelight: "history (string) |
+#   about.labels [history]"
+#   event.duration: bro-json: "duration | conn.log | network.session_duration". Google's UDM field list
+#   (https://docs.cloud.google.com/chronicle/docs/reference/udm-field-list) says of it: "The duration of the session as
+#   the number of seconds and nanoseconds. For seconds, network.session_duration.seconds, the type is a 64-bit
+#   integer." A condition on that isn't checked in SecOps, and `udm_field_schema.json` doesn't have the name.
+NETWORK_CONNECTION_UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
+    {
+        "event.duration": (
+            "SecOps keeps a connection's duration in network.session_duration as seconds and nanoseconds, and the "
+            "backend can't write a condition on that yet"
+        ),
+        **_left_unmapped(
+            "SecOps has no field for a connection's network layer type that Google's parsers are known to fill",
+            "network.type",
+        ),
+        **_left_unmapped(
+            "Google's parsers for Zeek write the state of a connection in metadata.description, one of them as a "
+            'sentence such as "S0: Connection attempt seen, no reply"',
+            "network.state",
+        ),
+        **_left_unmapped(
+            "Google's parsers for Zeek store a connection's history in different fields, one in additional.fields and "
+            "one in about.labels",
+            "network.history",
+        ),
+    }
+)
+
+# The reasons for the rules of a field group that `add_front_groups` (`event_types.py`) gives by the rule's category, or
+# by its category and service.
 CATEGORY_UNMAPPED_FIELD_REASONS: Mapping[str, Mapping[str, str]] = MappingProxyType(
     {
         "image_load": IMAGE_LOAD_UNMAPPED_FIELD_REASONS,
@@ -280,8 +333,25 @@ CATEGORY_UNMAPPED_FIELD_REASONS: Mapping[str, Mapping[str, str]] = MappingProxyT
                     "additional.fields, target.hostname and principal.hostname",
                     "cs-host",
                 ),
+                **_left_unmapped(
+                    "Google's parsers for web servers disagree on the direction: some store the bytes the server sent "
+                    "in network.sent_bytes, and some store them in network.received_bytes",
+                    "cs-bytes",
+                    "sc-bytes",
+                ),
+                **_left_unmapped(
+                    "Google's page for IIS stores it both in additional.fields and as a duration, without a clear unit",
+                    "time-taken",
+                ),
+                **_left_unmapped(
+                    "Google's page for IIS puts Windows' status in additional.fields without saying under which key",
+                    "c-win32-status",
+                ),
+                "date": _EVENT_TIME_REASON,
+                "time": _EVENT_TIME_REASON,
             }
         ),
+        "network_connections": NETWORK_CONNECTION_UNMAPPED_FIELD_REASONS,
     }
 )
 
@@ -307,6 +377,11 @@ CATEGORY_UNMAPPED_FIELD_REASONS: Mapping[str, Mapping[str, str]] = MappingProxyT
 # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/microsoft-defender-endpoint) maps
 # `properties.AdditionalFields.ProcessCurrentWorkingDirectory` to
 # `additional.fields[ProcessCurrentWorkingDirectory]`.
+#
+# LogonId, LogonGuid and TerminalSessionId (#236): the WINDOWS_SYSMON page (read 2026-12-29) has "LogonId |
+# principal.network.session_id", "LogonGuid | additional.fields[LogonGuid]" and "TerminalSessionId |
+# additional.fields[TerminalSessionId]". The Microsoft Defender for Endpoint page puts `properties.LogonId` in
+# `network.session_id`. The mapping of LogonGuid in the field group `authentication` comes first.
 UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
     {
         "CurrentDirectory": (
@@ -333,6 +408,17 @@ UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
             "FileVersion", "target.asset.software.version", "process creations and image loads (EventIDs 1 and 7)"
         ),
         "GrantedAccess": GRANTED_ACCESS_REASON,
+        "UtcTime": _EVENT_TIME_REASON,
+        "LogonId": _sysmon_only_reason("LogonId", "principal.network.session_id"),
+        "LogonGuid": _sysmon_only_reason("LogonGuid", 'additional.fields["LogonGuid"]'),
+        "TerminalSessionId": _sysmon_only_reason("TerminalSessionId", 'additional.fields["TerminalSessionId"]'),
+        # Conditions on it are changed first in the rules that can use it (`network.py`, #236).
+        "dns.header.flags": (
+            "SecOps has a field for each flag: network.dns.authoritative (AA), network.dns.truncated (TC), "
+            "network.dns.recursion_desired (RD) and network.dns.recursion_available (RA). A rule with category: "
+            "network and service: dns can have conditions on dns.header.flags with these four flags. Anywhere else, "
+            "write the UDM field"
+        ),
     }
 )
 
@@ -348,6 +434,20 @@ _ZEEK_CONNECTION: Mapping[str, str] = MappingProxyType(
         "id.resp_h": "target.ip",
         "id.resp_p": "target.port",
     }
+)
+
+# The names that Sigma's taxonomy has for `category: network` (#236), shared by the field groups `network_connections`,
+# `network_dns` and `netflow`, where the pages' rows are.
+_FLOW_ADDRESSES: Mapping[str, str] = MappingProxyType(
+    {
+        "source.ip": "principal.ip",
+        "source.port": "principal.port",
+        "destination.ip": "target.ip",
+        "destination.port": "target.port",
+    }
+)
+_FLOW_BYTES: Mapping[str, str] = MappingProxyType(
+    {"source.bytes": "network.sent_bytes", "destination.bytes": "network.received_bytes"}
 )
 
 
@@ -546,6 +646,14 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
         #   forcepoint-webproxy: "cs-uri | target.url", "cs-host | target.hostname", "cs-method | network.http.method",
         #   "http_user_agent | network.http.user_agent", "refererUrl | network.http.referral_url", "src | principal.ip"
         #   and "dst_ip | target.ip"
+        #   Bytes (#235): bluecoat-webproxy: "cs-bytes | network.sent_bytes | Number of bytes sent by the client. Parsed
+        #   from the JSON data." and "sc-bytes | network.received_bytes | Number of bytes received by the server. Parsed
+        #   from the KV log format.", netskope-webproxy: "cs-bytes | network.sent_bytes" and "sc-bytes |
+        #   network.received_bytes", forcepoint-webproxy the same, zscaler-webproxy: "requestsize | network.sent_bytes"
+        #   and "responsesize | network.received_bytes", mcafee-webproxy: "bytesFromClient | network.sent_bytes" and
+        #   "bytesToClient | network.received_bytes". These follow the names, client to server (cs) and server to
+        #   client (sc). Sigma's taxonomy describes the two the other way round.
+        #   iboss-webproxy is an exception: "up_stream | network.received_bytes" and "down_stream | network.sent_bytes".
         # Netskope is an exception: "cs-host | additional.fields", "cs-dns | additional.fields" and "cs-uri |
         # additional.fields", with "x-cs-url | target.url".
         # The conditions on the URL fields are changed first (`web.py`), because target.url holds the whole URL.
@@ -568,6 +676,8 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             "r-dns": "target.hostname",
             "sc-status": "network.http.response_code",
             "cs-referrer": "network.http.referral_url",
+            "cs-bytes": "network.sent_bytes",
+            "sc-bytes": "network.received_bytes",
             "src_ip": "principal.ip",
             "c-ip": "principal.ip",
             "dst_ip": "target.ip",
@@ -587,6 +697,9 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
         #   cloudflare: "ClientRequestURI | read_only_udm.target.url | The value is taken from the ClientRequestURI
         #   field. If the ClientRequestHost field is not empty, the value is concatenated with the ClientRequestHost
         #   field."
+        #   The server and the site (#236): iis: "s-computername | target.hostname , target.asset.hostname" and
+        #   "s-sitename | target.application". The page's list of changed mappings has the second as the current one:
+        #   "s-sitename | target.resource.name , additional.fields | target.application".
         "webserver": {
             **dict.fromkeys(("cs-uri", "cs-uri-query", "cs-uri-stem"), "target.url"),
             "cs-method": "network.http.method",
@@ -597,6 +710,52 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             "c-ip": "principal.ip",
             "s-ip": "target.ip",
             "s-port": "target.port",
+            "s-computername": "target.hostname",
+            "s-sitename": "target.application",
+        },
+        # For a rule with `category: network` and `service: connection` (`network_connections`) or `service: dns`
+        # (`network_dns`) whose log source isn't in `PRODUCT_SOURCES`, with the fields of Sigma's taxonomy (#236;
+        # `add_network_category_group`). The rows, read 2026-12-29, are from the pages under
+        # https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/ (each last updated 2026-12-21).
+        #   Addresses and ports: as for `netflow` below, and bro-json's as at `_ZEEK_CONNECTION` above.
+        #   Bytes: bro-json: "orig_bytes | conn.log | network.sent_bytes" and "resp_bytes | conn.log |
+        #   network.received_bytes". Flow logs are at `netflow` below.
+        #   Packets: corelight: "orig_pkts (integer - count) | network.sent_packets" and "resp_pkts (integer - count) |
+        #   network.received_packets", pan-firewall: "Packets Sent (pkts_sent) [...] network.sent_packets" and "Packets
+        #   Received (pkts_received) [...] network.received_packets". bro-json is an exception: "orig_pkts | conn.log |
+        #   additional.fields.key/value".
+        #   Protocols: bro-json: "proto | conn.log | network.ip_protocol", and for `service`: "In case of exact match,
+        #   service is mapped to network.application_protocol", netflow-otel: "network.transport | network.ip_protocol |
+        #   Transport protocol (tcp, udp)". `network.py` changes two names of Zeek's.
+        # `network.community_id` is a UDM field already.
+        "network_connections": {
+            **_FLOW_ADDRESSES,
+            **_FLOW_BYTES,
+            "source.packets": "network.sent_packets",
+            "destination.packets": "network.received_packets",
+            "network.transport": "network.ip_protocol",
+            "network.protocol": "network.application_protocol",
+        },
+        # The pages, read as for `network_connections`:
+        #   bro-json: "trans_id | dns.log | network.dns.id", "query | dns.log | network.dns.questions.name", "qtype |
+        #   dns.log | network.dns.questions.type", "qclass | dns.log | network.dns.questions.class", "answers | dns.log
+        #   | network.dns.answers.data" and "TTLs | dns.log | network.dns.answers.ttl"
+        #   windows-dns: "XID | network.dns.id", and the parts of an answer in network.dns.answers.name, type, class,
+        #   ttl and data. It sets network.dns.response_code to the number of the code.
+        #   corelight: "rcode (integer - count) | network.dns.response_code"
+        # `dns.header.flags` isn't here, because each flag has a UDM field of its own (`network.py`).
+        "network_dns": {
+            **_FLOW_ADDRESSES,
+            "dns.id": "network.dns.id",
+            "dns.question.name": "network.dns.questions.name",
+            "dns.question.type": "network.dns.questions.type",
+            "dns.question.class": "network.dns.questions.class",
+            "dns.answers.name": "network.dns.answers.name",
+            "dns.answers.type": "network.dns.answers.type",
+            "dns.answers.class": "network.dns.answers.class",
+            "dns.answers.data": "network.dns.answers.data",
+            "dns.answers.ttl": "network.dns.answers.ttl",
+            "dns.response.code": "network.dns.response_code",
         },
         # For a `service: netflow` rule whose log source isn't in `PRODUCT_SOURCES` (#232; `add_netflow_group`).
         # `destination.port` is the name SigmaHQ's rules-compliance/other/netflow_cleartext_protocols.yml uses. The
@@ -609,12 +768,11 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
         #   "udm.principal.port", "destinationIP (column 3 of CSV)" to "udm.target.ip" and "destinationPort (column 5 of
         #   CSV)" to "udm.target.port"
         #   aws-vpc-flow and gcp-vpc-flow use the same four UDM fields.
-        "netflow": {
-            "source.ip": "principal.ip",
-            "source.port": "principal.port",
-            "destination.ip": "target.ip",
-            "destination.port": "target.port",
-        },
+        # The bytes (#235) have the names of Sigma's taxonomy for `category: network`. azure-nsg-flow and aws-vpc-flow
+        # fill network.sent_bytes and network.received_bytes, by the direction of the flow. The others give no received
+        # bytes: netflow-otel: "flow.io.bytes | network.sent_bytes | Total bytes transferred", gcp-vpc-flow:
+        # "jsonPayload.bytes_sent | network.sent_bytes".
+        "netflow": {**_FLOW_ADDRESSES, **_FLOW_BYTES},
         "file": {
             # The file of a file event is `target.file` (#109): Google's WINDOWS_SYSMON page
             # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon) maps
@@ -820,7 +978,11 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
         # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/bro-json, last updated 2026-12-21,
         # read 2026-12-29), are quoted as "field | log | UDM field". Where the page says only
         # "additional.fields.key/value", the key is Zeek's name for the field, checked on real events.
-        "zeek_conn": {**_ZEEK_CONNECTION},
+        "zeek_conn": {
+            **_ZEEK_CONNECTION,
+            "orig_bytes": "network.sent_bytes",  # orig_bytes | conn.log | network.sent_bytes
+            "resp_bytes": "network.received_bytes",  # resp_bytes | conn.log | network.received_bytes
+        },
         "zeek_dce_rpc": {
             **_ZEEK_CONNECTION,
             "endpoint": 'additional.fields["endpoint"]',  # endpoint | dce_rpc.log | additional.fields.key/value
@@ -982,7 +1144,8 @@ def _load_dns_record_types() -> Mapping[str, int]:
     return MappingProxyType({name.lower(): number for name, number in data["types"].items()})
 
 
-# The DNS record type names a rule may write on `network.dns.questions.type`, and the number each one stands for.
+# The DNS record type names a rule may write on `network.dns.questions.type` and `network.dns.answers.type`, and the
+# number each one stands for.
 # `ConvertDnsRecordTypeTransformation` (`transformations.py`) uses it. The pairs are IANA's "Resource Record (RR)
 # TYPEs" registry, written to `dns_record_types.json` by `utils/get_dns_record_types.py`, which says what it leaves
 # out. Google's Windows DNS parser page
@@ -992,3 +1155,38 @@ def _load_dns_record_types() -> Mapping[str, int]:
 # UNVERIFIED: that Google's parsers for other DNS logs store the same numbers. The source above covers the Windows DNS
 # parser only (#55).
 dns_record_types: Mapping[str, int] = _load_dns_record_types()
+
+# The names of DNS classes, in lower case, with their numbers (#236), for `ConvertDnsClassTransformation`: the assigned
+# ones in IANA's "DNS CLASSes" registry (https://www.iana.org/assignments/dns-parameters/dns-parameters.xhtml, updated
+# 2026-12-07, read 2026-12-29), which writes them as "Internet (IN)", "Chaos (CH)", "Hesiod (HS)", "QCLASS NONE" and
+# "QCLASS * (ANY)". Google's page for the Windows DNS parser sets the number from the first three names.
+dns_classes: Mapping[str, int] = MappingProxyType({"in": 1, "ch": 3, "hs": 4, "none": 254, "any": 255})
+
+# The names of DNS response codes, in lower case, with their numbers (#236), for `ConvertDnsResponseCodeTransformation`:
+# the assigned ones in the "DNS RCODEs" registry on the same page. Google's pages for the Windows DNS and Google Cloud
+# DNS parsers set network.dns.response_code to the same numbers.
+dns_response_codes: Mapping[str, int] = MappingProxyType(
+    {
+        "noerror": 0,
+        "formerr": 1,
+        "servfail": 2,
+        "nxdomain": 3,
+        "notimp": 4,
+        "refused": 5,
+        "yxdomain": 6,
+        "yxrrset": 7,
+        "nxrrset": 8,
+        "notauth": 9,
+        "notzone": 10,
+        "dsotypeni": 11,
+        "badvers": 16,
+        "badsig": 16,
+        "badkey": 17,
+        "badtime": 18,
+        "badmode": 19,
+        "badname": 20,
+        "badalg": 21,
+        "badtrunc": 22,
+        "badcookie": 23,
+    }
+)

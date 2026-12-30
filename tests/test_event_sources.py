@@ -46,13 +46,15 @@ def test_every_table_type_is_in_the_udm_enum():
 
 
 def test_every_field_group_is_a_field_mapping_key_with_a_precedence():
+    # The groups for `category: network` only ever go in front of others (`add_network_category_group`, #236).
+    in_front = {"network_connections", "network_dns"}
     bad = {
         label: group
         for label, group in all_field_group_entries()
-        if group is not None and group not in event_types.FIELD_GROUP_PRECEDENCE
+        if group is not None and group not in {*event_types.FIELD_GROUP_PRECEDENCE, *in_front}
     }
     assert bad == {}
-    assert set(event_types.FIELD_GROUP_PRECEDENCE) <= set(get_field_mappings())
+    assert {*event_types.FIELD_GROUP_PRECEDENCE, *in_front} <= set(get_field_mappings())
 
 
 def test_windows_rules_reach_only_the_product_independent_generic_categories():

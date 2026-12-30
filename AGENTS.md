@@ -387,7 +387,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `|exists: false` are `= false`, Google's documented zero value for a bool, and `|exists: true` is `= true`. A
     tenant check of `network.is_proxy` (#55) confirmed that `= false` finds events where it is unset, `= true` finds
     only events where it is true, and a quoted `"true"` is rejected. Every other value is rejected. Lists and
-    expansions go value by value. No Sigma field mapping targets a `bool` field.
+    expansions go value by value. Of the field mappings, only Okta's `securityContext.isProxy` targets a `bool` field;
+    `dns.header.flags` becomes conditions on four of them (`network.py`, #236).
   - A number on a string field, or a grouped field whose members are all strings (#84): `_field_condition` sends a
     `SigmaNumber` or `SigmaCompareExpression` on a field whose `value_kind` is `"string"` to
     `_number_on_string_field`, which writes the digits as a quoted string with `nocase`, like the same digits quoted in
@@ -553,8 +554,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   Another is `User` in Sysmon's events: Google's parser stores the two parts of `DOMAIN\name` in two fields, so a
   condition on it is split between them (#109). Another is `Image` in process creation rules with `secops_defender`:
   Google's parser stores it in one of two fields, depending on the event, so a condition on it searches both (#215).
-  The last is `action` in firewall rules: a word that `firewall.py` knows is searched as a name in
-  `security_result.action`, and any other text or number in `security_result.action_details` (#210).
+  Another is `action` in firewall rules: a word that `firewall.py` knows is searched as a name in
+  `security_result.action`, and any other text or number in `security_result.action_details` (#210). The last is
+  `dns.header.flags`: UDM has a field for each flag (#236).
 - **Map every field that Sigma and SecOps both support (the maintainer's rule),** whether or not a SigmaHQ rule uses it.
   Take the fields to map from Sigma's
   [taxonomy](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-appendix-taxonomy.md) as well
@@ -590,14 +592,16 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      front of `process` (`add_process_creation_group`, #108), which maps `Description`, `Product` and `Company`, so no
      other rule gets them. A `category: firewall` rule gets the `firewall` group in front of `network`
      (`add_firewall_group`, #210), `category: dns`, `proxy` and `webserver` rules get the group with that name in the
-     same way (`add_web_group`, #227, #228, #229), and a `service: netflow` rule gets the `netflow` group
-     (`add_netflow_group`, #232), in all these cases unless its log source is in `PRODUCT_SOURCES`. `category: firewall`
-     and `service: netflow` rules search `NETWORK_CONNECTION` and `NETWORK_FLOW` (#232), but a rule for a kind of Zeek
-     log in `PRODUCT_SOURCES` gets no types, whatever its category (#129). A rule whose log source is in
-     `PRODUCT_SOURCES` gets that product's group in front of all of these (`add_product_group`, #127). The step stores
-     the types in the rule's `event_types` custom attribute as a sorted list, and removes it when there are none (#189).
-     `to_dict()` saves it, and converting the saved rule reads it as the rule's own value: a filter that came from event
-     IDs would otherwise be lost, because the field mappings have renamed `EventID` by then;
+     same way (`add_web_group`, #227, #228, #229), a `service: netflow` rule gets the `netflow` group
+     (`add_netflow_group`, #232), and a `category: network` rule with `service: connection` or `dns` gets
+     `network_connections` or `network_dns` (`add_network_category_group`, #236), in all these cases unless its log
+     source is in `PRODUCT_SOURCES`. The rules with `category: firewall`, with `service: netflow`, and with
+     `category: network` and `service: connection` search `NETWORK_CONNECTION` and `NETWORK_FLOW` (#232, #236), but a
+     rule for a kind of Zeek log in `PRODUCT_SOURCES` gets no types, whatever its category (#129). A rule whose log
+     source is in `PRODUCT_SOURCES` gets that product's group in front of all of these (`add_product_group`, #127). The
+     step stores the types in the rule's `event_types` custom attribute as a sorted list, and removes it when there are
+     none (#189). `to_dict()` saves it, and converting the saved rule reads it as the rule's own value: a filter that
+     came from event IDs would otherwise be lost, because the field mappings have renamed `EventID` by then;
   4. for a rule with the `registry` field group, replaces the values of Sysmon's `EventType` field (`SetValue`,
      `CreateKey` and so on) with UDM event types, because the registry field mappings map `EventType` to
      `metadata.event_type` (`ConvertSysmonRegistryEventTypeTransformation`, using `sysmon_registry_event_types` in
@@ -612,8 +616,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   7. for a rule with the `proxy`, `webserver` or `zeek_http` field group, turns the values of conditions on the URL and
      its parts into patterns to look for in `target.url`, except those that are searched for as they are written
      (`UrlConditionTransformation`, see `web.py` below, #228, #229, #129). Then, for a rule with the `zeek_dns` field
-     group, turns booleans on `rejected` into text (`ZeekBooleanTransformation`, see `zeek.py` below, #129). Both must
-     run before step 8, which renames the same fields;
+     group, turns booleans on `rejected` into text (`ZeekBooleanTransformation`, see `zeek.py` below, #129). Then, for a
+     rule with the `network_dns` or `network_connections` field group, turns `dns.header.flags` into conditions on the
+     flags' own fields, and two names in `network.protocol` into the names SecOps has
+     (`NetworkCategoryValueTransformation`, see `network.py` below, #236). All three must run before step 8, which
+     renames the same fields, and before step 10, which refuses `dns.header.flags`;
   8. maps Sigma field names to UDM fields, both fields of a `|fieldref` condition included. One step
      (`EventTypeFieldMappingTransformation`) maps every field, with the rule's field groups over the common mappings.
      Keep it one step: pySigma counts a `|fieldref` condition as mapped once a mapping step has looked at the field it
@@ -624,10 +631,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      `grouped.namespace` is left as it is and the next step rejects it;
   10. checks field names against the UDM schema, and the names `|fieldref` refers to. For a field in
      `UNMAPPED_FIELD_REASONS` (`CurrentDirectory`, `PipeName`, `GrantedAccess` and others) the error says why it isn't
-     mapped (#109, #108), in an image load rule it says so for `Description`, `Product` and `Company` too
+     mapped (#109, #108, #236), in an image load rule it says so for `Description`, `Product` and `Company` too
      (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`), in an `image_load` or `driver_load` category for `Signature`
      (`LOAD_UNMAPPED_FIELD_REASONS`), in a firewall rule for `username` (`FIREWALL_UNMAPPED_FIELD_REASONS`, #210), in a
-     proxy or web server rule for `cs-cookie` and others (#228, #229; `CATEGORY_UNMAPPED_FIELD_REASONS` holds the
+     proxy or web server rule for `cs-cookie` and others (#228, #229, #235, #236), in a rule with `category: network`
+     and `service: connection` for `event.duration` and others (#236; `CATEGORY_UNMAPPED_FIELD_REASONS` holds the
      reasons of each field group), and in a rule whose product and service are in `PRODUCT_UNMAPPED_FIELD_REASONS` for
      that log source's fields (#121, #122, #123, #129). That last table has rows for `azure` `riskdetection` and `pim`
      too, which get no log type and no mappings. A mapping in an earlier pipeline of the operator's, or step 5, renames
@@ -643,10 +651,14 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      the largest uint64 is an error, found from the number of hex digits before the number is made. It handles other
      values as step 11 does. A converted number a `SigmaNumber` can't hold exactly (above 2^53) is stored as its digits
      (`_number_value`), which the backend writes on a numeric field as they are;
-  13. on `network.dns.questions.type` only (`record_type`, or the UDM field written directly), turns DNS record type
-     names from IANA's registry into their numbers, ignoring case (`ConvertDnsRecordTypeTransformation`, using
-     `dns_record_types` in `mappings.py`, #98). It handles other values as step 11 does, because the classes of steps
-     11, 12 and 13 are all subclasses of `_ConvertNamesToNumbersTransformation`;
+  13. turns names from IANA's DNS registry into their numbers, ignoring case, in three steps, each with a table in
+     `mappings.py`: record types on `network.dns.questions.type` and `network.dns.answers.type`
+     (`ConvertDnsRecordTypeTransformation`, `dns_record_types`, #98, #236), classes on `network.dns.questions.class` and
+     `network.dns.answers.class` (`ConvertDnsClassTransformation`, `dns_classes`, #236), and response codes on
+     `network.dns.response_code` (`ConvertDnsResponseCodeTransformation`, `dns_response_codes`, #236). A Sigma field
+     mapped to one of these, such as `record_type`, and the UDM field written directly are treated alike. They handle
+     other values as step 11 does, because the classes of steps 11, 12 and 13 are all subclasses of
+     `_ConvertNamesToNumbersTransformation`;
   14. converts enum values (`ConvertEnumValueTransformation`, using `enum_mappings` in `mappings.py`, which has only
      `network.direction`, Sysmon's `Initiated`): a boolean is looked up as `"true"` or `"false"` (#89), a plain string
      ignoring case, and a `|cased` string or `|re` pattern by its exact text. Any other value type goes on to the
@@ -852,9 +864,21 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - `zeek.py`: `ZeekBooleanTransformation`, which turns a boolean on `rejected` in a rule for Zeek's DNS log into the
     text `true` or `false`, because `additional.fields` holds text (#129). `tests/test_zeek_rules.py` has the queries of
     every Zeek field;
+  - `network.py`: `NetworkCategoryValueTransformation`, for two fields of rules with `category: network` (#236). It runs
+    on the rules with the `network_dns` or `network_connections` field group, which only `add_network_category_group`
+    (`event_types.py`) gives.
+    - `dns.header.flags` takes only the four flags in `DNS_FLAGS`, as plain text. Each becomes `= true` on its field,
+      joined with OR, or with AND for `|all`, the other way round for `|neq`, where each is also negated. A condition on
+      one flag is changed in place, so the rule can be saved. pySigma can't save some rules in which there are several.
+    - The field is in no field group, so in `fields`, in a correlation rule and in any other rule the field check
+      (step 10) sees its Sigma name. `UNMAPPED_FIELD_REASONS` says why it is refused.
+    - `network.protocol` has only two names changed (`PROTOCOL_NAMES`). The field mapping renames the field.
+    - No text from a rule is written here. `tests/test_network_rules.py` compares random conditions on the flags with
+      their queries, and `tests/test_taxonomy_fields.py` has a list of the fields in Sigma's taxonomy by log source, and
+      fails when one has neither a mapping nor a reason of its own (antivirus is left out, #131);
   - `mappings.py`: field mappings, `sysmon_registry_event_types`, `integrity_level_rids` (the integrity level
-    names and SIDs, with the numbers they stand for) and `dns_record_types` (DNS record type names and numbers, read
-    from `dns_record_types.json`);
+    names and SIDs, with the numbers they stand for), `dns_record_types` (DNS record type names and numbers, read
+    from `dns_record_types.json`), `dns_classes` and `dns_response_codes`;
   - `event_types.py`: three separate decisions. `resolve_event_types` chooses the `metadata.event_type` filter from
     tables that follow Google's WINDOWS_SYSMON and WINEVTLOG parser pages (`CHANNEL_PROVIDERS` lists the Windows
     channels and their default providers, and `_winevtlog_provider` chooses the provider). `resolve_field_groups`
@@ -868,8 +892,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     [firewall](docs/field-mappings.md#firewall-rules) rule `firewall` (#210), and a
     [DNS, proxy or web server](docs/web-and-dns-rules.md) rule `dns`, `proxy` or `webserver` (#227, #228, #229). With
     its own `event_types`, such a rule or a firewall rule gets its group only when those types give it the `network`
-    group. A [`service: netflow`](docs/field-mappings.md#network-flow-logs) rule gets `netflow` (#232), whatever its own
-    `event_types`.
+    group. A [`service: netflow`](docs/field-mappings.md#network-flow-logs) rule gets `netflow` (#232), and a
+    [`category: network`](docs/field-mappings.md#network-connections-and-dns-messages) rule with `service: connection`
+    or `dns` gets `network_connections` or `network_dns` (#236), whatever its own `event_types`.
     `product_source` finds the rule's product and service in `PRODUCT_SOURCES`, the only place that says which log
     sources have a source condition (#114), and `log_types` and `add_product_group` both use it. A rule in the table,
     with its exact names, gets the log type condition and the field group in front of all others (#127), whatever its

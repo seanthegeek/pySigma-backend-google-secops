@@ -1,7 +1,8 @@
 """DNS rules convert, and record type names become the numbers UDM stores (#98).
 
 Sigma's DNS rules write `record_type: TXT`, `answers` and `answer`. The UDM field `network.dns.questions.type` is a
-number (uint32), which the backend writes only as a number. Every expected query below is compared whole.
+number (uint32), which the backend writes only as a number. So is `network.dns.answers.type` (#236). Every expected
+query below is compared whole.
 """
 
 import re
@@ -39,6 +40,7 @@ FIELD = "network.dns.questions.type"
 ALL, ANY = "<all>", "<any>"
 NAME = f'{ANY}network.dns.questions.name = "a" nocase'
 ANSWERS = "network.dns.answers.data"
+ANSWER_TYPE = "network.dns.answers.type"
 PAGE = Path(__file__).resolve().parent.parent / "docs" / "field-values.md"
 
 
@@ -88,6 +90,12 @@ CASES = [
     ("record_type: tXt", f"{ANY}{FIELD} = 16", f"{ALL}{FIELD} != 16"),
     ("record_type: nsap-ptr", f"{ANY}{FIELD} = 23", f"{ALL}{FIELD} != 23"),
     (f"{FIELD}: TXT", f"{ANY}{FIELD} = 16", f"{ALL}{FIELD} != 16"),
+    (f"{ANSWER_TYPE}: TXT", f"{ANY}{ANSWER_TYPE} = 16", f"{ALL}{ANSWER_TYPE} != 16"),
+    (
+        f"{ANSWER_TYPE}: [a, 1, AAAA]",
+        f"({ANY}{ANSWER_TYPE} = 1 OR {ANY}{ANSWER_TYPE} = 28)",
+        f"{ALL}{ANSWER_TYPE} != 1 AND {ALL}{ANSWER_TYPE} != 28",
+    ),
     ("record_type: 16", f"{ANY}{FIELD} = 16", f"{ALL}{FIELD} != 16"),
     ("record_type: '16'", f"{ANY}{FIELD} = 16", f"{ALL}{FIELD} != 16"),
     # ANY's number is written, and so is a number no type has.
@@ -220,7 +228,7 @@ def test_the_error_names_the_rule_file(tmp_path: Path) -> None:
     assert error.source == SigmaRuleLocation(path)
 
 
-@pytest.mark.parametrize("field", ["network.dns.answers.type", "network.dns.authority.type"])
+@pytest.mark.parametrize("field", ["network.dns.additional.type", "network.dns.authority.type"])
 def test_other_record_type_fields_still_take_numbers_only(field: str) -> None:
     with pytest.raises(SigmaFeatureNotSupportedByBackendError) as caught:
         _convert(f"{field}: TXT")
@@ -251,13 +259,13 @@ def test_a_converted_rule_with_a_star_can_be_saved_and_read_again() -> None:
 
 
 def _documented_rows() -> list[tuple[str, str]]:
-    """The (rule, query) rows of the table in the `record_type` section of `docs/field-values.md`."""
-    section = PAGE.read_text(encoding="utf-8").split("\n## record_type\n")[1].split("\n## ")[0]
+    """The (rule, query) rows of the table in the record type section of `docs/field-values.md`."""
+    section = PAGE.read_text(encoding="utf-8").split("\n## record_type and dns.answers.type\n")[1].split("\n## ")[0]
     return re.findall(r"^\| `(.+?)` \| `(.+?)` \|$", section, re.MULTILINE)
 
 
 def test_the_documented_examples_are_what_the_backend_writes() -> None:
     rows = _documented_rows()
-    assert len(rows) == 5
+    assert len(rows) == 6
     for sel, query in rows:
         assert _convert(sel, prepend_metadata=False) == query

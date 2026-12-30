@@ -23,6 +23,8 @@ keeps these mappings only when at least one of them is a network type, such as `
 | `proxy` | `cs-host`, `r-dns` | `target.hostname` |
 | `proxy` | `cs-referrer` | `network.http.referral_url` |
 | `proxy` | `sc-status` | `network.http.response_code` |
+| `proxy` | `cs-bytes` | `network.sent_bytes` |
+| `proxy` | `sc-bytes` | `network.received_bytes` |
 | `proxy` | `src_ip`, `c-ip` | `principal.ip` |
 | `proxy` | `dst_ip` | `target.ip` |
 | `webserver` | `cs-uri` | `target.url` |
@@ -35,10 +37,23 @@ keeps these mappings only when at least one of them is a network type, such as `
 | `webserver` | `c-ip` | `principal.ip` |
 | `webserver` | `s-ip` | `target.ip` |
 | `webserver` | `s-port` | `target.port` |
+| `webserver` | `s-computername` | `target.hostname` |
+| `webserver` | `s-sitename` | `target.application` |
 
-`cs-cookie`, `cs-version` and `cs-content-type`, and `cs-host` in web server rules, are errors that say why, because
-Google's pages don't give one field for them. If your parser fills one, write that UDM field in the rule, or map the
-Sigma field to it in a [pipeline of your own](custom-pipelines.md) that runs before `secops_udm`.
+`cs-cookie`, `cs-version` and `cs-content-type`, and in web server rules `cs-host`, `cs-bytes`, `sc-bytes`, `time-taken`
+and `c-win32-status`, are errors that say why, because Google's pages don't give one clear field for them. If your
+parser fills one, write that UDM field in the rule, or map the Sigma field to it in a
+[pipeline of your own](custom-pipelines.md) that runs before `secops_udm`. `date` and `time` in web server rules are
+errors too, because the backend can't write a condition on the [event's time](limitations.md).
+
+**Bytes** ([#235](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/235)): in proxy rules, `cs-bytes`
+is what the client sent and `sc-bytes` what the server sent, as their names say (`cs` is client to server). The
+[Sigma taxonomy](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-appendix-taxonomy.md)
+describes the two the other way round, but Google's parsers follow the names. In web server rules they are errors,
+because the parsers for web servers disagree: the one for
+[IIS](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/iis) stores what the server sent in
+`network.sent_bytes`, and the one for
+[nginx](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/nginx) in `network.received_bytes`.
 
 ## Conditions on the URL
 
@@ -109,6 +124,8 @@ The list below the table says which conditions are looked for as they are writte
   elsewhere, as the list below says.
 - **A rule that needs the URL to start with `http`** misses events whose URL is stored without the scheme.
 - **Some parsers store a field elsewhere:**
+  - [iboss](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/iboss-webproxy) stores the two
+    byte counts of proxy rules the other way round;
   - [Netskope](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/netskope-webproxy) keeps
     `cs-host` in `additional.fields`;
   - [Blue Coat](https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/bluecoat-webproxy-changelog) stores

@@ -22,7 +22,9 @@ The field mappings are on [Field mappings](field-mappings.md), and the conversio
 1. **The rule's own `event_types` key.** If the rule has a top-level `event_types` value (a name or a list of names
    from the UDM `metadata.event_type` list), it replaces everything below, and the field mappings follow the types it
    names, with those of a [product](products.md) in front. A [`service: netflow`](field-mappings.md#network-flow-logs)
-   rule also keeps its `netflow` mappings, whatever the types are. A [firewall](field-mappings.md#firewall-rules) rule
+   rule also keeps its `netflow` mappings, whatever the types are, and so does a
+   [`category: network`](field-mappings.md#network-connections-and-dns-messages) rule with `service: connection` or
+   `service: dns` its own. A [firewall](field-mappings.md#firewall-rules) rule
    and a [DNS, proxy or web server](web-and-dns-rules.md) rule keep the mappings of their category only when at least
    one of the types is a network type, such as `NETWORK_HTTP`. The conditions on the log type and the kind of Zeek log
    stay. A name that isn't a UDM event type is an error. For example, `event_types: SERVICE_CREATION` gives most rules
@@ -30,7 +32,7 @@ The field mappings are on [Field mappings](field-mappings.md), and the conversio
 2. **Otherwise, the first of these that applies**, looked up in the tables below. A rule for one of the
    [Zeek logs](products.md#zeek) with mappings of its own gets none of them:
    1. the Windows category, for `product: windows`;
-   2. the category, for any product;
+   2. the category, for any product, with the service for `category: network`;
    3. for `product: windows` with `service: sysmon` or one of the Windows channels in
       [Windows channel EventIDs](#windows-channel-eventids), the EventIDs the rule requires (for a channel, those of
       the provider the rule names or the channel's usual one);
@@ -192,8 +194,8 @@ No Google parser table covers these. They keep the types of version 1.0.0, excep
 documents for Microsoft-Windows-WMI-Activity, and `category: file_event`, have no type, and `category: webserver` has
 `NETWORK_CONNECTION` too, the type of some events of load balancers and similar products in front of a server). The
 Windows categories above come first for `product: windows`, so these rows are for other products, for rules with no
-product, and for the four product-independent categories (`dns`, `firewall`, `proxy`, `webserver`), which also apply
-on Windows.
+product, and for the five product-independent categories (`dns`, `firewall`, `proxy`, `webserver` and `network`), which
+also apply on Windows.
 
 Categories whose only Sysmon source is an event that exists only on Windows (the registry, named pipes, remote
 threads, driver and image loads, alternate data streams, file creation time changes and DNS queries) have no type on
@@ -225,6 +227,8 @@ other products. Sysmon for Linux exists, but the Sigma taxonomy lists it only fo
 | `category: firewall` | `NETWORK_CONNECTION`, `NETWORK_FLOW` |
 | `category: proxy` | `NETWORK_HTTP` |
 | `category: webserver` | `NETWORK_CONNECTION`, `NETWORK_HTTP` |
+| `category: network`, `service: connection` | `NETWORK_CONNECTION`, `NETWORK_FLOW` |
+| `category: network`, `service: dns` | `NETWORK_DNS` |
 | `service: dns` | `NETWORK_DNS` |
 | `service: netflow` | `NETWORK_CONNECTION`, `NETWORK_FLOW` |
 | `service: apache` | `NETWORK_HTTP` |

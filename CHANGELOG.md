@@ -135,7 +135,9 @@ by AttackIQ as `pysigma-backend-secops`.
   ([#98](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/98)). With the `network` field mappings,
   `record_type` is `network.dns.questions.type`, and `answers` and `answer` are `network.dns.answers.data`; 1.0.0
   rejected them as unknown UDM fields. A record type name from IANA's registry, such as `TXT`, becomes its number (16),
-  because the field is a number.
+  because the field is a number. The names of answer types, DNS classes and response codes become their numbers too, on
+  `network.dns.answers.type`, `network.dns.questions.class`, `network.dns.answers.class` and `network.dns.response_code`
+  ([#236](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/236)).
 - A `|windash` or `|base64offset` value combined with another condition by `and` keeps its meaning
   ([#16](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/16)). Such a value stands for an `OR` of
   its variants, which 1.0.0 wrote without parentheses inside the `AND`, so `image AND -c OR /c` also matched every
@@ -726,8 +728,9 @@ by AttackIQ as `pysigma-backend-secops`.
   the entries for [#210](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/210),
   [#227](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/227),
   [#228](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/228),
-  [#229](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/229) and
-  [#232](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/232) describe their types and mappings.
+  [#229](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/229),
+  [#232](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/232) and
+  [#236](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/236) describe their types and mappings.
   `firewall`, `proxy` and `webserver` no longer give a type or mappings as services, and `dns` still does. In a Zeek
   rule, `service: dns` gives mappings but no event type (see the Zeek entry under Added). `service: apache` and
   `service: nginx`, which got `NETWORK_HTTP` only through the product table, keep it as service entries. `wmi` gets no
@@ -850,27 +853,43 @@ by AttackIQ as `pysigma-backend-secops`.
 - The fields of rules with `category: dns`, `proxy` or `webserver` are mapped
   ([#227](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/227),
   [#228](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/228),
-  [#229](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/229)). 1.0.0 had no mapping for most
-  of their fields. SecOps has one field for the URL, so most conditions on a path, a query string or a file extension
+  [#229](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/229),
+  [#235](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/235),
+  [#236](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/236)). 1.0.0 had no mapping for most of
+  their fields. SecOps has one field for the URL, so most conditions on a path, a query string or a file extension
   become a pattern that finds it in `target.url`, whether that holds a full URL, one without the scheme or only the
   path: `c-uri: /a.php` is `target.url = /^([a-z]+:\/\/)?[^\/?]*\/a\.php$/ nocase`. Web server rules search
-  `NETWORK_CONNECTION` events as well as `NETWORK_HTTP`. `cs-cookie`, `cs-version` and `cs-content-type`, and `cs-host`
-  in web server rules, are errors that say why. See
+  `NETWORK_CONNECTION` events as well as `NETWORK_HTTP`. In proxy rules, `cs-bytes` is `network.sent_bytes` and
+  `sc-bytes` is `network.received_bytes`. `cs-cookie`, `cs-version` and `cs-content-type`, and in web server rules
+  `cs-host`, `cs-bytes`, `sc-bytes`, `time-taken`, `c-win32-status`, `date` and `time`, are errors that say why. See
   [DNS, proxy and web server rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/web-and-dns-rules.md).
 - Rules for Zeek search only Zeek's logs with the log type `BRO_JSON`, and only the kind of log that the rule names, and
   the fields that the Products page lists are mapped
-  ([#129](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/129)): `product: zeek` with
+  ([#129](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/129),
+  [#235](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/235)): `product: zeek` with
   `service: conn`, `dce_rpc`, `dns`, `http`, `kerberos`, `rdp`, `smb_files` or `x509`. For example, a rule with
   `service: dns` gets `metadata.log_type = "BRO_JSON" AND metadata.product_event_type = "dns"` in front of its query.
   These rules get no event type filter, unless they set their own `event_types`. For the fields `Z`,
   `client_header_names` and `request_body_len`, the error says why they aren't mapped. See
   [Products](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/products.md#zeek).
-- Network flow logs are searched
-  ([#232](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/232)). Rules with `category: firewall` and
+- Network flow logs are searched ([#232](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/232),
+  [#235](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/235)). Rules with `category: firewall` and
   rules with `service: netflow` search `NETWORK_CONNECTION` and `NETWORK_FLOW` events. In a `service: netflow` rule,
-  `source.ip`, `source.port`, `destination.ip` and `destination.port` are mapped, unless the rule names a product with
-  mappings of its own. See
+  `source.ip`, `source.port`, `source.bytes`, `destination.ip`, `destination.port` and `destination.bytes` are mapped,
+  unless the rule names a product with mappings of its own. See
   [Network flow logs](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md#network-flow-logs).
+- Rules with `category: network` and `service: connection` or `service: dns` convert with the fields that Sigma's
+  taxonomy gives them ([#236](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/236)). 1.0.0 had no
+  mapping for them. Connection rules search `NETWORK_CONNECTION` and `NETWORK_FLOW` events, and DNS rules `NETWORK_DNS`
+  events. `dns.header.flags` becomes a condition on a field for each flag: `[AA, TC]` is
+  `(network.dns.authoritative = true OR network.dns.truncated = true)`. `event.duration`, `network.type`,
+  `network.state` and `network.history` are errors that say why. The mappings follow Google's parser pages and haven't
+  been checked on real events. See
+  [Network connections and DNS messages](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md#network-connections-and-dns-messages).
+- `LogonId`, `LogonGuid`, `TerminalSessionId` and `UtcTime` are errors that say why
+  ([#236](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/236)), except `LogonGuid` where it is
+  mapped, in authentication rules. See
+  [Limitations](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/limitations.md).
 - Image load, driver load, process access, remote thread and file description fields convert
   ([#108](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/108)). 1.0.0 had no mapping for them.
   With `secops_udm` alone, `ImageLoaded`, `SourceImage` and `TargetImage` are mapped, and `Description`, `Product` and

@@ -47,7 +47,9 @@ from .mappings import (
     CATEGORY_UNMAPPED_FIELD_REASONS,
     LOAD_UNMAPPED_FIELD_REASONS,
     PRODUCT_UNMAPPED_FIELD_REASONS,
+    dns_classes,
     dns_record_types,
+    dns_response_codes,
     enum_mappings,
     get_field_mappings,
     integrity_level_rids,
@@ -542,8 +544,9 @@ class EnsureValidUDMFieldsTransformation(DetectionItemTransformation):
 
     def apply(self, rule: SigmaRule | SigmaCorrelationRule) -> None:
         # Image load and driver load rules say more about some of the fields they can't use (#108), and so do firewall
-        # rules (#210), proxy and web server rules (#228, #229) and rules for the log sources in
-        # `PRODUCT_UNMAPPED_FIELD_REASONS` (#121, #122, #123, #129).
+        # rules (#210), proxy and web server rules (#228, #229, #235, #236), rules with `category: network` and
+        # `service: connection` (#236) and rules for the log sources in `PRODUCT_UNMAPPED_FIELD_REASONS` (#121, #122,
+        # #123, #129).
         source = getattr(rule, _EVENT_SOURCE_ATTRIBUTE, None)
         field_groups = source.field_groups if isinstance(source, EventSource) else ()
         is_load = isinstance(rule, SigmaRule) and rule.logsource.category in ("image_load", "driver_load")
@@ -1047,24 +1050,24 @@ class ConvertAccessMaskTransformation(_ConvertNamesToNumbersTransformation):
         return f"The value {_shown(plain)} can't be used on {field!r}: {reason}"
 
 
-_DNS_RECORD_TYPE_FIELD = "network.dns.questions.type"
+_DNS_RECORD_TYPE_FIELDS = ("network.dns.questions.type", "network.dns.answers.type")
 
 
 @dataclass
 class ConvertDnsRecordTypeTransformation(_ConvertTableNamesTransformation):
-    """Turns DNS record type names into their numbers on `network.dns.questions.type`.
+    """Turns DNS record type names into their numbers on `network.dns.questions.type` and `network.dns.answers.type`.
 
     Sigma rules write `record_type: TXT`, but the UDM field is a number (16), and the backend writes only numbers on a
-    number field (#98). Each value is looked up in `dns_record_types` (`mappings.py`, where its sources are). The check
-    keys on the whole field name after the field mappings, so `record_type` and the UDM field written directly are both
-    converted, and no other field named `type` is.
+    number field (#98, #236). Each value is looked up in `dns_record_types` (`mappings.py`, where its sources are). The
+    check keys on the whole field name after the field mappings, so `record_type` and the UDM fields written directly
+    are converted, and no other field named `type` is.
 
     What is looked up, left alone, merged and rejected is described on `_ConvertNamesToNumbersTransformation`. So
     `[TXT, 16]` gives one `= 16`.
     """
 
     def _applies_to(self, field: str) -> bool:
-        return field == _DNS_RECORD_TYPE_FIELD
+        return field in _DNS_RECORD_TYPE_FIELDS
 
     def _table(self) -> Mapping[str, int]:
         return dns_record_types
@@ -1075,4 +1078,46 @@ class ConvertDnsRecordTypeTransformation(_ConvertTableNamesTransformation):
             f"The value {plain!r} can't be used on {field!r}: write a DNS record type name from IANA's registry (such "
             "as A, TXT or HTTPS) or its number, without wildcards or the cased modifier. ANY and ALL (every record "
             "type) are the number 255"
+        )
+
+
+@dataclass
+class ConvertDnsClassTransformation(_ConvertTableNamesTransformation):
+    """Turns DNS class names into their numbers on `network.dns.questions.class` and `network.dns.answers.class`, such
+    as `IN` into 1 (#236). The names are those in `dns_classes` (`mappings.py`, where its source is).
+
+    What is looked up, left alone, merged and rejected is described on `_ConvertNamesToNumbersTransformation`.
+    """
+
+    def _applies_to(self, field: str) -> bool:
+        return field in ("network.dns.questions.class", "network.dns.answers.class")
+
+    def _table(self) -> Mapping[str, int]:
+        return dns_classes
+
+    def _error_message(self, plain: str, field: str) -> str:
+        return (
+            f"The value {_shown(plain)} can't be used on {field!r}: write a DNS class name "
+            f"({', '.join(dns_classes).upper()}) or its number, without wildcards or the cased modifier"
+        )
+
+
+@dataclass
+class ConvertDnsResponseCodeTransformation(_ConvertTableNamesTransformation):
+    """Turns the names of DNS response codes into their numbers on `network.dns.response_code`, such as `NXDOMAIN` into
+    3 (#236). The names are those in `dns_response_codes` (`mappings.py`, where its source is).
+
+    What is looked up, left alone, merged and rejected is described on `_ConvertNamesToNumbersTransformation`.
+    """
+
+    def _applies_to(self, field: str) -> bool:
+        return field == "network.dns.response_code"
+
+    def _table(self) -> Mapping[str, int]:
+        return dns_response_codes
+
+    def _error_message(self, plain: str, field: str) -> str:
+        return (
+            f"The value {_shown(plain)} can't be used on {field!r}: write the name of a DNS response code from IANA's "
+            "registry (such as NOERROR, SERVFAIL or NXDOMAIN) or its number, without wildcards or the cased modifier"
         )

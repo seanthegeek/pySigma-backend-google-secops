@@ -169,7 +169,16 @@ UNSET_NUMBER_FIELDS: frozenset[str] = frozenset(
 
 # The bool fields the oracle knows. An unset one holds false, as on a SecOps tenant (network.is_proxy, #55), and only
 # = is written on one.
-BOOL_FIELDS: frozenset[str] = frozenset({"network.is_proxy", "security_result.verdict_info.pwn"})
+BOOL_FIELDS: frozenset[str] = frozenset(
+    {
+        "network.dns.authoritative",
+        "network.dns.recursion_available",
+        "network.dns.recursion_desired",
+        "network.dns.truncated",
+        "network.is_proxy",
+        "security_result.verdict_info.pwn",
+    }
+)
 
 
 def zero_value(field: str) -> Scalar:

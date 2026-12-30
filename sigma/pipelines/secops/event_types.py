@@ -34,9 +34,10 @@ the other:
   `process_creation` group in front of the `process` group), #210 (a firewall rule that names no product in
   `PRODUCT_SOURCES` gets the `firewall` group in front of the `network` group), #227, #228 and #229 (the same for DNS,
   proxy and web server rules, with the groups `dns`, `proxy` and `webserver`), #232 (a `service: netflow` rule whose
-  log source isn't in `PRODUCT_SOURCES` gets the `netflow` group) and #127 (a rule whose log source is in
-  `PRODUCT_SOURCES` gets that product's group in front of all others). The filter decision never removes field
-  mappings.
+  log source isn't in `PRODUCT_SOURCES` gets the `netflow` group), #236 (the same for a `category: network` rule with
+  `service: connection` or `service: dns`, with the groups `network_connections` and `network_dns`) and #127 (a rule
+  whose log source is in `PRODUCT_SOURCES` gets that product's group in front of all others). The filter decision never
+  removes field mappings.
   `tests/test_event_sources_1_0_0.py` checks both against a copy of 1.0.0's tables.
 
 `resolve_event_source` returns both. A rule's own top-level `event_types` value replaces them (see
@@ -218,7 +219,8 @@ WINDOWS_CATEGORIES: dict[str, frozenset[str]] = {
 # 18) and DNS queries (22). On any product other than Windows, including none, they get no filter; their field mappings
 # are unchanged.
 #
-# Network flow logs (#232): firewall rules and `service: netflow` rules also search NETWORK_FLOW. Google's parser page
+# Network flow logs (#232): firewall rules, `service: netflow` rules and rules with `category: network` and
+# `service: connection` (#236) also search NETWORK_FLOW. Google's parser page
 # for Azure NSG Flow (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/azure-nsg-flow, last
 # updated 2026-12-21, read 2026-12-29) says of `udm.metadata.event_type`: "Set to NETWORK_FLOW if both principal and
 # target entities are identified, or for all inner flow tuple events."
@@ -258,6 +260,13 @@ GENERIC_CATEGORIES: dict[str, frozenset[str]] = {
     # change log of the F5 BIG-IP LTM parser names "event_type USER_LOGIN and NETWORK_CONNECTION" (2023-03-14).
     "webserver": _types("NETWORK_HTTP", "NETWORK_CONNECTION"),
 }
+
+NETWORK_CATEGORY_SERVICES: dict[str, tuple[frozenset[str], str]] = {
+    "connection": (_NETWORK_TRAFFIC, "network_connections"),
+    "dns": (_types("NETWORK_DNS"), "network_dns"),
+}
+"""The event types and the field group for `category: network`, by service (#236). Sigma's taxonomy names the fields of
+such rules under "Network category". The category with any other service, or with none, gets nothing from this table."""
 
 # Services, for any product. A Windows service whose rule pins event IDs that are all in its log's table here uses
 # those instead.
@@ -718,8 +727,8 @@ def resolve_event_types(rule: SigmaRule) -> frozenset[str]:
     """Return the event types for a rule's `metadata.event_type` filter, or an empty set for no filter.
 
     The lookups are kept apart by kind (a category name is only looked up among categories, and so on), in this
-    order: a Windows category, a generic category, a Windows service by the event IDs its condition pins, the
-    service, the product.
+    order: a Windows category, a generic category, `category: network` with a service in `NETWORK_CATEGORY_SERVICES`, a
+    Windows service by the event IDs its condition pins, the service, the product.
 
     Event IDs are read only for `product: windows` with `service: sysmon` (Google's WINDOWS_SYSMON table) or a
     service in `CHANNEL_PROVIDERS` (its WINEVTLOG rows, for the provider `_winevtlog_provider` chooses). Event IDs on
@@ -742,6 +751,8 @@ def resolve_event_types(rule: SigmaRule) -> frozenset[str]:
         return WINDOWS_CATEGORIES[category]
     if category in GENERIC_CATEGORIES:
         return GENERIC_CATEGORIES[category]
+    if category == "network" and service in NETWORK_CATEGORY_SERVICES:
+        return NETWORK_CATEGORY_SERVICES[service][0]
     if (
         product == "windows"
         and service is not None
@@ -918,6 +929,16 @@ def add_netflow_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[s
     return field_groups
 
 
+def add_network_category_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
+    """Put the group in `NETWORK_CATEGORY_SERVICES` in front of `field_groups` for a rule with `category: network` and
+    one of its services, when `PRODUCT_SOURCES` doesn't have the rule's log source (#236). This is the only place that
+    decides which rules have the groups."""
+    category, service = rule.logsource.category, rule.logsource.service
+    if category == "network" and service in NETWORK_CATEGORY_SERVICES and product_source(rule) is None:
+        return (NETWORK_CATEGORY_SERVICES[service][1], *field_groups)
+    return field_groups
+
+
 def add_product_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
     """Put the group of the rule's product in front of `field_groups` when `PRODUCT_SOURCES` has the rule's log source
     (#127)."""
@@ -929,8 +950,8 @@ def add_product_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[s
 
 def add_front_groups(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
     """Add the groups that go in front of others: `registry_rename`, `image_load`, `process_creation`, `firewall`,
-    `dns`, `proxy`, `webserver` and `netflow`, and in front of them all the group of the product the rule names
-    (`add_product_group`)."""
+    `dns`, `proxy`, `webserver`, `netflow`, `network_connections` and `network_dns`, and in front of them all the group
+    of the product the rule names (`add_product_group`)."""
     for add_group in (
         add_registry_rename_group,
         add_image_load_group,
@@ -938,6 +959,7 @@ def add_front_groups(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[st
         add_firewall_group,
         add_web_group,
         add_netflow_group,
+        add_network_category_group,
         add_product_group,
     ):
         field_groups = add_group(rule, field_groups)
@@ -988,6 +1010,8 @@ def all_event_type_entries() -> Iterator[tuple[str, frozenset[str]]]:
     ):
         for key, event_types in table.items():
             yield f"{name}[{key!r}]", event_types
+    for service, (event_types, _) in NETWORK_CATEGORY_SERVICES.items():
+        yield f"NETWORK_CATEGORY_SERVICES[{service!r}]", event_types
     for provider, event_ids in WINEVTLOG_EVENT_TYPES.items():
         for event_id, event_types in event_ids.items():
             yield f"WINEVTLOG_EVENT_TYPES[{provider!r}][{event_id!r}]", event_types
@@ -1004,3 +1028,5 @@ def all_field_group_entries() -> Iterator[tuple[str, str | None]]:
     ):
         for key, field_group in table.items():
             yield f"{name}[{key!r}]", field_group
+    for service, (_, field_group) in NETWORK_CATEGORY_SERVICES.items():
+        yield f"NETWORK_CATEGORY_SERVICES[{service!r}]", field_group

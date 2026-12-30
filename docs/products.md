@@ -240,6 +240,8 @@ without the key. The keys in the table are Zeek's names of the fields, checked o
 | all but `x509` | `id.orig_p` | `principal.port` |
 | all but `x509` | `id.resp_h` | `target.ip` |
 | all but `x509` | `id.resp_p` | `target.port` |
+| `conn` | `orig_bytes` | `network.sent_bytes` |
+| `conn` | `resp_bytes` | `network.received_bytes` |
 | `dce_rpc` | `endpoint` | `additional.fields["endpoint"]` |
 | `dce_rpc` | `operation` | `additional.fields["operation"]` |
 | `dns` | `query` | `network.dns.questions.name` |
@@ -274,6 +276,8 @@ without the key. The keys in the table are Zeek's names of the fields, checked o
   was converted: pySigma then gives an error.
 - **Some `smb_files` events have no `target.file.full_path`** (checked on real events; the cause isn't known). A rule
   that looks for text in `path`, such as SigmaHQ's `zeek_smb_converted_win_susp_psexec`, doesn't find them.
+- **The packet counts of `conn` aren't mapped.** Google's page puts `orig_pkts` and `resp_pkts` in `additional.fields`
+  and doesn't say under which key.
 - **`rejected` is stored as text.** `rejected: true` and `rejected: 'true'` give the same query.
 - **`resp_mime_types` can be a list in Zeek's log.** How a list with several types is stored hasn't been checked, so an
   exact value may not find such an event.

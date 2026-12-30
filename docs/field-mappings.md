@@ -4,12 +4,14 @@ Field mappings are chosen as in version 1.0.0, apart from the changes the [chang
 
 1. The rule's own `event_types` key, if it has one: each type's group, from the table `EVENT_TYPE_FIELD_GROUPS` in
    `sigma/pipelines/secops/event_types.py`. Types not in that table have no group. A
-   [registry rename](#registry-renames) rule also gets `registry_rename` in front, an
-   [image load](#image-loads) rule `image_load`, a [process creation](#process-creation) rule with the `process`
-   group `process_creation`, a [firewall](#firewall-rules) rule with the `network` group `firewall`, a
-   [DNS, proxy or web server rule](web-and-dns-rules.md) with the `network` group `dns`, `proxy` or `webserver`, and a
-   [`service: netflow`](#network-flow-logs) rule `netflow`. A rule that names a product with mappings of its own gets
-   that product's group in front of all others, here and in the next two steps (see [Products](products.md)).
+   [registry rename](#registry-renames) rule also gets `registry_rename` in front, an [image load](#image-loads) rule
+   `image_load`, a [process creation](#process-creation) rule with the `process` group `process_creation`, a
+   [firewall](#firewall-rules) rule with the `network` group `firewall`, a
+   [DNS, proxy or web server rule](web-and-dns-rules.md) with the `network` group `dns`, `proxy` or `webserver`, a
+   [`service: netflow`](#network-flow-logs) rule `netflow`, and a
+   [`category: network`](#network-connections-and-dns-messages) rule `network_connections` or `network_dns`. A rule that
+   names a product with mappings of its own gets that product's group in front of all others, here and in the next two
+   steps (see [Products](products.md)).
 2. Otherwise the category, the service or the product, the first found in the first table below. Each name is looked
    up only among names of its own kind.
 3. Otherwise the EventIDs in sections whose names start with `sel`: in each, the first top-level `EventID` item with a
@@ -18,12 +20,12 @@ Field mappings are chosen as in version 1.0.0, apart from the changes the [chang
    count.
 
 The groups are `process`, `process_creation`, `file`, `network`, `registry`, `registry_rename`, `image_load`,
-`firewall`, `dns`, `proxy`, `webserver`, `netflow`, `authentication`, `common` and one for each log source on
-[Products](products.md), such as `github`, from `mappings.py`. A group maps Sigma field names to UDM fields for that
-kind of event, and the common mappings (shared by every kind) are applied to the fields the group doesn't map. "common
-only" means the rule has no group of its own. The `metadata.event_type` filter and the rule's `event_types` key are
-explained on [Event types](event-types.md), and the conditions on the log type and the kind of Zeek log on
-[Products](products.md).
+`firewall`, `dns`, `proxy`, `webserver`, `netflow`, `network_connections`, `network_dns`, `authentication`, `common` and
+one for each log source on [Products](products.md), such as `github`, from `mappings.py`. A group maps Sigma field names
+to UDM fields for that kind of event, and the common mappings (shared by every kind) are applied to the fields the group
+doesn't map. "common only" means the rule has no group of its own. The `metadata.event_type` filter and the rule's
+`event_types` key are explained on [Event types](event-types.md), and the conditions on the log type and the kind of
+Zeek log on [Products](products.md).
 
 For rules with `product: windows` and `service: sysmon`, and for more rules with the `secops_sysmon` pipeline, a few
 fields are mapped before the groups are used, to where Google's parser for Sysmon stores them. [Sysmon](sysmon.md) lists
@@ -232,13 +234,66 @@ such as `file_event` for a product other than Windows, gives no event type filte
 In a `service: netflow` rule:
 
 - `source.ip` is `principal.ip`, and `source.port` is `principal.port`;
-- `destination.ip` is `target.ip`, and `destination.port` is `target.port`.
+- `destination.ip` is `target.ip`, and `destination.port` is `target.port`;
+- `source.bytes` is `network.sent_bytes`, and `destination.bytes` is `network.received_bytes`
+  ([#235](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/235)).
 
 Google's [NETFLOW_OTEL parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/netflow-otel)
-puts the source and destination addresses and ports in these UDM fields. The `netflow` group has these mappings. A rule
-that [Products](products.md) covers, such as one with `product: github`, doesn't have the group. The group maps no other
+puts the source and destination addresses and ports in these UDM fields. It has no received bytes: it stores the total
+in `network.sent_bytes`. The page for Google Cloud VPC flow logs has only sent bytes too. So a condition on
+`destination.bytes` finds none of those logs. The `netflow` group has these mappings. A rule that
+[Products](products.md) covers, such as one with `product: github`, doesn't have the group. The group maps no other
 names, so for other data, write the UDM field in the rule. A `service: netflow` rule that also has `category: firewall`,
 `dns`, `proxy` or `webserver` has the mappings of both.
+
+## Network connections and DNS messages
+
+The
+[Sigma taxonomy](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-appendix-taxonomy.md)
+names the fields of rules with `category: network` and `service: connection` or `service: dns`
+([#236](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/236)). Connection rules search
+`NETWORK_CONNECTION` and `NETWORK_FLOW` events, and DNS rules `NETWORK_DNS` events. The mappings need both the category
+and the service, and a rule that names a [product](products.md) with mappings of its own has that product's instead:
+
+| Service | Sigma field | UDM field |
+| --- | --- | --- |
+| `connection` | `source.ip` | `principal.ip` |
+| `connection` | `source.port` | `principal.port` |
+| `connection` | `destination.ip` | `target.ip` |
+| `connection` | `destination.port` | `target.port` |
+| `connection` | `source.bytes` | `network.sent_bytes` |
+| `connection` | `destination.bytes` | `network.received_bytes` |
+| `connection` | `source.packets` | `network.sent_packets` |
+| `connection` | `destination.packets` | `network.received_packets` |
+| `connection` | `network.transport` | `network.ip_protocol` |
+| `connection` | `network.protocol` | `network.application_protocol` |
+| `dns` | `source.ip` | `principal.ip` |
+| `dns` | `source.port` | `principal.port` |
+| `dns` | `destination.ip` | `target.ip` |
+| `dns` | `destination.port` | `target.port` |
+| `dns` | `dns.id` | `network.dns.id` |
+| `dns` | `dns.question.name` | `network.dns.questions.name` |
+| `dns` | `dns.question.type` | `network.dns.questions.type` |
+| `dns` | `dns.question.class` | `network.dns.questions.class` |
+| `dns` | `dns.answers.name` | `network.dns.answers.name` |
+| `dns` | `dns.answers.type` | `network.dns.answers.type` |
+| `dns` | `dns.answers.class` | `network.dns.answers.class` |
+| `dns` | `dns.answers.data` | `network.dns.answers.data` |
+| `dns` | `dns.answers.ttl` | `network.dns.answers.ttl` |
+| `dns` | `dns.response.code` | `network.dns.response_code` |
+
+- `network.community_id` is a UDM field already.
+- `dns.header.flags` becomes a condition on a field for each flag, and names of record types, DNS classes, response
+  codes and two protocols are changed to what SecOps stores. See [Field values](field-values.md#dnsheaderflags).
+- `event.duration`, `network.type`, `network.state` and `network.history` are errors that say why
+  ([Limitations](limitations.md)).
+- The mappings follow Google's parser pages, such as those for
+  [Zeek](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/bro-json),
+  [Corelight](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/corelight) and
+  [Windows DNS](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-dns). They haven't been
+  checked on real events. Some logs have no received bytes (see [Network flow logs](#network-flow-logs)), and the parser
+  for Zeek's JSON logs keeps the packet counts in `additional.fields`, so a condition on `source.packets` finds none of
+  those.
 
 ## PowerShell script and service fields
 

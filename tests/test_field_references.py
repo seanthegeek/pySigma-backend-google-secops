@@ -515,11 +515,13 @@ def test_a_field_that_a_step_maps_to_several_names():
 
 def _group_choices() -> Iterable[tuple[str, ...]]:
     """Every combination of field groups in every order, also with registry_rename, image_load, process_creation,
-    firewall, dns, proxy, webserver, netflow or a product's group in front: more than can occur."""
+    firewall, dns, proxy, webserver, netflow, network_connections, network_dns or a product's group in front: more than
+    can occur."""
     for size in range(len(FIELD_GROUP_PRECEDENCE) + 1):
         for groups in itertools.permutations(FIELD_GROUP_PRECEDENCE, size):
             yield groups
-            yield ("netflow", *groups)
+            for service in ("netflow", "network_connections", "network_dns"):
+                yield (service, *groups)
             for source in PRODUCT_SOURCES.values():
                 yield (source.field_group, *groups)
             if "registry" in groups:
@@ -549,6 +551,8 @@ def test_one_step_maps_every_field_as_two_steps_did():
         "firewall",
         "image_load",
         "netflow",
+        "network_connections",
+        "network_dns",
         "process_creation",
         "proxy",
         "registry_rename",

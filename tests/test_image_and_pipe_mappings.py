@@ -183,6 +183,15 @@ REFUSED = {
         _sysmon_reason("FileVersion", f"{SOFTWARE}.version", "process creations and image loads (EventIDs 1 and 7)"),
     ),
     "GrantedAccess": (ACCESS, f"{PLAIN.format(field='GrantedAccess')}: {GRANTED}"),
+    "LogonId": (PROCESS, _sysmon_reason("LogonId", "principal.network.session_id")),
+    "LogonGuid": (PROCESS, _sysmon_reason("LogonGuid", 'additional.fields["LogonGuid"]')),
+    "TerminalSessionId": (PROCESS, _sysmon_reason("TerminalSessionId", 'additional.fields["TerminalSessionId"]')),
+    "UtcTime": (
+        PROCESS,
+        f"{PLAIN.format(field='UtcTime')}: It is part of the event's time, which SecOps keeps in "
+        "metadata.event_timestamp, and the backend can't write a condition on a time. Leave it out of the rule, and "
+        "choose the time range where you run the search or the rule",
+    ),
 }
 
 

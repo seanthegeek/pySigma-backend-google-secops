@@ -1,5 +1,6 @@
 """Network flow logs (#232): `category: firewall` and `service: netflow` rules search NETWORK_CONNECTION and
-NETWORK_FLOW events, and a `service: netflow` rule has mappings for addresses and ports. Whole outputs are compared."""
+NETWORK_FLOW events, and a `service: netflow` rule has mappings for addresses, ports and bytes (#235). Whole outputs are
+compared."""
 
 from typing import Any
 
@@ -64,6 +65,18 @@ def test_a_netflow_rule_in_yara_l():
             'any $event1.target.ip = "10.0.0.2" nocase AND $event1.target.port = 80',
         ]
     )
+
+
+@FORMATS
+def test_a_netflow_rules_bytes(output_format: str):
+    rule = _rule({"source.bytes|gt": 100000000, "destination.bytes": 0}, NETFLOW)
+    if output_format == "default":
+        expected = f"{TYPES} AND network.sent_bytes > 100000000 AND network.received_bytes = 0"
+    else:
+        expected = _yara_l(
+            [EVENT_TYPES, "$event1.network.sent_bytes > 100000000 AND $event1.network.received_bytes = 0"]
+        )
+    assert _convert(rule, output_format) == expected
 
 
 def test_sigmahqs_netflow_rule():
@@ -163,7 +176,9 @@ detection:
     )
 
 
-@pytest.mark.parametrize("field", ["source.ip", "source.port", "destination.ip", "destination.port"])
+@pytest.mark.parametrize(
+    "field", ["source.ip", "source.port", "source.bytes", "destination.ip", "destination.port", "destination.bytes"]
+)
 @pytest.mark.parametrize(
     "logsource",
     [
@@ -182,7 +197,7 @@ def test_other_rules_have_none_of_the_netflow_names(logsource: dict[str, str], f
     assert str(error.value) == f"Field '{field}' isn't a UDM field, and the secops_udm pipeline didn't map it to one"
 
 
-@pytest.mark.parametrize("field", ["protocol", "bytes", "src_ip"])
+@pytest.mark.parametrize("field", ["protocol", "bytes", "source.packets", "src_ip"])
 def test_other_fields_of_a_netflow_rule_are_errors(field: str):
     with pytest.raises(InvalidUDMFieldError, match=f"Field '{field}' isn't a UDM field"):
         _convert(_rule({field: "1"}, NETFLOW))
