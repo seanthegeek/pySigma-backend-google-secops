@@ -545,6 +545,12 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   Google's parser stores it in one of two fields, depending on the event, so a condition on it searches both (#215).
   The last is `action` in firewall rules: a word that `firewall.py` knows is searched as a name in
   `security_result.action`, and any other text or number in `security_result.action_details` (#210).
+- **Map every field that Sigma and SecOps both support (the maintainer's rule),** whether or not a SigmaHQ rule uses it.
+  Take the fields to map from Sigma's
+  [taxonomy](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-appendix-taxonomy.md) as well
+  as from SigmaHQ's rules, and look each one up on Google's parser pages. A field that can't be mapped is refused with
+  the reason
+  ([#236](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/236)).
 - `sigma/backends/secops/correlation.py`: reads and checks a correlation rule for the backend (`checked_correlation`,
   `check_reachable`, `grouping_field`, `check_comparable` and `counted_field`), and holds the messages for what can't
   be converted. It imports nothing from `secops.py`.
