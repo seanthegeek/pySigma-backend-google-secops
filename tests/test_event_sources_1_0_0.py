@@ -163,7 +163,8 @@ SYSMON_IDS_NEW_IN_GOOGLE = {"2", "255"}
 # #31: Security event IDs that 1.0.0 gave names outside the UDM enum.
 SECURITY_IDS_WITH_CORRECTED_NAMES = {"4656", "4657", "4660", "4663", "4697", "4728", "4732", "4756"}
 # #51: names 1.0.0 had in its service table that the Sigma taxonomy has as categories. As categories they keep their
-# types and mappings; as services they lose them.
+# types and mappings, and each gets mappings of its own (#210, #227, #228, #229). `firewall` also gets NETWORK_FLOW
+# (#232), and `webserver` NETWORK_CONNECTION (#229). As services they lose them, except `dns`.
 MOVED_TO_CATEGORIES = {"dns", "firewall", "proxy", "webserver"}
 # 1.0.0 matched `service: apache` and `service: nginx` in its product table (#51). They are kept as services.
 KEPT_AS_SERVICES = {"apache", "nginx"}
@@ -298,6 +299,8 @@ def intended_change(combination: Combination) -> tuple[str, str]:
             return TYPES_ONLY, "#48: Sysmon categories get Google's WINDOWS_SYSMON types"
         if category == "webserver":
             return TYPES_ONLY, "#229: web server rules also search NETWORK_CONNECTION events"
+        if category == "firewall":
+            return TYPES_ONLY, "#232: firewall rules search NETWORK_FLOW too"
         return EXACT, ""
     if service == "wmi" and category is None:
         return NO_FILTER, "#51: wmi no longer gets PROCESS_LAUNCH"
@@ -558,6 +561,8 @@ def test_resolution_matches_main_except_intended_changes(combination):
     elif allowed == TYPES_ONLY:
         assert new_mapping == expected_mapping(combination, main_mapping)
         assert new_types != main_types
+        if reason.startswith("#232"):
+            assert new_types == {"NETWORK_CONNECTION", "NETWORK_FLOW"}
     elif allowed == NO_FILTER:
         # #73: exactly no types, where main gave some, so a wrong type fails here.
         assert new_types == frozenset()
@@ -602,18 +607,18 @@ EXPECTED_RENAME_ONLY = 11
 EXPECTED_IMAGE_LOAD = 7
 
 
-EXPECTED_COUNTS = {EXACT: 285, TYPES_ONLY: 283, NO_FILTER: 1045, TYPES_AND_MAPPINGS: 251, GOOGLE_TYPES: 138}
+EXPECTED_COUNTS = {EXACT: 278, TYPES_ONLY: 290, NO_FILTER: 1045, TYPES_AND_MAPPINGS: 251, GOOGLE_TYPES: 138}
 
 
 @pytest.mark.parametrize("name", sorted(MOVED_TO_CATEGORIES))
-def test_categories_moved_from_the_service_table_are_unchanged(name):
-    """Apart from the second event type of a web server rule (#229)."""
+def test_categories_moved_from_the_service_table_keep_their_1_0_0_results_and_two_get_more(name):
+    """Firewall rules also search NETWORK_FLOW (#232), and web server rules NETWORK_CONNECTION (#229)."""
+    added = {"firewall": {"NETWORK_FLOW"}, "webserver": {"NETWORK_CONNECTION"}}.get(name, set())
     for product in PRODUCTS:
         combination = Combination(product=product, category=name)
-        assert intended_change(combination)[0] == (TYPES_ONLY if name == "webserver" else EXACT)
+        assert intended_change(combination)[0] == (TYPES_ONLY if added else EXACT)
         main_types, main_mapping = main_resolution(combination)
-        types = main_types | {"NETWORK_CONNECTION"} if name == "webserver" else main_types
-        assert new_resolution(combination) == (types, expected_mapping(combination, main_mapping))
+        assert new_resolution(combination) == (main_types | added, expected_mapping(combination, main_mapping))
 
 
 @pytest.mark.parametrize("product", PRODUCTS)

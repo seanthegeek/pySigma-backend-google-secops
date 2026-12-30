@@ -221,12 +221,13 @@ EXPECTED_GENERIC_CATEGORIES = {
     "file_rename": {"FILE_MOVE"},
     **{name: set() for name in WINDOWS_ONLY_CATEGORIES},
     "dns": {"NETWORK_DNS"},
-    "firewall": {"NETWORK_CONNECTION"},
+    "firewall": {"NETWORK_CONNECTION", "NETWORK_FLOW"},
     "proxy": {"NETWORK_HTTP"},
     "webserver": {"NETWORK_HTTP", "NETWORK_CONNECTION"},
 }
 EXPECTED_SERVICES = {
     "dns": {"NETWORK_DNS"},
+    "netflow": {"NETWORK_CONNECTION", "NETWORK_FLOW"},
     "apache": {"NETWORK_HTTP"},
     "nginx": {"NETWORK_HTTP"},
     "wmi": set(),

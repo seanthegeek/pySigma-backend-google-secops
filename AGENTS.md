@@ -580,10 +580,12 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      [Image loads](docs/field-mappings.md#image-loads)). A process creation rule gets the `process_creation` group in
      front of `process` (`add_process_creation_group`, #108), which maps `Description`, `Product` and `Company`, so no
      other rule gets them. A `category: firewall` rule gets the `firewall` group in front of `network`
-     (`add_firewall_group`, #210), unless its log source is in `PRODUCT_SOURCES`, and `category: dns`, `proxy` and
-     `webserver` rules get the group with that name in the same way (`add_web_group`, #227, #228, #229). A rule whose log
-     source is there gets that product's group in front of all of these (`add_product_group`, #127). The step stores the
-     types in the rule's `event_types` custom attribute as a sorted list, and removes it when there are none (#189).
+     (`add_firewall_group`, #210), `category: dns`, `proxy` and `webserver` rules get the group with that name in the
+     same way (`add_web_group`, #227, #228, #229), and a `service: netflow` rule gets the `netflow` group
+     (`add_netflow_group`, #232), in all these cases unless its log source is in `PRODUCT_SOURCES`. `category: firewall`
+     and `service: netflow` rules search `NETWORK_CONNECTION` and `NETWORK_FLOW` (#232). A rule whose log source is in
+     `PRODUCT_SOURCES` gets that product's group in front of all of these (`add_product_group`, #127). The step stores
+     the types in the rule's `event_types` custom attribute as a sorted list, and removes it when there are none (#189).
      `to_dict()` saves it, and converting the saved rule reads it as the rule's own value: a filter that came from event
      IDs would otherwise be lost, because the field mappings have renamed `EventID` by then;
   4. for a rule with the `registry` field group, replaces the values of Sysmon's `EventType` field (`SetValue`,
@@ -816,9 +818,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `_PARTS` lists the fields and the part of the URL each stands for. `UrlConditionTransformation` runs on the rules
     with the `proxy` or `webserver` field group, which only `add_web_group` (`event_types.py`) gives. `_Reader` decides
     what one value looks for, or refuses it.
-    - A condition that isn't searched for as it is written gets a `UrlPattern` as its value: fixed pattern text from this
-      module and the rule's own values. No text from a rule becomes pattern text here. `SecOpsBackend._url_condition`
-      writes the values with `_regex_body` and the whole with `_regex_literal`.
+    - A condition that isn't searched for as it is written gets a `UrlPattern` as its value: fixed pattern text from
+      this module and the rule's own values. No text from a rule becomes pattern text here.
+      `SecOpsBackend._url_condition` writes the values with `_regex_body` and the whole with `_regex_literal`.
     - A pattern with values is written with `nocase`, and never with `(?i)`. For a `|cased` value there is no `nocase`,
       so the optional scheme has both cases. The test for a query string, `/\?./`, has no letters and no `nocase`.
     - `_HOST_NOT_SCHEME` is used where the text after the first `/` can itself start with `/`. With `_HOST` there,
@@ -847,7 +849,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     an [image load](docs/field-mappings.md#image-loads) rule `image_load` (#109), a
     [process creation](docs/field-mappings.md#process-creation) rule `process_creation` (#108), a
     [firewall](docs/field-mappings.md#firewall-rules) rule `firewall` (#210), and a
-    [DNS, proxy or web server](docs/web-and-dns-rules.md) rule `dns`, `proxy` or `webserver` (#227, #228, #229).
+    [DNS, proxy or web server](docs/web-and-dns-rules.md) rule `dns`, `proxy` or `webserver` (#227, #228, #229). With
+    its own `event_types`, such a rule or a firewall rule gets its group only when those types give it the `network`
+    group. A [`service: netflow`](docs/field-mappings.md#network-flow-logs) rule gets `netflow` (#232), whatever its own
+    `event_types`.
     `product_source` finds the rule's product and service in `PRODUCT_SOURCES`, the only place that says which log
     sources have a source condition (#114), and `log_types` and `add_product_group` both use it. A rule in the table,
     with its exact names, gets the log type condition and the field group in front of all others (#127), whatever its
@@ -1291,9 +1296,9 @@ third. Read the detail page, not only an overview, because overviews leave out e
   [linking documentation](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue)
   asks for the full syntax for each issue (`Fixes #1, fixes #2`); `Fixes #1, #2` isn't the documented form. GitHub
   closes linked issues a few seconds after the merge, so check again after that before closing any by hand.
-- **When mappings are incomplete for lack of data, the issue stays open** (the maintainer's rule). It gets a comment that
-  lists what is complete, what is missing and how others can help, and the "help wanted" label. The PR says "Part of #N",
-  and no commit message has a closing keyword for that issue.
+- **When mappings are incomplete for lack of data, the issue stays open** (the maintainer's rule). It gets a comment
+  that lists what is complete, what is missing and how others can help, and the "help wanted" label. The PR says "Part
+  of #N", and no commit message has a closing keyword for that issue.
 - **Handle bugs found along the way.** When work on one thing turns up a different bug (in a review, while
   planning, or a type-checker error that turns out to be a real bug), first decide whether to raise it at all.
   Security problems always go to the maintainer (step 1). For everything else (steps 2 to 6), before raising, filing

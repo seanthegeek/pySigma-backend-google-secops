@@ -8,7 +8,8 @@ pipeline maps their fields to the UDM fields that Google's parsers for these pro
 [product](products.md) with mappings of its own doesn't get these.
 
 The [event types](event-types.md) are `NETWORK_DNS` for DNS rules, `NETWORK_HTTP` for proxy rules, and `NETWORK_HTTP` or
-`NETWORK_CONNECTION` for web server rules.
+`NETWORK_CONNECTION` for web server rules. A rule with its own [`event_types`](event-types.md#how-the-filter-is-chosen)
+keeps these mappings only when at least one of them is a network type, such as `NETWORK_HTTP`.
 
 ## Fields
 

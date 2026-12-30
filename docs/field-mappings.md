@@ -6,10 +6,10 @@ Field mappings are chosen as in version 1.0.0, apart from the changes the [chang
    `sigma/pipelines/secops/event_types.py`. Types not in that table have no group. A
    [registry rename](#registry-renames) rule also gets `registry_rename` in front, an
    [image load](#image-loads) rule `image_load`, a [process creation](#process-creation) rule with the `process`
-   group `process_creation`, and a [firewall](#firewall-rules) rule with the `network` group
-   `firewall`. In the same way, a [DNS, proxy or web server rule](web-and-dns-rules.md) gets `dns`, `proxy` or
-   `webserver`. A rule that names a product with mappings of its own gets that product's group in front of
-   all others, here and in the next two steps (see [Products](products.md)).
+   group `process_creation`, a [firewall](#firewall-rules) rule with the `network` group `firewall`, a
+   [DNS, proxy or web server rule](web-and-dns-rules.md) with the `network` group `dns`, `proxy` or `webserver`, and a
+   [`service: netflow`](#network-flow-logs) rule `netflow`. A rule that names a product with mappings of its own gets
+   that product's group in front of all others, here and in the next two steps (see [Products](products.md)).
 2. Otherwise the category, the service or the product, the first found in the first table below. Each name is looked
    up only among names of its own kind.
 3. Otherwise the EventIDs in sections whose names start with `sel`: in each, the first top-level `EventID` item with a
@@ -18,7 +18,7 @@ Field mappings are chosen as in version 1.0.0, apart from the changes the [chang
    count.
 
 The groups are `process`, `process_creation`, `file`, `network`, `registry`, `registry_rename`, `image_load`,
-`firewall`, `dns`, `proxy`, `webserver`, `authentication`, `common` and one for each log source on
+`firewall`, `dns`, `proxy`, `webserver`, `netflow`, `authentication`, `common` and one for each log source on
 [Products](products.md), such as `github`, from `mappings.py`. A group maps Sigma field names to UDM fields for that
 kind of event, and the common mappings (shared by every kind) are applied to the fields the group doesn't map. "common
 only" means the rule has no group of its own. The `metadata.event_type` filter and the rule's `event_types` key are
@@ -49,8 +49,8 @@ can come from any of the three steps above:
 - EventID 12, 13 or 14 in the `sel...` sections;
 - a registry type, such as `REGISTRY_MODIFICATION`, in the rule's own `event_types`.
 
-A rule with its own `event_types` has only the mappings of those types. If none of them is a registry type, it gets no
-rename mapping, even with `category: registry_rename`.
+A rule with its own `event_types` has the `registry` mappings only when one of those types is a registry type. Without
+one, it gets no rename mapping, even with `category: registry_rename`.
 
 The conditions are:
 
@@ -210,6 +210,34 @@ Other values and names:
 `username` is an error, because the parsers don't agree on one field for a user's name. It can be in
 `principal.user.userid`, the user who sends the traffic, or in `target.user.userid`, the one who receives it. In
 the rule, write the UDM field that your firewall's events have.
+
+## Network flow logs
+
+A network flow log records which addresses and ports talked to each other. `category: firewall` rules and
+`service: netflow` rules search `NETWORK_CONNECTION` and `NETWORK_FLOW` events. Google's
+[Azure NSG Flow parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/azure-nsg-flow)
+gives its flow records the type `NETWORK_FLOW`. Google's pages for
+[NETFLOW_OTEL](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/netflow-otel),
+[AWS VPC flow logs](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/aws-vpc-flow) and
+[Google Cloud VPC flow logs](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/gcp-vpc-flow)
+don't clearly say which type their ordinary flow records get. If your flow logs have another type, list it in the rule's
+own [`event_types`](event-types.md). In a `category: firewall` rule, keep `NETWORK_FLOW` or another network type in the
+list, because its field mappings depend on it.
+
+If the [Event types](event-types.md) page lists a `service: netflow` rule's category for its product, the category
+decides the event types instead. For example, `category: dns` searches `NETWORK_DNS`. A category with no types there,
+such as `file_event` for a product other than Windows, gives no event type filter.
+
+In a `service: netflow` rule:
+
+- `source.ip` is `principal.ip`, and `source.port` is `principal.port`;
+- `destination.ip` is `target.ip`, and `destination.port` is `target.port`.
+
+Google's [NETFLOW_OTEL parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/netflow-otel)
+puts the source and destination addresses and ports in these UDM fields. The `netflow` group has these mappings. A rule
+that [Products](products.md) covers, such as one with `product: github`, doesn't have the group. The group maps no other
+names, so for other data, write the UDM field in the rule. A `service: netflow` rule that also has `category: firewall`,
+`dns`, `proxy` or `webserver` has the mappings of both.
 
 ## PowerShell script and service fields
 
