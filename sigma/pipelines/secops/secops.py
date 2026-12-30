@@ -10,11 +10,14 @@ from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline, QueryP
 from .firewall import FirewallActionTransformation
 from .hashes import IMPORT_HASH_FIELD
 from .mappings import enum_mappings
+from .network import NetworkCategoryValueTransformation
 from .postprocessing import PrependMetadataPostprocessingTransformation
 from .sysmon import sysmon_items
 from .transformations import (
     ConvertAccessMaskTransformation,
+    ConvertDnsClassTransformation,
     ConvertDnsRecordTypeTransformation,
+    ConvertDnsResponseCodeTransformation,
     ConvertEnumValueTransformation,
     ConvertIntegrityLevelTransformation,
     ConvertSysmonRegistryEventTypeTransformation,
@@ -88,6 +91,13 @@ def _zeek_boolean_proc_item() -> ProcessingItem:
     )
 
 
+def _network_category_value_proc_item() -> ProcessingItem:
+    return ProcessingItem(
+        identifier="secops_network_category_value",
+        transformation=NetworkCategoryValueTransformation(),
+    )
+
+
 def _event_type_field_mapping_proc_item() -> ProcessingItem:
     return ProcessingItem(
         identifier="secops_event_type_field_mappings",
@@ -113,6 +123,20 @@ def _convert_dns_record_type_proc_item() -> ProcessingItem:
     return ProcessingItem(
         identifier="secops_convert_dns_record_type",
         transformation=ConvertDnsRecordTypeTransformation(),
+    )
+
+
+def _convert_dns_class_proc_item() -> ProcessingItem:
+    return ProcessingItem(
+        identifier="secops_convert_dns_class",
+        transformation=ConvertDnsClassTransformation(),
+    )
+
+
+def _convert_dns_response_code_proc_item() -> ProcessingItem:
+    return ProcessingItem(
+        identifier="secops_convert_dns_response_code",
+        transformation=ConvertDnsResponseCodeTransformation(),
     )
 
 
@@ -171,12 +195,15 @@ def secops_udm_pipeline(prepend_metadata: bool = True) -> ProcessingPipeline:
             _firewall_action_proc_item(),
             _url_condition_proc_item(),
             _zeek_boolean_proc_item(),
+            _network_category_value_proc_item(),
             _event_type_field_mapping_proc_item(),
             _grouped_alias_field_name_proc_item(),
             _udm_validation_proc_item(),
             _convert_integrity_level_proc_item(),
             _convert_access_mask_proc_item(),
             _convert_dns_record_type_proc_item(),
+            _convert_dns_class_proc_item(),
+            _convert_dns_response_code_proc_item(),
             _convert_enum_values_proc_item(),
             _remove_hash_algo_from_hashes_proc_item(),
         ],

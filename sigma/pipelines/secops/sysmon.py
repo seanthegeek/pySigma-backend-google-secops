@@ -2,8 +2,9 @@
 
 `secops_udm` maps a field to where Google's parsers agree. The WINDOWS_SYSMON page
 (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon, read 2026-12-28, last updated
-2026-12-21) differs for the fields in `SYSMON_FIELDS`, and only those are handled here. The quotes below are from its
-table "Field mapping reference: WINDOWS_SYSMON". None of this has been checked on real Sysmon events.
+2026-12-21) differs for the fields in `SYSMON_FIELDS`, and only those are handled here, as are the prefix of the
+process GUIDs (`_GUID_FIELDS`) and the fields a condition can't use. The quotes below are from its table "Field mapping
+reference: WINDOWS_SYSMON". None of this has been checked on real Sysmon events.
 
 `sysmon_items()` makes the one pipeline step that does it. Two pipelines have that step, and only the rules it runs on
 differ, so they can't drift apart:
@@ -13,16 +14,25 @@ differ, so they can't drift apart:
 - `secops_udm_pipeline()`, for the rules that name Sysmon themselves (`service: sysmon`).
 
 Running the step again changes nothing. It leaves a name from the table as it is only where the row isn't about the
-rule's events, or for `User` in a rule about clipboard changes, and it does the same the next time.
+rule's events, or for `User` in a rule about clipboard changes, and it does the same the next time. A process GUID
+that already starts with `SYSMON:` gets no second prefix.
 """
 
+import copy
 from dataclasses import dataclass
 from typing import Any
 
 from sigma.conditions import ConditionAND, ConditionOR
 from sigma.correlations import SigmaCorrelationRule
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaRuleLocation
-from sigma.modifiers import SigmaAllModifier, SigmaCaseSensitiveModifier, SigmaModifier, SigmaNegateModifier
+from sigma.modifiers import (
+    SigmaAllModifier,
+    SigmaBase64Modifier,
+    SigmaBase64OffsetModifier,
+    SigmaCaseSensitiveModifier,
+    SigmaModifier,
+    SigmaNegateModifier,
+)
 from sigma.processing.conditions import RuleProcessingCondition
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import FieldMappingTransformation
@@ -32,6 +42,7 @@ from sigma.types import (
     SigmaBool,
     SigmaCasedString,
     SigmaExists,
+    SigmaExpansion,
     SigmaFieldReference,
     SigmaNull,
     SigmaString,
@@ -41,7 +52,14 @@ from sigma.types import (
 
 from .event_types import is_sysmon_rule, sysmon_event_ids
 from .mappings import GRANTED_ACCESS_REASON
-from .transformations import _describe_value, _is_only_stars, _shown, _string_of, _without_empty_text
+from .transformations import (
+    SYSMON_STEP_REASONS,
+    _describe_value,
+    _is_only_stars,
+    _shown,
+    _string_of,
+    _without_empty_text,
+)
 
 USER_DOMAIN_FIELD = "principal.administrative_domain"
 USER_NAME_FIELD = "principal.user.userid"
@@ -54,16 +72,31 @@ class SysmonField:
     `sigma` is the field's name in a rule and `udm` the UDM field. `event_ids` are the Sysmon events this is about, or
     `None` for every event that has the field. When it isn't `None`, the row applies only to a rule whose events are all
     among them.
+
+    `not_in` are events that don't have the field and for which the page has nothing in the UDM field, not even another
+    Sysmon field. A rule about both kinds of event can use the row too, because the field isn't set in either form.
     """
 
     sigma: str
     udm: str
     event_ids: frozenset[str] | None = None
+    not_in: frozenset[str] = frozenset()
+
+    def applies_to(self, event_ids: frozenset[str]) -> bool:
+        """Whether the row can be used in a rule about these events, of which an empty set means any."""
+        if self.event_ids is None:
+            return True
+        return bool(event_ids & self.event_ids) and event_ids <= self.event_ids | self.not_in
 
 
-# Two rows need more than a new name: a condition on `User` is split between two UDM fields (`_split_user`), and one on
-# `QueryStatus` is refused (`_refused_fields`). The UDM fields given here for them are used where a rule only lists the
-# field: in its `fields`, and in a correlation rule's `group-by`, aliases and `field`.
+# Some rows need more than a new name: a condition on `User` is split between two UDM fields (`_split_user`), one on
+# `QueryStatus` is refused (`_refused_fields`), a process GUID gets a prefix (`_GUID_FIELDS`), and `RuleName` and `ID`
+# can't be asked whether they are set (`_UNSET_REASONS`). The UDM fields given here for `User` and `QueryStatus` are
+# used where a rule only lists the field: in its `fields`, and in a correlation rule's `group-by`, aliases and `field`.
+#
+# The same field can have more than one row, for different events. A field with no row for a rule's events is left to
+# `secops_udm`, except a process GUID, which is refused (`_refused_fields`). If `secops_udm` doesn't map it either, the
+# error says for which events it is mapped (`_other_events_reason`).
 SYSMON_FIELDS: tuple[SysmonField, ...] = (
     # "If the EventID log field value is equal to 1 then, OriginalFileName log field is mapped to the src.file.full_path
     # UDM field." The page doesn't say where it is for an image load, so `secops_udm` maps it there.
@@ -113,10 +146,167 @@ SYSMON_FIELDS: tuple[SysmonField, ...] = (
     SysmonField("StartModule", 'additional.fields["StartModule"]'),
     SysmonField("StartFunction", 'additional.fields["StartFunction"]'),
     SysmonField("StartAddress", 'additional.fields["StartAddress"]'),
+    # The rows below were read on 2026-12-29 (#236). The first ones have no condition on the event:
+    # "security_result.rule_name", "principal.user.userid" (SourceUser), "target.user.userid" (TargetUser),
+    # "principal.network.session_id" (LogonId), "additional.fields[LogonGuid]", "additional.fields[TerminalSessionId]",
+    # "additional.fields[SourcePortName]", "additional.fields[DestinationPortName]", "additional.fields[SourceIsIpv6]",
+    # "additional.fields[DestinationIsIpv6]", "additional.fields[SchemaVersion]" and "additional.fields[NewThreadId]".
+    SysmonField("RuleName", "security_result.rule_name"),
+    SysmonField("SourceUser", "principal.user.userid"),
+    SysmonField("TargetUser", "target.user.userid"),
+    SysmonField("LogonId", "principal.network.session_id"),
+    SysmonField("LogonGuid", 'additional.fields["LogonGuid"]'),
+    SysmonField("TerminalSessionId", 'additional.fields["TerminalSessionId"]'),
+    SysmonField("SourcePortName", 'additional.fields["SourcePortName"]'),
+    SysmonField("DestinationPortName", 'additional.fields["DestinationPortName"]'),
+    SysmonField("SourceIsIpv6", 'additional.fields["SourceIsIpv6"]'),
+    SysmonField("DestinationIsIpv6", 'additional.fields["DestinationIsIpv6"]'),
+    SysmonField("SchemaVersion", 'additional.fields["SchemaVersion"]'),
+    SysmonField("NewThreadId", 'additional.fields["NewThreadId"]'),
+    # "If the EventID log field value contain one of the following values: 2 3 5 7 9 11 12 13 14 15 22 23 26 then,
+    # principal.process.product_specific_process_id UDM field is set to SYSMON:%{ProcessGuid}." and "... 1 17 18 24 25
+    # then, the target.process.product_specific_process_id UDM field is set to SYSMON:%{ProcessGuid}."
+    SysmonField(
+        "ProcessGuid",
+        "principal.process.product_specific_process_id",
+        frozenset({"2", "3", "5", "7", "9", "11", "12", "13", "14", "15", "22", "23", "26"}),
+    ),
+    SysmonField("ProcessGuid", "target.process.product_specific_process_id", frozenset({"1", "17", "18", "24", "25"})),
+    # "If the EventID log field value is equal to 1 then, principal.process.product_specific_process_id UDM field is set
+    # to SYSMON:%{ParentProcessGuid}." The SourceProcessGuid row says the same of event 8, the SourceProcessGUID row of
+    # event 10, and the TargetProcessGuid and TargetProcessGUID rows of the same events for
+    # target.process.product_specific_process_id. The two spellings are those of the two events.
+    SysmonField("ParentProcessGuid", "principal.process.product_specific_process_id", frozenset({"1"})),
+    SysmonField("SourceProcessGuid", "principal.process.product_specific_process_id", frozenset({"8"})),
+    SysmonField("SourceProcessGUID", "principal.process.product_specific_process_id", frozenset({"10"})),
+    SysmonField("TargetProcessGuid", "target.process.product_specific_process_id", frozenset({"8"})),
+    SysmonField("TargetProcessGUID", "target.process.product_specific_process_id", frozenset({"10"})),
+    # "If the EventID log field value is equal to 8 then, SourceProcessId log field is mapped to the
+    # principal.process.pid UDM field.", and for TargetProcessId "... contain one of the following values: 8 10 then,
+    # ... target.process.pid". The page has no row for SourceProcessId in event 10.
+    SysmonField("SourceProcessId", "principal.process.pid", frozenset({"8"})),
+    SysmonField("TargetProcessId", "target.process.pid", frozenset({"8", "10"})),
+    # "If the EventID log field value contain one of the following values: 2 3 7 9 11 12 13 14 15 22 23 24 25 26 and if
+    # the ExecutionProcessID log field value is not empty then, ExecutionProcessID log field is mapped to the
+    # principal.process.pid UDM field. Else ProcessId log field is mapped to the principal.process.pid UDM field." Only
+    # the events for which `secops_udm` gives target.process.pid in some rules, by the category or the event ID, have a
+    # row. For events 1 and 5, the page has target.process.pid too, and for 12 to 14 `secops_udm` gives
+    # principal.process.pid, as the page does. Events 6, 8, 10 and 19 to 21 have no ProcessId. For the others,
+    # `secops_udm` gives the grouped field process_id, which covers both fields.
+    SysmonField("ProcessId", "principal.process.pid", frozenset({"7", "24", "25"})),
+    # "If the EventID log field value contain one of the following values: 2 11 15 23 26 then, TargetFilename log field
+    # is mapped to the target.file.full_path UDM field."
+    SysmonField("TargetFilename", "target.file.full_path", frozenset({"2", "11", "15", "23", "26"})),
+    # "The KV filter is used to extract the MD5 from the Hashe log field. If the EventID log field value contain one of
+    # the following values: 1 6 7 15 16 23 24 26 then, MD5 extracted field is mapped to the target.process.file.md5 UDM
+    # field.", with rows for SHA1, SHA256 and the import hash. `hash` covers those fields, and the step for hash values
+    # reads the algorithm, as it does for `Hashes`.
+    SysmonField("Hash", "hash", frozenset({"1", "6", "7", "15", "16", "23", "24", "26"})),
+    # The ConfigurationFileHash rows have the same words and the same events, of which only 16 has the field. Event 4,
+    # the other one in `category: sysmon_status`, isn't in the list, so its hash fields are empty.
+    SysmonField("ConfigurationFileHash", "hash", frozenset({"16"}), not_in=frozenset({"4"})),
+    # "If the EventID log field value is equal to 2 then, PreviousCreationUtcTime log field is mapped to the
+    # target.resource.attribute.labels UDM field.", with `target.resource.attribute.labels.key[PreviousCreationUtcTime]`
+    # as the field. The CreationUtcTime rows say "... contain one of the following values: 2 15" for the label and
+    # "... is equal to 11 then, CreationUtcTime log field is mapped to the target.resource.name UDM field." The time is
+    # stored as text, which a Sigma rule compares as text too.
+    SysmonField("CreationUtcTime", 'target.resource.attribute.labels["CreationUtcTime"]', frozenset({"2", "15"})),
+    SysmonField("CreationUtcTime", "target.resource.name", frozenset({"11"})),
+    SysmonField(
+        "PreviousCreationUtcTime", 'target.resource.attribute.labels["PreviousCreationUtcTime"]', frozenset({"2"})
+    ),
+    # "... contain one of the following values: 23 24 then, Archived log field is mapped to the
+    # target.resource.attribute.labels UDM field." and "... 23 26 then, IsExecutable log field ...".
+    SysmonField("Archived", 'target.resource.attribute.labels["Archived"]', frozenset({"23", "24"})),
+    SysmonField("IsExecutable", 'target.resource.attribute.labels["IsExecutable"]', frozenset({"23", "26"})),
+    # "If the EventID log field value is equal to 4 then, State log field is mapped to the target.resource.name UDM
+    # field." The Version row says the same of metadata.product_version, and the Device row of event 9 and
+    # target.file.full_path. The page has nothing in the first two UDM fields for event 16, the other one in
+    # `category: sysmon_status`.
+    SysmonField("State", "target.resource.name", frozenset({"4"}), not_in=frozenset({"16"})),
+    SysmonField("Version", "metadata.product_version", frozenset({"4"}), not_in=frozenset({"16"})),
+    SysmonField("Device", "target.file.full_path", frozenset({"9"})),
+    # WMI events. "If the EventID log field value is equal to 19 then, ... mapped to" target.file.full_path
+    # (EventNamespace), target.application (Name) and target.resource.name (Query). For event 20: the labels Name and
+    # Type, and target.resource.name (Destination). For event 21: the label Consumer and target.resource.name (Filter).
+    # "... contain one of the following values: 19 20 21 then, Operation log field is mapped to the
+    # target.resource.attribute.labels UDM field."
+    SysmonField("EventNamespace", "target.file.full_path", frozenset({"19"})),
+    SysmonField("Name", "target.application", frozenset({"19"})),
+    SysmonField("Name", 'target.resource.attribute.labels["Name"]', frozenset({"20"})),
+    SysmonField("Query", "target.resource.name", frozenset({"19"})),
+    SysmonField("Type", 'target.resource.attribute.labels["Type"]', frozenset({"20"})),
+    SysmonField("Destination", "target.resource.name", frozenset({"20"})),
+    SysmonField("Consumer", 'target.resource.attribute.labels["Consumer"]', frozenset({"21"})),
+    SysmonField("Filter", "target.resource.name", frozenset({"21"})),
+    SysmonField("Operation", 'target.resource.attribute.labels["Operation"]', frozenset({"19", "20", "21"})),
+    # "If the EventID log field value is equal to 25 then, Type log field is mapped to the additional.fields UDM field."
+    SysmonField("Type", 'additional.fields["Type"]', frozenset({"25"})),
+    # "If the EventID log field value is equal to 255 then, ID log field is mapped to the security_result.summary UDM
+    # field." and "If the EventID log field value is equal to 255 and if the Description log field value is not equal to
+    # - then, Description log field is mapped to the security_result.description UDM field."
+    SysmonField("ID", "security_result.summary", frozenset({"255"})),
+    SysmonField("Description", "security_result.description", frozenset({"255"})),
 )
 
 # The fields whose boolean values become text, because the parser stores them in a map.
-_TEXT_BOOLEAN_FIELDS = frozenset({"Initiated", "Signed"})
+_TEXT_BOOLEAN_FIELDS = frozenset(
+    {"Initiated", "Signed", "SourceIsIpv6", "DestinationIsIpv6", "Archived", "IsExecutable"}
+)
+
+# Google's parser stores a process GUID as `SYSMON:` and the GUID, so a condition on it gets the prefix
+# (`_with_guid_prefix`).
+_GUID_PREFIX = "SYSMON:"
+_GUID_FIELDS = frozenset(
+    {
+        "ProcessGuid",
+        "ParentProcessGuid",
+        "SourceProcessGuid",
+        "SourceProcessGUID",
+        "TargetProcessGuid",
+        "TargetProcessGUID",
+    }
+)
+# The UDM field name that all of them have, for a comparison with a UDM field written in the rule.
+_GUID_UDM_NAME = ".product_specific_process_id"
+
+_PROCESS_GUID_REASON = (
+    "Google's parser for Sysmon stores it in principal.process.product_specific_process_id for EventIDs 2, 3, 5, 7, 9, "
+    "11 to 15, 22, 23 and 26, and in target.process.product_specific_process_id for EventIDs 1, 17, 18, 24 and 25, and "
+    "this rule isn't limited to the events of one of these two lists"
+)
+
+
+def _other_guid_reason(udm: str, events: str, note: str = "") -> str:
+    return (
+        f"Google's parser for Sysmon stores it in {udm} for {events} only, and this rule isn't limited to that "
+        f"event{note}"
+    )
+
+
+_SPELLING = ". Sysmon writes {0}Guid in EventID 8 and {0}GUID in EventID 10"
+_GUID_REASONS = {
+    "ProcessGuid": _PROCESS_GUID_REASON,
+    "ParentProcessGuid": _other_guid_reason("principal.process.product_specific_process_id", "EventID 1"),
+    "SourceProcessGuid": _other_guid_reason(
+        "principal.process.product_specific_process_id", "EventID 8", _SPELLING.format("SourceProcess")
+    ),
+    "SourceProcessGUID": _other_guid_reason(
+        "principal.process.product_specific_process_id", "EventID 10", _SPELLING.format("SourceProcess")
+    ),
+    "TargetProcessGuid": _other_guid_reason(
+        "target.process.product_specific_process_id", "EventID 8", _SPELLING.format("TargetProcess")
+    ),
+    "TargetProcessGUID": _other_guid_reason(
+        "target.process.product_specific_process_id", "EventID 10", _SPELLING.format("TargetProcess")
+    ),
+}
+
+# The parser writes other text in the same UDM field, so a question about whether the field is set can't be asked.
+_UNSET_REASONS = {
+    "RuleName": "Google's parser for Sysmon also writes EventID: and the number in security_result.rule_name",
+    "ID": "Google's parser for Sysmon also fills security_result.summary from the Category field",
+}
 
 _QUERY_STATUS_REASON = (
     "Google's parser for Sysmon stores it inside a sentence. To search for a status, write the sentence in the rule: "
@@ -142,9 +332,110 @@ _IMAGE_LOAD_EVENT_IDS = ({"6"}, {"7"})
 _SPLIT = "Google's parser for Sysmon stores the domain and the name of DOMAIN\\name in two fields"
 
 
+def _rows_for(event_ids: frozenset[str]) -> list[SysmonField]:
+    """The rows of `SYSMON_FIELDS` that apply to a rule about these Sysmon events."""
+    return [row for row in SYSMON_FIELDS if row.applies_to(event_ids)]
+
+
+def _listed(event_ids: frozenset[str]) -> str:
+    ids = sorted(event_ids, key=int)
+    return f"EventID {ids[0]}" if len(ids) == 1 else f"EventIDs {', '.join(ids[:-1])} and {ids[-1]}"
+
+
+# How to limit a rule to errors. The WINDOWS_SYSMON page's `EventID` row, read 2026-12-30: "If the EventID log field
+# value is equal to 255 then, the metadata.product_event_type UDM field is set to Error - [255]. Else EventID log field
+# is mapped to the metadata.product_event_type UDM field".
+_ERROR_EVENT_ID = "255"
+_ERROR_EVENTS = "category: sysmon_error, not EventID: 255, because the parser stores that ID as Error - [255]"
+
+
+def _other_events_reason(rows: list[SysmonField]) -> str:
+    """Why a field isn't mapped in a rule about events that none of its rows is about."""
+    places = [
+        f"{'the grouped field hash' if row.udm == 'hash' else row.udm} for {_listed(row.event_ids)}"
+        for row in rows
+        if row.event_ids is not None
+    ]
+    if len(places) == 1:
+        [events] = [row.event_ids for row in rows if row.event_ids is not None]
+        those, them = ("that event", "it") if len(events) == 1 else ("those events", "them")
+        where, limited = f"{places[0]} only", f"limited to {those}. To use the field, limit the rule to {them}"
+    else:
+        where = f"{', '.join(places[:-1])} and in {places[-1]}"
+        limited = "limited to the events of one of these. To use the field, limit the rule to the events of one"
+    how = "with a condition on EventID or a category that has no other events"
+    if any(row.event_ids == {_ERROR_EVENT_ID} for row in rows):
+        how = f"with {_ERROR_EVENTS}" if len(rows) == 1 else f"{how}. For errors, use {_ERROR_EVENTS}"
+    return f"Google's parser for Sysmon stores it in {where}, and this rule isn't {limited}, {how}"
+
+
+def _unmapped_reasons(event_ids: frozenset[str]) -> dict[str, str]:
+    """The reason for each field of `SYSMON_FIELDS` that has no row for a rule about these Sysmon events. It is shown
+    only when `secops_udm` doesn't map the field either."""
+    mapped = {row.sigma for row in _rows_for(event_ids)}
+    rows: dict[str, list[SysmonField]] = {}
+    for row in SYSMON_FIELDS:
+        if row.sigma not in mapped:
+            rows.setdefault(row.sigma, []).append(row)
+    return {field: _other_events_reason(of_field) for field, of_field in rows.items()}
+
+
+def _with_guid_prefix(value: SigmaType) -> SigmaType:
+    """The value with `SYSMON:` in front, as Google's parser stores a process GUID, or the value itself.
+
+    A value that starts with a `*` wildcard (|contains and |endswith) stays as it is, because it already matches after
+    the prefix. So do one that starts with `SYSMON:` in any case, an empty one, `*` alone and one that starts with a
+    placeholder, which a later step or a data table gives its whole text. A regular expression, a number and `null` stay
+    too. The parts of the value are used as they are, so wildcards, escapes and |cased are kept.
+    """
+    if isinstance(value, SigmaExpansion):
+        values = [_with_guid_prefix(inner) for inner in value.values]
+        if all(new is old for new, old in zip(values, value.values, strict=True)):
+            return value
+        expansion = copy.copy(value)
+        expansion.values = values
+        return expansion
+    # Exact types: a string type that a later pySigma adds may mean something else.
+    if type(value) not in (SigmaString, SigmaCasedString):
+        return value
+    text = _without_empty_text(value)
+    assert isinstance(text, SigmaString)
+    if not text.s or text.s[0] == SpecialChars.WILDCARD_MULTI or isinstance(text.s[0], Placeholder):
+        return value
+    if isinstance(text.s[0], str) and text.s[0].upper().startswith(_GUID_PREFIX):
+        return value
+    return _string_of(text, [_GUID_PREFIX, *text.s])
+
+
+def _prefix_guids(item: SigmaDetectionItem) -> None:
+    """Put the prefix on an item's values, also in what `to_dict()` saves, because a saved rule has the UDM field."""
+    # A base64 value is the encoded text, which a prefix can't be put in front of.
+    if any(issubclass(modifier, SigmaBase64Modifier | SigmaBase64OffsetModifier) for modifier in item.modifiers):
+        return
+    values = [_with_guid_prefix(value) for value in item.value]
+    changed = [new is not old for new, old in zip(values, item.value, strict=True)]
+    if not any(changed):
+        return
+    # Changed in the same list, because pySigma stops saving an item whose list a mapping step replaced.
+    item.value[:] = values
+    # `original_value` holds the values before the modifiers, which `to_plain()` saves. An item that an earlier step
+    # marked as not convertible (None) stays that way.
+    if item.original_value is not None:
+        if len(item.original_value) == len(changed):
+            item.original_value = [
+                _with_guid_prefix(original) if was_changed else original
+                for original, was_changed in zip(item.original_value, changed, strict=True)
+            ]
+        else:
+            # An earlier step added or removed values and left `original_value` alone.
+            item.original_value = list(values)
+
+
 def _refused_fields(event_ids: frozenset[str]) -> dict[str, str]:
     """The fields a condition can't use in a rule about these Sysmon events, and why."""
     refused = {"QueryStatus": _QUERY_STATUS_REASON, "GrantedAccess": GRANTED_ACCESS_REASON}
+    mapped = {row.sigma for row in _rows_for(event_ids)}
+    refused.update((field, reason) for field, reason in _GUID_REASONS.items() if field not in mapped)
     if event_ids not in _IMAGE_LOAD_EVENT_IDS:
         refused["ImageLoaded"] = _IMAGE_LOADED_REASON
     if event_ids == {_CLIPBOARD_EVENT_ID}:
@@ -340,8 +631,10 @@ class SysmonFieldMappingTransformation(FieldMappingTransformation):
 
     The mapping is built for each rule, because some rows are only about some Sysmon events (`sysmon_event_ids`). The
     fields that `|fieldref` refers to are mapped too, but `User` can't be compared with another field, because no UDM
-    field holds the whole of it. A boolean on `Initiated` or `Signed` becomes the text "true" or "false", because
-    `additional.fields` and labels hold text.
+    field holds the whole of it. A boolean on one of the fields in `_TEXT_BOOLEAN_FIELDS` becomes the text "true" or
+    "false", because `additional.fields` and labels hold text. A process GUID gets the prefix that the parser stores it
+    with, and it can only be compared with another process GUID. `RuleName` and `ID` can't be asked whether they are
+    set.
     """
 
     def __init__(self):
@@ -352,14 +645,12 @@ class SysmonFieldMappingTransformation(FieldMappingTransformation):
         # Only a SigmaRule gets here: IsSysmonRuleCondition is false for a correlation rule.
         event_ids = sysmon_event_ids(rule) if isinstance(rule, SigmaRule) else frozenset[str]()
         self._refused = _refused_fields(event_ids)
-        self.mapping = {
-            row.sigma: row.udm
-            for row in SYSMON_FIELDS
-            if row.event_ids is None or (event_ids and event_ids <= row.event_ids)
-        }
+        self.mapping = {row.sigma: row.udm for row in _rows_for(event_ids)}
         if "User" in self._refused:
             # The name field holds another user in these events, so a rule's `fields` don't get it either.
             del self.mapping["User"]
+        if self._pipeline is not None:
+            self._pipeline.state[SYSMON_STEP_REASONS] = _unmapped_reasons(event_ids)
         super().apply(rule)
 
     def apply_detection_item(self, detection_item: SigmaDetectionItem) -> SigmaDetection | SigmaDetectionItem | None:
@@ -374,6 +665,19 @@ class SysmonFieldMappingTransformation(FieldMappingTransformation):
             raise SigmaFeatureNotSupportedByBackendError(
                 f"User can't be compared with another field: {_SPLIT}, and no field holds the whole", source=source
             )
+        for value in detection_item.value:
+            if detection_item.field in _UNSET_REASONS and (
+                isinstance(value, SigmaNull | SigmaExists)
+                or (isinstance(value, SigmaString) and (not value.s or _is_only_stars(value)))
+            ):
+                field = detection_item.field
+                raise SigmaFeatureNotSupportedByBackendError(
+                    f"{field} can't be asked whether it is set: {_UNSET_REASONS[field]}", source=source
+                )
+        for field in referenced:
+            _check_guid_comparison(detection_item.field, field, source)
+        if detection_item.field in _GUID_FIELDS:
+            _prefix_guids(detection_item)
         if detection_item.field == "User":
             split = _split_user(detection_item)
             if split is not detection_item:
@@ -385,6 +689,18 @@ class SysmonFieldMappingTransformation(FieldMappingTransformation):
             for values in (detection_item.value, detection_item.original_value or []):
                 values[:] = [_bool_as_text(value) for value in values]
         return super().apply_detection_item(detection_item)
+
+
+def _check_guid_comparison(field: str | None, other: str, source: SigmaRuleLocation | None) -> None:
+    """A process GUID is stored with a prefix, so it can only be compared with another process GUID."""
+    is_guid = [name is not None and (name in _GUID_FIELDS or name.endswith(_GUID_UDM_NAME)) for name in (field, other)]
+    if is_guid[0] != is_guid[1] and (field in _GUID_FIELDS or other in _GUID_FIELDS):
+        guid = field if field in _GUID_FIELDS else other
+        raise SigmaFeatureNotSupportedByBackendError(
+            f"{guid} can only be compared with another process GUID: Google's parser for Sysmon stores it with "
+            f"{_GUID_PREFIX} in front",
+            source=source,
+        )
 
 
 def _bool_as_text(value: SigmaType) -> SigmaType:

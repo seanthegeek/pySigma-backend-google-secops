@@ -3,13 +3,14 @@
 The tables are written from the code (`python -m tests.test_event_types_pages` prints them), and this test parses the
 two pages and compares every table and every row, in order, so a change to a table in the code that isn't made in the
 pages fails, and so does a repeated row or a repeated table. The first four tables are on the event types page and the
-last two on the field mappings page.
+last three on the field mappings page.
 """
 
 import json
 from pathlib import Path
 
 from sigma.pipelines.secops import event_types
+from sigma.pipelines.secops.mappings import get_field_mappings
 
 DOCS = Path(__file__).resolve().parent.parent / "docs"
 EVENT_TYPES_PAGE = DOCS / "event-types.md"
@@ -56,6 +57,11 @@ def expected_tables() -> list[Table]:
         ("product", event_types.PRODUCTS),
     ):
         other += [(f"`{kind}: {name}`", _types(names)) for name, names in table.items()]
+        if kind == "category":
+            other += [
+                (f"`category: network`, `service: {service}`", _types(names))
+                for service, (names, _) in event_types.NETWORK_CATEGORY_SERVICES.items()
+            ]
     mapping_sources: list[Row] = []
     for kind, groups in (
         ("category", event_types.CATEGORY_FIELD_GROUPS),
@@ -64,11 +70,17 @@ def expected_tables() -> list[Table]:
     ):
         mapping_sources += [(f"`{kind}: {name}`", _group(group)) for name, group in groups.items()]
     mapping_ids = [(event_id, _group(group)) for event_id, group in event_types.EVENT_ID_FIELD_GROUPS.items()]
+    network_fields = [
+        (f"`{service}`", f"`{sigma}`", f"`{udm}`")
+        for service, (_, group) in event_types.NETWORK_CATEGORY_SERVICES.items()
+        for sigma, udm in get_field_mappings()[group].items()
+    ]
     return [
         ("| Windows category | Sysmon event IDs | Event types |", windows_categories),
         ("| Sysmon event ID | Event types |", sysmon_ids),
         ("| Service | Default provider | Documented EventIDs for the default provider |", channels),
         ("| Log source | Event types |", other),
+        ("| Service | Sigma field | UDM field |", network_fields),
         ("| Category, service or product | Field mappings |", mapping_sources),
         ("| Event ID, on any log | Field mappings |", mapping_ids),
     ]
@@ -102,8 +114,8 @@ def _tables(text: str) -> list[Table]:
 
 
 def _page_tables(event_types_text: str | None = None) -> list[Table]:
-    """The six tables as the pages give them: the event types page's four (of `event_types_text`, by default the
-    page's own), then the field mappings page's two."""
+    """The seven tables as the pages give them: the event types page's four (of `event_types_text`, by default the
+    page's own), then the field mappings page's three."""
     if event_types_text is None:
         event_types_text = EVENT_TYPES_PAGE.read_text(encoding="utf-8")
     return _tables(event_types_text) + _tables(FIELD_MAPPINGS_PAGE.read_text(encoding="utf-8"))

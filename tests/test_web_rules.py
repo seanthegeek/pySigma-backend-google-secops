@@ -115,6 +115,8 @@ TEXT_FIELDS = [
     (PROXY, "src_ip", "principal.ip", "{any}"),
     (PROXY, "c-ip", "principal.ip", "{any}"),
     (PROXY, "dst_ip", "target.ip", "{any}"),
+    (WEB, "s-computername", "target.hostname", "{e}"),
+    (WEB, "s-sitename", "target.application", "{e}"),
     (WEB, "cs-method", "network.http.method", "{e}"),
     (WEB, "cs-user-agent", "network.http.user_agent", "{e}"),
     (WEB, "cs-referer", "network.http.referral_url", "{e}"),
@@ -141,6 +143,8 @@ def test_the_text_fields(logsource: dict[str, str], name: str, udm: str, mark: s
     [
         (DNS, "record_type", "network.dns.questions.type", "{any}"),
         (PROXY, "sc-status", "network.http.response_code", "{e}"),
+        (PROXY, "cs-bytes", "network.sent_bytes", "{e}"),
+        (PROXY, "sc-bytes", "network.received_bytes", "{e}"),
         (WEB, "sc-status", "network.http.response_code", "{e}"),
         (WEB, "s-port", "target.port", "{e}"),
     ],
@@ -150,6 +154,13 @@ def test_the_number_fields(logsource: dict[str, str], name: str, udm: str, mark:
     assert _convert(_rule({name: 200}, logsource=logsource), output_format) == _expected(
         f"{mark}{udm} = 200", output_format
     )
+
+
+@FORMATS
+def test_a_large_upload(output_format: str):
+    """The threshold of #235."""
+    rule = _rule({"cs-bytes|gt": 100000000})
+    assert _convert(rule, output_format) == _expected("{e}network.sent_bytes > 100000000", output_format)
 
 
 URL_FIELDS = {
@@ -619,6 +630,13 @@ WEB_HOST = (
     "target.hostname and principal.hostname"
 )
 
+WEB_BYTES = (
+    "Google's parsers for web servers disagree on the direction: some store the bytes the server sent in "
+    "network.sent_bytes, and some store them in network.received_bytes"
+)
+TIME_TAKEN = "Google's page for IIS stores it both in additional.fields and as a duration, without a clear unit"
+WINDOWS_STATUS = "Google's page for IIS puts Windows' status in additional.fields without saying under which key"
+
 
 @FORMATS
 @pytest.mark.parametrize(
@@ -628,6 +646,10 @@ WEB_HOST = (
         *((source, "cs-version", VERSION) for source in (PROXY, WEB)),
         *((source, "cs-content-type", CONTENT_TYPE) for source in (PROXY, WEB)),
         (WEB, "cs-host", WEB_HOST),
+        (WEB, "cs-bytes", WEB_BYTES),
+        (WEB, "sc-bytes", WEB_BYTES),
+        (WEB, "time-taken", TIME_TAKEN),
+        (WEB, "c-win32-status", WINDOWS_STATUS),
     ],
     ids=str,
 )
@@ -635,6 +657,24 @@ def test_the_refused_fields(logsource: dict[str, str], name: str, reason: str, o
     with pytest.raises(InvalidUDMFieldError) as error:
         _convert(_rule({name: "a"}, logsource=logsource), output_format)
     assert str(error.value) == NOT_MAPPED.format(name, reason) + WRITE_IT.format(name)
+
+
+@pytest.mark.parametrize("name", ["date", "time"])
+def test_a_web_server_rules_time(name: str):
+    with pytest.raises(InvalidUDMFieldError) as error:
+        _convert(_rule({name: "12:00:00"}, logsource=WEB))
+    assert str(error.value) == (
+        f"Field '{name}' isn't a UDM field, and the secops_udm pipeline didn't map it to one: It is part of the "
+        "event's time, which SecOps keeps in metadata.event_timestamp, and the backend can't write a condition on a "
+        "time. Leave it out of the rule, and choose the time range where you run the search or the rule"
+    )
+
+
+@pytest.mark.parametrize("name", ["date", "time", "time-taken", "c-win32-status", "s-computername", "s-sitename"])
+def test_a_proxy_rule_has_none_of_the_web_servers_fields(name: str):
+    with pytest.raises(InvalidUDMFieldError) as error:
+        _convert(_rule({name: "a"}))
+    assert str(error.value) == f"Field '{name}' isn't a UDM field, and the secops_udm pipeline didn't map it to one"
 
 
 # --- SigmaHQ's rules ------------------------------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 # Field values
 
-How the backend converts the values of particular Sigma fields, one `##` section per field. The conditions on the
-URL fields of proxy and web server rules, and of rules for [Zeek's HTTP log](products.md#zeek), are on
+How the backend converts the values of particular Sigma fields, one `##` section per field or kind of value. The
+conditions on the URL fields of proxy and web server rules, and of rules for [Zeek's HTTP log](products.md#zeek), are on
 [DNS, proxy and web server rules](web-and-dns-rules.md#conditions-on-the-url).
 
 ## Sysmon `EventType` values
@@ -203,12 +203,14 @@ hexadecimal digits into its number:
 - YAML reads an unquoted `0x10000` as the number 65536, which gives the same query. Above 9007199254740992 (2^53),
   quote the value: pySigma can't hold every such number exactly.
 
-## record_type
+## record_type and dns.answers.type
 
 Sigma's DNS rules name the record type a query asks for (`record_type: TXT`), and UDM stores its number (16) in
 `network.dns.questions.type`, a `uint32` field. For the log sources that get the `network` field mappings (see
 [Field mappings](field-mappings.md)), the pipeline maps `record_type` to that field, and `answers` and `answer` to
-`network.dns.answers.data`. On `network.dns.questions.type`, also when a rule writes that name directly, it turns a
+`network.dns.answers.data`. In a [`category: network`](field-mappings.md#network-connections-and-dns-messages) rule with
+`service: dns`, `dns.question.type` is the same field, and `dns.answers.type`, the type of an answer, is
+`network.dns.answers.type`. On both UDM fields, also when a rule writes their names directly, the pipeline turns a
 record type name into its number:
 
 | Rule | Query (`prepend_metadata=False`) |
@@ -218,21 +220,22 @@ record type name into its number:
 | `record_type: 'NULL'` | `network.dns.questions.type = 10` |
 | `record_type: NULL` | `all network.dns.questions.type = 0` |
 | `record_type: 255` | `network.dns.questions.type = 255` |
+| `network.dns.answers.type: AAAA` | `network.dns.answers.type = 28` |
 
 **Quote `'NULL'`.** Without quotes, YAML reads `NULL` as "no value", so the rule asks for events whose record type
 isn't set, which is written `all network.dns.questions.type = 0`.
 
-An event can have several DNS questions, so under `not`, conditions on this field have `all` in front of the field name,
-and in YARA-L the others have `any`, except a comparison that adds `field != 0` (see
+An event can have several DNS questions and answers, so under `not`, conditions on these fields have `all` in front of
+the field name, and in YARA-L the others have `any`, except a comparison that adds `field != 0` (see
 [Fields that can hold several values](usage.md#fields-that-can-hold-several-values)).
 
 The names and numbers are those of IANA's
 [Resource Record (RR) TYPEs](https://www.iana.org/assignments/dns-parameters/dns-parameters.xhtml) registry, as last
-updated on 2026-12-07. Its temporary registrations are left out, because their numbers can be given to another type
-when they expire. Google's
-[Windows DNS parser](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-dns) page sets the
-field from the record type name with the same numbers. Whether parsers for other DNS logs do the same is unverified
-([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)).
+updated on 2026-12-07. Its temporary registrations are left out, because their numbers can be given to another type when
+they expire. Google's
+[Windows DNS parser](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-dns) page sets a
+question's type from the record type name with the same numbers. Whether parsers for other DNS logs do the same is
+unverified ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55)).
 
 - Case doesn't matter, as everywhere in Sigma.
 - A number, quoted or not, is written as on any [numeric field](numeric-and-boolean-fields.md).
@@ -243,7 +246,62 @@ field from the record type name with the same numbers. Whether parsers for other
   any text but `''` and `*` alone, a placeholder, a quoted number with a leading zero or a sign, and non-ASCII text. A
   number written without quotes is read by YAML first: `020` is `= 16`, `+16` is `= 16`, and `-16` gets the numeric
   field's own error.
-- The other record type fields, such as `network.dns.answers.type`, take numbers only.
+- The other record type fields, `network.dns.authority.type` and `network.dns.additional.type`, take numbers only.
+
+## DNS classes and response codes
+
+UDM also stores the class of a DNS question or answer and the response code as numbers
+([#236](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/236)). The pipeline turns the names in
+IANA's [DNS registry](https://www.iana.org/assignments/dns-parameters/dns-parameters.xhtml), as last updated on
+2026-12-07, into their numbers:
+
+| Rule | Query (`prepend_metadata=False`) |
+| --- | --- |
+| `dns.question.class: IN` | `network.dns.questions.class = 1` |
+| `dns.response.code: NXDOMAIN` | `network.dns.response_code = 3` |
+| `dns.response.code: [SERVFAIL, 5]` | `(network.dns.response_code = 2 OR network.dns.response_code = 5)` |
+
+- The classes are `IN`, `CH`, `HS`, `NONE` and `ANY`, on `network.dns.questions.class` and `network.dns.answers.class`.
+  The response codes are all assigned ones, on `network.dns.response_code`. Both also work when a rule writes the UDM
+  field directly.
+- **`NOERROR` also matches events that have no response code.** It is written `= 0`, and an unset numeric field reads as
+  0 ([the caveat on the numeric page](numeric-and-boolean-fields.md)). `not NOERROR` (`!= 0`) leaves those events out.
+- `BADVERS` and `BADSIG` are both 16 in the registry.
+- Case, numbers, lists and errors are as for [`record_type`](#record_type-and-dnsanswerstype).
+
+## dns.header.flags
+
+In a [`category: network`](field-mappings.md#network-connections-and-dns-messages) rule with `service: dns`, a condition
+on the flags of a DNS message becomes conditions on true/false fields, one for each flag
+([#236](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/236)):
+
+| Flag | UDM field |
+| --- | --- |
+| `AA` | `network.dns.authoritative` |
+| `TC` | `network.dns.truncated` |
+| `RD` | `network.dns.recursion_desired` |
+| `RA` | `network.dns.recursion_available` |
+
+| Rule | Query (`prepend_metadata=False`) |
+| --- | --- |
+| `dns.header.flags: AA` | `network.dns.authoritative = true` |
+| `dns.header.flags: [AA, TC]` | `(network.dns.authoritative = true OR network.dns.truncated = true)` |
+| `dns.header.flags\|all: [RD, RA]` | `network.dns.recursion_desired = true AND network.dns.recursion_available = true` |
+| `dns.header.flags\|neq: [AA, TC]` | `network.dns.authoritative = false AND network.dns.truncated = false` |
+
+- Case doesn't matter. Any other flag or kind of value is an error, such as `AD`, a wildcard, `|re`, `null` or a number.
+- **`not` and `|neq` also match events from logs that don't record the flag**, because an unset true/false field reads
+  as `false`.
+- **In a rule's `fields`, in a correlation rule's `group-by`, and in any other rule**, write the UDM fields instead. No
+  one UDM field has all the flags.
+- A rule with several flags can't always be saved with `to_dict()` after it was converted: pySigma then gives an error.
+
+## network.protocol
+
+In a [`category: network`](field-mappings.md#network-connections-and-dns-messages) rule with `service: connection`,
+`network.protocol` is `network.application_protocol`, an [enum field](enum-fields.md). `krb`, `krb_tcp` and `kerberos`
+become its name `KRB5`, and `dce_rpc` its name `DCERPC`, in any case. All but `kerberos` are names that Zeek's
+connection log uses. Any other value is treated as on any enum field.
 
 ## Hashes
 

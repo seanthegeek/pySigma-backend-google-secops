@@ -3,8 +3,9 @@
 Google's parser for Sysmon stores some fields in other UDM fields than the ones the `secops_udm` pipeline uses. The
 `secops_sysmon` pipeline maps those fields to where the
 [WINDOWS_SYSMON parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)
-says they are, and leaves the rest to `secops_udm`
-([#109](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/109)).
+says they are, puts `SYSMON:` in front of [process GUIDs](#process-guids), and leaves the rest to `secops_udm`
+([#109](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/109),
+[#236](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/236)).
 
 The mappings follow that page, as last updated on 2026-12-21. They haven't been checked on real Sysmon events.
 
@@ -59,11 +60,51 @@ All other rules are left alone, such as those for Linux or macOS, for `service: 
 | `PipeName` | pipes (EventIDs 17 and 18) | an error | `target.resource.name` |
 | `Signed`, `Signature`, `SignatureStatus` | driver and image load (EventIDs 6 and 7) | an error | `target.resource.attribute.labels["Signed"]` and so on |
 | `CallTrace`, `StartModule`, `StartFunction`, `StartAddress` | all | an error | `additional.fields["CallTrace"]` and so on |
+| `RuleName` | all | an error | `security_result.rule_name` |
+| `SourceUser`, `TargetUser` | all | an error | `principal.user.userid`, `target.user.userid` |
+| `LogonId` | all | an error | `principal.network.session_id` |
+| `LogonGuid`, `TerminalSessionId`, `SchemaVersion`, `NewThreadId`, `SourcePortName`, `DestinationPortName`, `SourceIsIpv6`, `DestinationIsIpv6` | all | an error | `additional.fields["LogonGuid"]` and so on |
+| `ProcessGuid` | 2, 3, 5, 7, 9, 11 to 15, 22, 23, 26 | `target.process.product_specific_process_id` with the `process` [field mappings](field-mappings.md), otherwise an error | `principal.process.product_specific_process_id` |
+| `ProcessGuid` | 1, 17, 18, 24, 25 | the same | `target.process.product_specific_process_id` |
+| `ParentProcessGuid` | 1 | `principal.process.product_specific_process_id` with the `process` mappings, otherwise an error | `principal.process.product_specific_process_id` |
+| `SourceProcessGuid`, `TargetProcessGuid` | remote thread (8) | an error | `principal` and `target` `.process.product_specific_process_id` |
+| `SourceProcessGUID`, `TargetProcessGUID` | process access (10) | an error | `principal` and `target` `.process.product_specific_process_id` |
+| `SourceProcessId` | remote thread (8) | an error | `principal.process.pid` |
+| `TargetProcessId` | 8, 10 | an error | `target.process.pid` |
+| `ProcessId` | image load (7) | `target.process.pid` | `principal.process.pid` |
+| `ProcessId` | 24, 25 | the grouped field `process_id` | `principal.process.pid` |
+| `TargetFilename` | 2, 11, 15, 23, 26 | `target.file.full_path` with the `file` mappings, otherwise an error | `target.file.full_path` |
+| `Hash` | 1, 6, 7, 15, 16, 23, 24, 26 | an error | the grouped field `hash`, as for `Hashes` |
+| `ConfigurationFileHash` | configuration change (16) | an error | the grouped field `hash`, as for `Hashes` |
+| `CreationUtcTime` | 2, 15 | an error | `target.resource.attribute.labels["CreationUtcTime"]` |
+| `CreationUtcTime` | file creation (11) | an error | `target.resource.name` |
+| `PreviousCreationUtcTime` | 2 | an error | `target.resource.attribute.labels["PreviousCreationUtcTime"]` |
+| `Archived` | 23, 24 | an error | `target.resource.attribute.labels["Archived"]` |
+| `IsExecutable` | 23, 26 | an error | `target.resource.attribute.labels["IsExecutable"]` |
+| `State`, `Version` | service state change (4) | an error | `target.resource.name`, `metadata.product_version` |
+| `Device` | raw disk read (9) | an error | `target.file.full_path` |
+| `EventNamespace`, `Query` | WMI filter (19) | an error | `target.file.full_path`, `target.resource.name` |
+| `Name` | 19 | an error | `target.application` |
+| `Name`, `Type` | WMI consumer (20) | an error | `target.resource.attribute.labels["Name"]` and `["Type"]` |
+| `Destination` | 20 | an error | `target.resource.name` |
+| `Consumer`, `Filter` | WMI binding (21) | an error | `target.resource.attribute.labels["Consumer"]`, `target.resource.name` |
+| `Operation` | 19, 20, 21 | an error | `target.resource.attribute.labels["Operation"]` |
+| `Type` | process tampering (25) | an error | `additional.fields["Type"]` |
+| `ID` | error (255) | an error | `security_result.summary` |
+| `Description` | 255 | an error | `security_result.description` |
 
 - **A field with events in its row changes only in rules about those events**, except `CurrentDirectory`, `User` and
-  `QueryStatus`. A rule is about the events of its category. A `service: sysmon` rule without such a category is about
-  the EventIDs its condition requires, and all of them must be in the row. The fields marked "all", and those three,
-  change in every rule the pipeline changes, also where the page gives only the event in the row.
+  `QueryStatus`. A rule is about the events of its category, and if there are several, about those whose EventID its
+  condition requires. A `service: sysmon` rule without such a category is about the EventIDs its condition requires. All
+  of the rule's events must be in one row. So a `wmi_event` rule, which is about EventIDs 19, 20 and 21, can use
+  `Operation` but not `Destination`: add `EventID: 20` to it. The fields marked "all", and those three, change in every
+  rule the pipeline changes, also where the page gives only the event in the row. In a rule about other events, a field
+  is left to `secops_udm`, except a process GUID, which is an error in a condition. If `secops_udm` doesn't map the
+  field either, the error says which events to limit the rule to.
+- **For errors, use `category: sysmon_error` rather than `EventID: 255`.** The page stores the ID of these events as
+  `Error - [255]`, which a condition on `EventID: 255` doesn't match. This hasn't been checked on real events.
+- **A `sysmon_status` rule can use `State`, `Version` and `ConfigurationFileHash`**, although it is about EventIDs 4 and
+  16. Each belongs to only one of the two events, and the page stores nothing in its UDM field for the other.
 - **`ImageLoaded` needs a rule about one kind of load.** The page stores it in
   `principal.process.file.full_path` for a driver load and in `target.process.file.full_path` for an image load. So a
   Sysmon rule with a condition on it about anything else, such as `EventID: [6, 7]` or no EventID at all, is an error.
@@ -71,8 +112,9 @@ All other rules are left alone, such as those for Linux or macOS, for `service: 
   [field mappings](field-mappings.md) that isn't limited to one of EventIDs 6 and 7, such as `EventID: [6, 7]`,
   `ImageLoaded` in the rule's `fields` (so also in the YARA-L `outcome:` line) and in the `group-by`, aliases and
   `field` of a correlation rule becomes `target.process.file.full_path`, which is wrong for a driver load.
-- **Booleans on `Signed` and `Initiated` become text**, because labels and `additional.fields` hold text:
-  `Signed: true` is `target.resource.attribute.labels["Signed"] = "true" nocase`.
+- **Booleans on `Signed`, `Initiated`, `SourceIsIpv6`, `DestinationIsIpv6`, `Archived` and `IsExecutable` become
+  text**, because labels and `additional.fields` hold text: `Signed: true` is
+  `target.resource.attribute.labels["Signed"] = "true" nocase`.
 - **The page stores no `Description`, `Product`, `Company` or `FileVersion` whose value is `-`**, which Sysmon writes
   for a missing one, so a rule that looks for `-` finds nothing.
 - **`target.asset.software` can hold several values**, so these four get `any` or `all` in YARA-L (see
@@ -85,6 +127,25 @@ All other rules are left alone, such as those for Linux or macOS, for `service: 
   `security_result.summary: 'QueryStatus: 0'`.
 - In a rule's `fields`, and in the `group-by`, aliases and `field` of a [correlation rule](correlation-rules.md), `User`
   becomes only `principal.user.userid`, without the domain, and `QueryStatus` becomes `security_result.summary`.
+- **`SourceUser` and `TargetUser` aren't split.** The page stores the whole value in one field.
+
+## Process GUIDs
+
+The page stores a process GUID as `SYSMON:` and the GUID. So in the rules this pipeline changes, a condition on
+`ProcessGuid`, `ParentProcessGuid`, `SourceProcessGuid`, `SourceProcessGUID`, `TargetProcessGuid` or
+`TargetProcessGUID` gets the prefix: `ProcessGuid: '{a}'` is
+`target.process.product_specific_process_id = "SYSMON:{a}" nocase` in a process creation rule.
+
+These stay as written:
+
+- a value with `*` in front, such as with `|contains` and `|endswith`;
+- a value that starts with `SYSMON:`;
+- a regular expression, so don't anchor one with `^` at the start of the GUID;
+- a number, `null`, an empty string, `|exists`, `*` alone, `|base64` and `|base64offset`;
+- a placeholder at the start of a value, so a data table for it has to hold the prefix.
+
+A GUID can be compared only with another GUID (`|fieldref`). With `secops_udm` alone, a rule without `service: sysmon`
+gets no prefix.
 
 ## How `User` is split
 
@@ -124,6 +185,17 @@ value of a condition at its backslash:
 - **`User` can't be compared with another field.** `User|fieldref: ParentUser` is an error, because `ParentUser` holds
   the whole `DOMAIN\name` and no field holds the whole `User`. With `secops_udm` alone, a rule without
   `service: sysmon` still converts.
+- **These fields are errors in a condition**, because the page doesn't say where it stores them, or splits them:
+  `ClientInfo`, `Configuration`, `Contents`, `Session`, `SourceThreadId`, and `EventType` outside registry rules. The
+  page has no events 27 to 29 either.
+- **`RuleName` and `ID` can't be asked whether they are set** (`null`, an empty string, `|exists` or `*` alone), because
+  the parser writes other text in the same UDM field. It writes `EventID: 1` next to the rule name, so a value of
+  `RuleName` that matches that text finds every such event. A correlation rule that groups by `RuleName`, or counts its
+  values, probably gets that text as a value too.
+- **`ProcessId` may not be found.** For many events, the page stores `ExecutionProcessID` instead of `ProcessId` when
+  the event has one.
+- **`QueryResults` holds less than Sysmon writes.** The page stores the parts it reads out of it in
+  `network.dns.answers`, so match a part of it with `|contains`.
 - **A condition on `User` in a clipboard rule is an error** (`category: clipboard_capture`, or only EventID 24). For
   these events the page stores the user's domain, but not the name.
 - **Only text is found in `additional.fields`** ([Map fields](map-fields.md#limits)). If the parser stored `Initiated`

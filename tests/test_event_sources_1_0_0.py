@@ -412,7 +412,7 @@ FIREWALL_MAPPING = {
     "blocked": "security_result.action",
 }
 
-# #227, #228, #229: the fields a DNS, proxy or web server rule maps besides those of the `network` group.
+# #227, #228, #229, #235, #236: the fields a DNS, proxy or web server rule maps besides those of the `network` group.
 WEB_MAPPINGS = {
     "dns": {"query": "network.dns.questions.name"},
     "proxy": {
@@ -429,6 +429,8 @@ WEB_MAPPINGS = {
         "r-dns": "target.hostname",
         "sc-status": "network.http.response_code",
         "cs-referrer": "network.http.referral_url",
+        "cs-bytes": "network.sent_bytes",
+        "sc-bytes": "network.received_bytes",
         "src_ip": "principal.ip",
         "c-ip": "principal.ip",
         "dst_ip": "target.ip",
@@ -445,13 +447,15 @@ WEB_MAPPINGS = {
         "c-ip": "principal.ip",
         "s-ip": "target.ip",
         "s-port": "target.port",
+        "s-computername": "target.hostname",
+        "s-sitename": "target.application",
     },
 }
 
 
 def expected_mapping(combination: Combination, mapping_before: dict[str, str]) -> dict[str, str]:
     """The field mappings the combination must get, from those it would get without #69, #108, #109, #127,
-    #210, #227, #228 and #229."""
+    #210, #227, #228, #229, #235 and #236."""
     if combination.product == "github":
         mapping_before = {**mapping_before, **GITHUB_MAPPING}
     elif combination.category == "firewall":

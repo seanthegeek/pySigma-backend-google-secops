@@ -300,7 +300,12 @@ def test_the_conversion_only_applies_to_rules_with_the_registry_field_group(rule
     # gate, the pipe_created rule would get the registry step's SigmaTransformationError instead.
     with pytest.raises(InvalidUDMFieldError) as excinfo:
         _convert(rule, output_format)
-    assert str(excinfo.value) == "Field 'EventType' isn't a UDM field, and the secops_udm pipeline didn't map it to one"
+    assert str(excinfo.value) == (
+        "Field 'EventType' isn't a UDM field, and the secops_udm pipeline didn't map it to one: secops_udm converts "
+        "EventType only in rules about registry events, and Google's page for its Sysmon parser has no field for it. "
+        "If another program recorded the events, write the UDM field its parser fills in the rule, or map "
+        "EventType to it in a processing pipeline of your own that runs before secops_udm"
+    )
 
 
 @pytest.mark.parametrize("output_format", ["default", "yara_l"])

@@ -87,8 +87,8 @@ has `all` in front of the field name, and in YARA-L the others have `any`, excep
   [Field values](field-values.md#integritylevel) describes.
 - `AccessMask` (`principal.process.access_mask`) is a numeric field too: hexadecimal text such as `'0x10000'` becomes
   its number, as [Field values](field-values.md#accessmask) describes.
-- `record_type` (`network.dns.questions.type`) is a numeric field too: DNS record type names become numbers, as
-  [Field values](field-values.md#record_type) describes.
+- DNS record types, classes and response codes, such as `record_type` (`network.dns.questions.type`), are numeric fields
+  too: their names become numbers, as [Field values](field-values.md#record_type-and-dnsanswerstype) describes.
 - A list of values on a numeric field is written as separate `=` conditions, not as one regular expression: a
   regular expression such as `/80|443/` would also match `8080`
   ([AttackIQ#10](https://github.com/AttackIQ/pySigma-backend-secops/issues/10)).
@@ -139,7 +139,8 @@ SecOps tenant `network.is_proxy = "true"` is rejected
 ([#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55),
 [#93](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/93)). So the backend writes
 `field = true` or `field = false`, never quoted, never `!=`, never a regular expression and never with `nocase`.
-None of the backend's field mappings points at a boolean field, so a rule names the UDM field directly.
+Few Sigma fields are mapped to a boolean field: `securityContext.isProxy` in [Okta](products.md#okta) rules, and the
+flags in [`dns.header.flags`](field-values.md#dnsheaderflags). Otherwise a rule names the UDM field directly.
 
 | Rule | Query (`prepend_metadata=False`) |
 | --- | --- |

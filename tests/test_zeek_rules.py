@@ -77,7 +77,11 @@ CONNECTION = {
 URL = ("target.url", False)
 AGENT = ("network.http.user_agent", False)
 FIELDS: dict[str, dict[str, tuple[str, bool]]] = {
-    "conn": CONNECTION,
+    "conn": {
+        **CONNECTION,
+        "orig_bytes": ("network.sent_bytes", False),
+        "resp_bytes": ("network.received_bytes", False),
+    },
     "dce_rpc": {
         **CONNECTION,
         "endpoint": ('additional.fields["endpoint"]', False),
@@ -115,7 +119,7 @@ FIELDS: dict[str, dict[str, tuple[str, bool]]] = {
     },
     "x509": {"certificate.serial": ("network.tls.server.certificate.serial", False)},
 }
-NUMBERS = ("id.orig_p", "id.resp_p", "status_code")
+NUMBERS = ("id.orig_p", "id.resp_p", "orig_bytes", "resp_bytes", "status_code")
 CASES = [(service, field) for service, fields in FIELDS.items() for field in fields]
 
 

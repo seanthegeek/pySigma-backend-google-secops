@@ -483,7 +483,7 @@ def test_the_tables_of_the_page_match_the_code():
     log_source = f"`product: zeek`, `service: {', '.join(services[:-1])[1:]} or {services[-1]}"
     products.append(("[Zeek](#zeek)", log_source, "`BRO_JSON`"))
     mappings = {service: get_field_mappings()[source.field_group] for (_, service), source in zeek.items()}
-    connection = mappings["conn"]
+    connection = mappings["rdp"]
     assert [service for service in mappings if not connection.items() <= mappings[service].items()] == ["x509"]
     rows = [("all but `x509`", f"`{sigma}`", f"`{udm}`") for sigma, udm in connection.items()]
     for service, fields in mappings.items():
