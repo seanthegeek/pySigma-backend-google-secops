@@ -478,7 +478,7 @@ def test_githubs_action_is_unchanged():
 
 @pytest.mark.parametrize(
     "logsource",
-    [{"category": "proxy"}, {"category": "network_connection", "product": "windows"}, {"service": "firewall"}],
+    [{"category": "dns"}, {"category": "network_connection", "product": "windows"}, {"service": "firewall"}],
     ids=str,
 )
 @pytest.mark.parametrize("field", ["src_ip", "src_port", "dst_ip", "dst_port", "action", "blocked", "username"])

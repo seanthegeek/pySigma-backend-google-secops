@@ -85,9 +85,38 @@ def test_a_firewall_rule(output_format: str):
     assert _convert(rule, output_format) == expected
 
 
-def test_a_netflow_rule_that_is_also_a_firewall_rule_has_both_groups():
-    rule = _rule({"destination.port": 80, "src_port": 53}, {"category": "firewall", "service": "netflow"})
-    assert _convert(rule) == f"{TYPES} AND target.port = 80 AND principal.port = 53"
+URL_PATTERN = r"target.url = /^([a-z]+:\/\/)?[^\/?]*\/a$/ nocase"
+WEB_TYPES = '(metadata.event_type = "NETWORK_CONNECTION" OR metadata.event_type = "NETWORK_HTTP")'
+# A category with mappings of its own: a condition that needs them, its query, and the event types.
+CATEGORIES = {
+    "firewall": ({"src_port": 53}, "principal.port = 53", TYPES),
+    "dns": ({"query": "a"}, 'network.dns.questions.name = "a" nocase', 'metadata.event_type = "NETWORK_DNS"'),
+    "proxy": ({"c-uri": "/a"}, URL_PATTERN, 'metadata.event_type = "NETWORK_HTTP"'),
+    "webserver": ({"cs-uri": "/a"}, URL_PATTERN, WEB_TYPES),
+}
+
+
+@pytest.mark.parametrize("category", CATEGORIES)
+def test_a_netflow_rule_with_such_a_category_has_both_groups(category: str):
+    """The category decides the event types."""
+    selection, query, types = CATEGORIES[category]
+    rule = _rule({"destination.port": 80, **selection}, {"category": category, "service": "netflow"})
+    assert _convert(rule) == f"{types} AND target.port = 80 AND {query}"
+
+
+@pytest.mark.parametrize("category", CATEGORIES)
+def test_such_a_category_keeps_its_mappings_only_with_a_network_type(category: str):
+    """A `service: netflow` rule keeps the `netflow` mappings with any type."""
+    selection, query, _ = CATEGORIES[category]
+    logsource = {"category": category, "service": "netflow"}
+    both = '(metadata.event_type = "NETWORK_UNCATEGORIZED" OR metadata.event_type = "USER_UNCATEGORIZED")'
+    rule = _rule(selection, logsource, event_types=["USER_UNCATEGORIZED", "NETWORK_UNCATEGORIZED"])
+    assert _convert(rule) == f"{both} AND {query}"
+    [name] = selection
+    with pytest.raises(InvalidUDMFieldError, match=f"Field '{name}' isn't a UDM field"):
+        _convert(_rule(selection, logsource, event_types=["USER_UNCATEGORIZED"]))
+    rule = _rule({"destination.port": 80}, logsource, event_types=["USER_UNCATEGORIZED"])
+    assert _convert(rule) == 'metadata.event_type = "USER_UNCATEGORIZED" AND target.port = 80'
 
 
 def test_the_names_in_a_netflow_rules_fields():

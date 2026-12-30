@@ -278,6 +278,8 @@ A value that is only `*` means that the field is set, on every field a condition
   enum's list, so `'*'` doesn't find events with those values.
 - A `|re` pattern that matches any text, such as `.*`, is still written as a pattern. To find events where a field
   isn't set, use `null`.
+- On `c-uri-query` and `cs-uri-query` in a proxy or web server rule, it asks whether the
+  [URL has a query string](web-and-dns-rules.md#conditions-on-the-url).
 - On Sysmon's registry field [`EventType`](field-values.md#sysmon-eventtype-values), any wildcard is an error.
 
 ## Fields that can hold several values
@@ -348,6 +350,8 @@ Under `not`, or with `|neq`, it is written:
   an error, because its domain and name are in two fields. For Defender's, so is comparing `Image` in a
   `process_creation` rule, because the path can be in
   [either of two fields](edr-pipelines.md#stored-elsewhere).
+- In a proxy or web server rule, comparing a field for a part of the URL, such as `cs-uri-stem`, is an error (see
+  [Conditions on the URL](web-and-dns-rules.md#conditions-on-the-url)).
 - In Sigma a field that isn't set equals nothing, so the first form leaves out events where neither field is set, and
   the second finds events where only one is, or neither.
 - `|cased|fieldref` leaves out `nocase`.
@@ -382,7 +386,8 @@ The backend provides the following processing pipelines in `sigma.pipelines.seco
    of that product
 4. Validates mapped fields against the UDM schema
 5. Applies necessary transformations for UDM compatibility, such as removing the algorithm prefix from hash values
-   (see [Field values](field-values.md#hashes))
+   (see [Field values](field-values.md#hashes)), or turning a condition on a path into a pattern for the whole URL (see
+   [Conditions on the URL](web-and-dns-rules.md#conditions-on-the-url))
 6. If `prepend_metadata` is `True`, prepends `metadata.log_type = <log_type> AND` to the query of a rule that names a
    [product](products.md) with a log type, and `metadata.event_type = <event_type> AND` when an event type applies
    (several types are joined with `OR` in parentheses, and the query keeps its parentheses unless the

@@ -224,6 +224,58 @@ FIREWALL_UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
     }
 )
 
+# Fields of proxy and web server rules that are left unmapped (#228, #229), because Google's pages don't give one field
+# for them. The rows, from the pages and on the date given at the `proxy` and `webserver` groups below:
+#   Cookies: iis: "cookie | additional.fields", apache: "cookie | additional.fields.value.string_value | Value of the
+#   "cookie" field.", fortinet-firewall: "cookies | additional.fields[cookies]". The Blue Coat, Zscaler, Forcepoint,
+#   Netskope and nginx pages have no row for a request's cookies.
+#   HTTP version: iis: "cs-version | network.application_protocol_version", zscaler-webproxy: "reqversion |
+#   additional.fields[reqversion]"
+#   Content type of the request: iis: "content_type | additional.fields", apache: "http_content_type |
+#   additional.fields.value.string_value | Value of the "http_content_type" field."
+#   Content type of the response: bluecoat-webproxy: "rs_content_type | target.file.mime_type | Content-type of the
+#   response from the remote server."
+#   Host in web server logs: iis: "cs-host | additional.fields", cloudflare: "ClientRequestHost |
+#   read_only_udm.target.asset.hostname , read_only_udm.target.hostname", apache: "http_host | principal.hostname"
+_WEB_UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
+    {
+        **_left_unmapped(
+            "Google's parsers that store a request's cookies keep them in additional.fields, and for many products "
+            "Google's page doesn't say where they are",
+            "cs-cookie",
+        ),
+        **_left_unmapped(
+            "Google's parsers store the HTTP version in different fields, some in "
+            "network.application_protocol_version and some in additional.fields",
+            "cs-version",
+        ),
+        **_left_unmapped(
+            "Google's parsers that store a request's content type keep it in additional.fields, under names of their "
+            "own, and target.file.mime_type can be the content type of the response",
+            "cs-content-type",
+        ),
+    }
+)
+
+# The reasons for the rules of a field group that `add_front_groups` (`event_types.py`) gives by the rule's category.
+CATEGORY_UNMAPPED_FIELD_REASONS: Mapping[str, Mapping[str, str]] = MappingProxyType(
+    {
+        "image_load": IMAGE_LOAD_UNMAPPED_FIELD_REASONS,
+        "firewall": FIREWALL_UNMAPPED_FIELD_REASONS,
+        "proxy": _WEB_UNMAPPED_FIELD_REASONS,
+        "webserver": MappingProxyType(
+            {
+                **_WEB_UNMAPPED_FIELD_REASONS,
+                **_left_unmapped(
+                    "Google's parsers for web servers store the Host header in different fields, such as "
+                    "additional.fields, target.hostname and principal.hostname",
+                    "cs-host",
+                ),
+            }
+        ),
+    }
+)
+
 # Sigma fields that are left unmapped on purpose, and why. `InvalidUDMFieldError` (`errors.py`) and the correlation
 # checks add the reason to the error. A mapping in an earlier pipeline of the operator's renames the field first, so
 # neither sees it. Nor do they see a field that the Sysmon step (`sysmon.py`) has mapped, which it does for some of
@@ -444,6 +496,84 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             # correlation rules.
             "action": "security_result.action",
             "blocked": "security_result.action",
+        },
+        # For a rule with `category: dns`, `proxy` or `webserver` that names no product with mappings of its own, in
+        # front of `network` (#227, #228, #229; `add_web_group`). The rows, read 2026-12-29, are from the pages under
+        # https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/ and, where a date is given, from the
+        # change logs, https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/<name>-changelog. Change log
+        # items are given without "event.idm.read_only_udm." in front of the field.
+        #   windows-dns: "QNAME | network.dns.questions.name, target.hostname"
+        #   infoblox-dns: "dns_name | network.dns.questions.name | Directly mapped"
+        #   umbrella-dns: "domain | network.dns.questions[].name"
+        #   corelight: "query (string) | network.dns.questions.name"
+        # `record_type` and `answer` are in `network`.
+        "dns": {
+            "query": "network.dns.questions.name",
+        },
+        # The pages, read as for `dns`:
+        #   bluecoat-webproxy: "cs_uri | target.url | Full requested URI.", "target_url | target.url | Target URL.
+        #   Derived fromtarget_hostname,_uri_path, and_uri_queryorcs_uri.", "cs-host | target_hostname", "r_dns |
+        #   target_hostname", "target_hostname | target.hostnametarget.asset.hostname", "cs-method |
+        #   network.http.method", "cs(User-Agent) | network.http.user_agent", "cs(Referer) | network.http.referral_url",
+        #   "sc-status | _network.http.response_code", "c_ip | principal.ipprincipal.asset.ip" and "s_ip |
+        #   target.iptarget.asset.ip"
+        #   zscaler-webproxy: "url | target.url", "hostname | target.hostnametarget.asset.hostname", "requestmethod |
+        #   network.http.method", "useragent | network.http.user_agent", "refererURL | network.http.referral_url",
+        #   "status | network.http.response_code", "ClientIP | principal.ip" and "serverip | target.ip"
+        #   forcepoint-webproxy: "cs-uri | target.url", "cs-host | target.hostname", "cs-method | network.http.method",
+        #   "http_user_agent | network.http.user_agent", "refererUrl | network.http.referral_url", "src | principal.ip"
+        #   and "dst_ip | target.ip"
+        # Netskope is an exception: "cs-host | additional.fields", "cs-dns | additional.fields" and "cs-uri |
+        # additional.fields", with "x-cs-url | target.url".
+        # The conditions on the URL fields are changed first (`web.py`), because target.url holds the whole URL.
+        "proxy": {
+            **dict.fromkeys(
+                (
+                    "c-uri",
+                    "cs-uri",
+                    "c-uri-extension",
+                    "c-uri-query",
+                    "cs-uri-query",
+                    "c-uri-stem",
+                    "cs-uri-stem",
+                ),
+                "target.url",
+            ),
+            "c-useragent": "network.http.user_agent",
+            "cs-method": "network.http.method",
+            "cs-host": "target.hostname",
+            "r-dns": "target.hostname",
+            "sc-status": "network.http.response_code",
+            "cs-referrer": "network.http.referral_url",
+            "src_ip": "principal.ip",
+            "c-ip": "principal.ip",
+            "dst_ip": "target.ip",
+        },
+        # The pages, read as for `dns`:
+        #   iis: "cs-uri-stem | target.url", "cs-uri-query | target.url", which the page's list of changed mappings
+        #   explains as "Concatenated with cs-uri-stem and mapped to target.url .", "cs-method | network.http.method",
+        #   "sc-status | network.http.response_code", "cs ( User-Agent ) | network.http.user_agent ,
+        #   network.http.parsed_user_agent", "cs ( Referer ) | network.http.referral_url", "cs-username (user part) |
+        #   principal.user.userid", "s-ip | target.ip , target.asset.ip" and "s-port | target.port". The client's
+        #   address is an exception: "c-ip | observer.ip , intermediary.ip" and "xff_ip | principal.ip ,
+        #   principal.asset.ip". The change log puts it in principal.ip when there is no X-Forwarded-For address: "If
+        #   principal_xff_ips is not present, then mapped principal_or_intermediary_ip to principal.ip" (2024-02-18),
+        #   and in intermediary.ip when there is one.
+        #   apache: "method | network.http.method", "status | network.http.response_code", "useragent |
+        #   network.http.user_agent", "referer | network.http.referral_url" and "user | principal.user.userid"
+        #   cloudflare: "ClientRequestURI | read_only_udm.target.url | The value is taken from the ClientRequestURI
+        #   field. If the ClientRequestHost field is not empty, the value is concatenated with the ClientRequestHost
+        #   field."
+        "webserver": {
+            **dict.fromkeys(("cs-uri", "cs-uri-query", "cs-uri-stem"), "target.url"),
+            "cs-method": "network.http.method",
+            "sc-status": "network.http.response_code",
+            "cs-user-agent": "network.http.user_agent",
+            "cs-referer": "network.http.referral_url",
+            "cs-username": "principal.user.userid",
+            "c-ip": "principal.ip",
+            "s-ip": "target.ip",
+            "s-port": "target.port",
         },
         # For a `service: netflow` rule whose log source isn't in `PRODUCT_SOURCES` (#232; `add_netflow_group`).
         # `destination.port` is the name SigmaHQ's rules-compliance/other/netflow_cleartext_protocols.yml uses. The

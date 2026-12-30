@@ -127,6 +127,9 @@ can't work around them.
   also asks for an `action` or `blocked` value doesn't find them. For example, the field table on Google's
   [NETFLOW_OTEL parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/netflow-otel) has no
   `security_result.action`.
+- **DNS, proxy and web server rules don't find every event of such products.** Some parsers give their events another
+  type or store a field elsewhere, and some logs don't have the whole URL. See the
+  [limits of these rules](web-and-dns-rules.md#limits).
 - **A condition can't use a field that holds a time, bytes or a group of fields.** The backend rejects such a
   condition with `SigmaFeatureNotSupportedByBackendError`, so sigma-cli's `-s` option skips the rule
   ([#94](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/94)):
@@ -158,7 +161,9 @@ can't work around them.
   [`|fieldref`](usage.md#comparing-two-fields) when either field:
   - doesn't hold text, such as a number, an enum, a boolean or a time;
   - is a [grouped field](grouped-fields.md), such as `hash` or `user`, which stands for several fields;
-  - can hold several values in one event, such as `target.ip`.
+  - can hold several values in one event, such as `target.ip`;
+  - is only a part of the URL in a proxy or web server rule, such as `cs-uri-query` or `cs-uri-stem`, because SecOps
+    stores the [whole URL](web-and-dns-rules.md#conditions-on-the-url) in one field.
 
   It also refuses `|fieldref` together with `|contains`, `|startswith` or `|endswith`, or with `|windash` or
   `|base64offset`.

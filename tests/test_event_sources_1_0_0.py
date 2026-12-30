@@ -22,7 +22,8 @@ change to a group's fields, such as `record_type`, `answers` and `answer` in `ne
 A registry rename rule maps `TargetObject` to `src.registry.registry_key` (#69), and `category: registry_rename` has
 the registry mappings (#68). An image load rule maps `Image` and `OriginalFileName` with the `image_load` group (#109).
 A rule with `category: firewall` maps the firewall fields with the `firewall` group (#210), unless its product has
-mappings of its own.
+mappings of its own. In the same way a rule with `category: dns`, `proxy` or `webserver` has the group with that name
+(#227, #228, #229), and a web server rule has the event type NETWORK_CONNECTION besides NETWORK_HTTP (#229).
 A process creation rule maps `Description`, `Product` and `Company` with the `process_creation` group (#108). All are
 listed below and written out by hand.
 
@@ -162,8 +163,8 @@ SYSMON_IDS_NEW_IN_GOOGLE = {"2", "255"}
 # #31: Security event IDs that 1.0.0 gave names outside the UDM enum.
 SECURITY_IDS_WITH_CORRECTED_NAMES = {"4656", "4657", "4660", "4663", "4697", "4728", "4732", "4756"}
 # #51: names 1.0.0 had in its service table that the Sigma taxonomy has as categories. As categories they keep their
-# types and mappings, and `firewall` also gets NETWORK_FLOW (#232) and mappings of its own (#210). As services they
-# lose them, except `dns`.
+# types and mappings, and each gets mappings of its own (#210, #227, #228, #229). `firewall` also gets NETWORK_FLOW
+# (#232), and `webserver` NETWORK_CONNECTION (#229). As services they lose them, except `dns`.
 MOVED_TO_CATEGORIES = {"dns", "firewall", "proxy", "webserver"}
 # 1.0.0 matched `service: apache` and `service: nginx` in its product table (#51). They are kept as services.
 KEPT_AS_SERVICES = {"apache", "nginx"}
@@ -296,6 +297,8 @@ def intended_change(combination: Combination) -> tuple[str, str]:
             return NO_FILTER, "decision on #63: Windows-only categories get no type on other products"
         if category in SYSMON_CATEGORIES_WITH_NEW_TYPES:
             return TYPES_ONLY, "#48: Sysmon categories get Google's WINDOWS_SYSMON types"
+        if category == "webserver":
+            return TYPES_ONLY, "#229: web server rules also search NETWORK_CONNECTION events"
         if category == "firewall":
             return TYPES_ONLY, "#232: firewall rules search NETWORK_FLOW too"
         return EXACT, ""
@@ -409,14 +412,52 @@ FIREWALL_MAPPING = {
     "blocked": "security_result.action",
 }
 
+# #227, #228, #229: the fields a DNS, proxy or web server rule maps besides those of the `network` group.
+WEB_MAPPINGS = {
+    "dns": {"query": "network.dns.questions.name"},
+    "proxy": {
+        "c-uri": "target.url",
+        "cs-uri": "target.url",
+        "c-uri-extension": "target.url",
+        "c-uri-query": "target.url",
+        "cs-uri-query": "target.url",
+        "c-uri-stem": "target.url",
+        "cs-uri-stem": "target.url",
+        "c-useragent": "network.http.user_agent",
+        "cs-method": "network.http.method",
+        "cs-host": "target.hostname",
+        "r-dns": "target.hostname",
+        "sc-status": "network.http.response_code",
+        "cs-referrer": "network.http.referral_url",
+        "src_ip": "principal.ip",
+        "c-ip": "principal.ip",
+        "dst_ip": "target.ip",
+    },
+    "webserver": {
+        "cs-uri": "target.url",
+        "cs-uri-query": "target.url",
+        "cs-uri-stem": "target.url",
+        "cs-method": "network.http.method",
+        "sc-status": "network.http.response_code",
+        "cs-user-agent": "network.http.user_agent",
+        "cs-referer": "network.http.referral_url",
+        "cs-username": "principal.user.userid",
+        "c-ip": "principal.ip",
+        "s-ip": "target.ip",
+        "s-port": "target.port",
+    },
+}
+
 
 def expected_mapping(combination: Combination, mapping_before: dict[str, str]) -> dict[str, str]:
-    """The field mappings the combination must get, from those it would get without #69, #108, #109, #127 and
-    #210."""
+    """The field mappings the combination must get, from those it would get without #69, #108, #109, #127,
+    #210, #227, #228 and #229."""
     if combination.product == "github":
         mapping_before = {**mapping_before, **GITHUB_MAPPING}
     elif combination.category == "firewall":
         return {**mapping_before, **FIREWALL_MAPPING}
+    elif combination.category in WEB_MAPPINGS:
+        return {**mapping_before, **WEB_MAPPINGS[combination.category]}
     if requires_only_event_14(combination):
         return {**mapping_before, **RENAME_MAPPING}
     if is_image_load(combination):
@@ -496,6 +537,9 @@ def _combinations() -> list[Combination]:
         Combination(product="github"),
         Combination(product="github", category="process_creation"),
         Combination(product="github", category="firewall"),
+        Combination(product="github", category="dns"),
+        Combination(product="github", category="proxy"),
+        Combination(product="github", category="webserver"),
         # #210: a product without them.
         Combination(product="cisco", category="firewall"),
         Combination(product="cisco", category="firewall", service="asa"),
@@ -563,21 +607,18 @@ EXPECTED_RENAME_ONLY = 11
 EXPECTED_IMAGE_LOAD = 7
 
 
-EXPECTED_COUNTS = {EXACT: 280, TYPES_ONLY: 285, NO_FILTER: 1045, TYPES_AND_MAPPINGS: 251, GOOGLE_TYPES: 138}
+EXPECTED_COUNTS = {EXACT: 278, TYPES_ONLY: 290, NO_FILTER: 1045, TYPES_AND_MAPPINGS: 251, GOOGLE_TYPES: 138}
 
 
 @pytest.mark.parametrize("name", sorted(MOVED_TO_CATEGORIES))
-def test_categories_moved_from_the_service_table_keep_their_1_0_0_results_and_firewall_gets_more(name):
+def test_categories_moved_from_the_service_table_keep_their_1_0_0_results_and_two_get_more(name):
+    """Firewall rules also search NETWORK_FLOW (#232), and web server rules NETWORK_CONNECTION (#229)."""
+    added = {"firewall": {"NETWORK_FLOW"}, "webserver": {"NETWORK_CONNECTION"}}.get(name, set())
     for product in PRODUCTS:
         combination = Combination(product=product, category=name)
+        assert intended_change(combination)[0] == (TYPES_ONLY if added else EXACT)
         main_types, main_mapping = main_resolution(combination)
-        # #232: firewall rules also search NETWORK_FLOW.
-        if name == "firewall":
-            assert intended_change(combination)[0] == TYPES_ONLY
-            main_types = main_types | {"NETWORK_FLOW"}
-        else:
-            assert intended_change(combination)[0] == EXACT
-        assert new_resolution(combination) == (main_types, expected_mapping(combination, main_mapping))
+        assert new_resolution(combination) == (main_types | added, expected_mapping(combination, main_mapping))
 
 
 @pytest.mark.parametrize("product", PRODUCTS)

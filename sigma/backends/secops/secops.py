@@ -73,6 +73,7 @@ from sigma.pipelines.secops.postprocessing import (
 )
 from sigma.pipelines.secops.quoting import _check_value_text, quoted_string
 from sigma.pipelines.secops.transformations import DropEmptyTextTransformation, StarToExistsTransformation
+from sigma.pipelines.secops.web import URL, UrlPattern, is_url_part
 from sigma.pipelines.secops.yara_l import yara_l_pipeline
 from sigma.pipelines.secops.yara_l_sections import (
     MAX_OUTCOME_VARIABLES,
@@ -153,6 +154,9 @@ _LOOKUP_NAME = re.compile(r"(?P<table>[A-Za-z0-9_]+)(?:\.(?P<column>[A-Za-z0-9_]
 # - a string value with wildcards: _regex_body and _anchored;
 # - one value of a value list: SecOpsBackend.convert_value_for_in_expression, through _regex_body and
 #   _anchored, as for a single value with wildcards (#18, #28); an empty string is "^$";
+# - a value on a URL field of a proxy or web server rule that isn't searched for as it is written (#228, #229):
+#   SecOpsBackend._url_condition, through _regex_body, between the fixed pattern text of a UrlPattern
+#   (sigma/pipelines/secops/web.py);
 # - a |re pattern: SecOpsBackend.convert_value_re, which keeps each backslash pair as written,
 #   puts a backslash before a / or " that isn't already escaped, and adds a (?i) style prefix
 #   for the |i, |m and |s flags;
@@ -236,13 +240,14 @@ def _string_literal(value: SigmaString, source: SigmaRuleLocation | None = None)
     return quoted_string(value.convert(wildcard_multi=None, wildcard_single=None), source)
 
 
-def _regex_body(value: SigmaString) -> tuple[str, bool, bool]:
+def _regex_body(value: SigmaString, any_text: str = ".*", any_character: str = ".") -> tuple[str, bool, bool]:
     """Turn a Sigma value with wildcards into an unanchored regular expression.
 
     Returns the pattern, and whether the value started and ended with a "*" wildcard. Those
     leading and trailing wildcards are left out of the pattern; the caller decides whether
     to anchor the other ends (see _anchored). Literal text has every regex special
-    character and "/" escaped with a backslash; "*" becomes ".*" and "?" becomes ".".
+    character and "/" escaped with a backslash; "*" becomes any_text and "?" becomes any_character,
+    which are fixed regular expression text, never text from a rule.
     """
     # An empty text part is no text: a pipeline step that removes all of a part's text leaves "" in its place, so
     # "pre*" with "pre" removed has the parts "" and "*", which mean "*" (a leading wildcard).
@@ -262,9 +267,9 @@ def _regex_body(value: SigmaString) -> tuple[str, bool, bool]:
         if isinstance(part, str):
             pattern.extend("\\" + c if c in _REGEX_SPECIAL_CHARS else c for c in part)
         elif part == SpecialChars.WILDCARD_MULTI:
-            pattern.append(".*")
+            pattern.append(any_text)
         elif part == SpecialChars.WILDCARD_SINGLE:
-            pattern.append(".")
+            pattern.append(any_character)
         else:
             # The same error SigmaString.convert() raises for a placeholder no pipeline replaced.
             raise SigmaPlaceholderError(f"Attempt to convert unhandled placeholder '{part.name}' into query.")
@@ -858,6 +863,8 @@ class SecOpsBackend(TextQueryBackend):
       that isn't set from counting as equal (#118, see _FieldComparison). Both must be text fields that hold one value,
       they must be two different UDM fields, and |contains, |startswith and |endswith are refused with it (see
       _field_comparison).
+    - In a proxy or web server rule, most conditions on a part of the URL are written as a pattern for the whole URL
+      (#228, #229). The secops_udm pipeline decides what each looks for (web.py), and _url_condition writes it.
     - A correlation rule (#97) is converted to a YARA-L rule with a match: section (see convert_correlation_rule):
       every type but value_percentile (a temporal type only for the conditions _temporal_condition in
       correlation.py accepts). The backend doesn't write one as a UDM search, so the default format refuses it.
@@ -1251,7 +1258,8 @@ class SecOpsBackend(TextQueryBackend):
         """The names the pipeline gives the fields the correlation rule needs in one of its rules.
 
         See field_lookup.py for how they are found: by running the pipeline once, on a copy of the rule from before
-        its conversion.
+        its conversion. A group-by or condition field that is only a part of the URL in that rule is refused here,
+        because its UDM name, target.url, no longer says so (#228, #229).
         """
         needed = self._needed_names(asked, position)
         # Each looked-up field is a list of its own, so what it became is known. The rule's own fields are one list.
@@ -1268,6 +1276,12 @@ class SecOpsBackend(TextQueryBackend):
                 )
         plain = [[strip_event_variable(name) for name in names] for names in mapped]
         own = plain.pop() if asked.fields else []
+        for name, found in zip(needed, plain, strict=True):
+            if found == [URL] and is_url_part(base.rule, name):
+                raise SigmaFeatureNotSupportedByBackendError(
+                    f"The correlation rule can't use {name!r} (in the rule {base.label!r}): Google's parsers store the "
+                    f"whole URL in {URL}, and {name!r} is only a part of that. To use the whole URL, write {URL}"
+                )
         return _RuleNames(dict(zip(needed, plain, strict=True)), own)
 
     @staticmethod
@@ -1950,6 +1964,8 @@ class SecOpsBackend(TextQueryBackend):
         if isinstance(value, SigmaString):
             return self._convert_field_eq_str(cond, case_sensitive=False)
         field = self._field_of(cond.field)
+        if isinstance(value, UrlPattern):
+            return self._url_condition(field, value, getattr(cond, "source", None))
         if isinstance(value, (SigmaNumber, SigmaCompareExpression)) and (
             value_kind(strip_event_variable(cond.field), self.udm_schema) == "string"
         ):
@@ -1990,15 +2006,32 @@ class SecOpsBackend(TextQueryBackend):
             f"A {type(value).__name__} value isn't supported by the SecOps backend (field {cond.field!r})"
         )
 
+    @staticmethod
+    def _url_condition(field: _Field, value: UrlPattern, source: SigmaRuleLocation | None) -> _Comparison:
+        """Write a condition on the URL that isn't searched for as it is written, in a proxy or web server rule (#228,
+        #229).
+
+        web.py decides what it looks for. Only the values in it are a rule's text, and they are written by _regex_body,
+        like any other value with wildcards.
+        """
+        texts: list[str] = []
+        for text in value.values:
+            pattern, leading, trailing = _regex_body(text, value.any_text, value.any_character)
+            texts.append((value.any_text if leading else "") + pattern + (value.any_text if trailing else ""))
+        joined = f"({'|'.join(texts)})" if len(texts) > 1 else "".join(texts)
+        literal = _regex_literal(value.before + joined + value.after, source)
+        return _Comparison(field, "!=" if value.absent else "=", literal, value.nocase)
+
     def _field_comparison(
         self, cond: ConditionFieldEqualsValueExpression, reference: SigmaFieldReference
     ) -> _FieldComparison:
         """Write a comparison of two fields of one event (|fieldref, #118), or refuse it.
 
         A field that is an enum, holds a number or a bool, or is of a kind _refused_condition rejects never gets here as
-        the condition's own field: its writer in _TYPED_WRITERS has rejected the field reference. Otherwise both fields
-        go through the same checks, the condition's own field first, and each must be a UDM field that holds text and
-        stands for one value:
+        the condition's own field: its writer in _TYPED_WRITERS has rejected the field reference. A field that is only a
+        part of the URL in a proxy or web server rule never gets here on either side: the pipeline has refused it
+        (web.py). Otherwise both fields go through the same checks, the condition's own field first, and each must be a
+        UDM field that holds text and stands for one value:
 
         - nocase needs text, and how SecOps compares other kinds of fields with each other isn't known;
         - a grouped alias such as user stands for several fields. This is asked about the alias before
@@ -2139,9 +2172,9 @@ class SecOpsBackend(TextQueryBackend):
         only for an OR, never an AND such as |all gives (convert_and_as_in is false), whose parts are all conditions on
         one and the same field with a string or a number as the value. Wildcards are allowed
         (in_expressions_allow_wildcards). So a list with null, a |re pattern, a |cidr value, an expansion or any other
-        type of value is written as its separate conditions, each through _field_written. So is a list with "*" alone,
-        which is exists: true by then (StarToExistsTransformation, #187). On top of that, the same happens in these
-        cases:
+        type of value, such as a UrlPattern (web.py), is written as its separate conditions, each through
+        _field_written. So is a list with "*" alone, which is exists: true by then (StarToExistsTransformation, #187).
+        On top of that, the same happens in these cases:
 
         - a value is a timestamp part, which _field_condition rejects;
         - some values are |cased and some aren't (a number counts as not cased), as when one condition ORs a |cased

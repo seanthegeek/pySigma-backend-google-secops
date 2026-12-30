@@ -6,10 +6,10 @@ Field mappings are chosen as in version 1.0.0, apart from the changes the [chang
    `sigma/pipelines/secops/event_types.py`. Types not in that table have no group. A
    [registry rename](#registry-renames) rule also gets `registry_rename` in front, an
    [image load](#image-loads) rule `image_load`, a [process creation](#process-creation) rule with the `process`
-   group `process_creation`, a [firewall](#firewall-rules) rule with the `network` group
-   `firewall`, and a [`service: netflow`](#network-flow-logs) rule `netflow`. A rule that names a product with mappings
-   of its own gets that product's group in front of all others, here and in the next two steps (see
-   [Products](products.md)).
+   group `process_creation`, a [firewall](#firewall-rules) rule with the `network` group `firewall`, a
+   [DNS, proxy or web server rule](web-and-dns-rules.md) with the `network` group `dns`, `proxy` or `webserver`, and a
+   [`service: netflow`](#network-flow-logs) rule `netflow`. A rule that names a product with mappings of its own gets
+   that product's group in front of all others, here and in the next two steps (see [Products](products.md)).
 2. Otherwise the category, the service or the product, the first found in the first table below. Each name is looked
    up only among names of its own kind.
 3. Otherwise the EventIDs in sections whose names start with `sel`: in each, the first top-level `EventID` item with a
@@ -18,11 +18,11 @@ Field mappings are chosen as in version 1.0.0, apart from the changes the [chang
    count.
 
 The groups are `process`, `process_creation`, `file`, `network`, `registry`, `registry_rename`, `image_load`,
-`firewall`, `netflow`, `authentication`, `common` and one for each log source on [Products](products.md), such as
-`github`, from `mappings.py`. A group maps Sigma field names to UDM fields for that kind of event, and the common
-mappings (shared by every kind) are applied to the fields the group doesn't map. "common only" means the rule has no
-group of its own. The `metadata.event_type` filter and the rule's `event_types` key are explained on
-[Event types](event-types.md), and the `metadata.log_type` condition on [Products](products.md).
+`firewall`, `dns`, `proxy`, `webserver`, `netflow`, `authentication`, `common` and one for each log source on
+[Products](products.md), such as `github`, from `mappings.py`. A group maps Sigma field names to UDM fields for that
+kind of event, and the common mappings (shared by every kind) are applied to the fields the group doesn't map. "common
+only" means the rule has no group of its own. The `metadata.event_type` filter and the rule's `event_types` key are
+explained on [Event types](event-types.md), and the `metadata.log_type` condition on [Products](products.md).
 
 For rules with `product: windows` and `service: sysmon`, and for more rules with the `secops_sysmon` pipeline, a few
 fields are mapped before the groups are used, to where Google's parser for Sysmon stores them. [Sysmon](sysmon.md) lists
@@ -236,7 +236,8 @@ In a `service: netflow` rule:
 Google's [NETFLOW_OTEL parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/netflow-otel)
 puts the source and destination addresses and ports in these UDM fields. The `netflow` group has these mappings. A rule
 that [Products](products.md) covers, such as one with `product: github`, doesn't have the group. The group maps no other
-names, so for other data, write the UDM field in the rule.
+names, so for other data, write the UDM field in the rule. A `service: netflow` rule that also has `category: firewall`,
+`dns`, `proxy` or `webserver` has the mappings of both.
 
 ## PowerShell script and service fields
 

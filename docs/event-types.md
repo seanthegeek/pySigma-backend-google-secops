@@ -21,7 +21,9 @@ The field mappings are on [Field mappings](field-mappings.md), and the conversio
 1. **The rule's own `event_types` key.** If the rule has a top-level `event_types` value (a name or a list of names
    from the UDM `metadata.event_type` list), it replaces everything below, and the field mappings follow the types it
    names, with those of a [product](products.md) in front. A [`service: netflow`](field-mappings.md#network-flow-logs)
-   rule also keeps its `netflow` mappings, whatever the types are. The log type condition stays. A name that isn't a UDM
+   rule also keeps its `netflow` mappings, whatever the types are. A [firewall](field-mappings.md#firewall-rules) rule
+   and a [DNS, proxy or web server](web-and-dns-rules.md) rule keep the mappings of their category only when at least
+   one of the types is a network type, such as `NETWORK_HTTP`. The log type condition stays. A name that isn't a UDM
    event type is an error. For example, `event_types: SERVICE_CREATION` gives most rules only the common field mappings,
    because no field group belongs to that type.
 2. **Otherwise, the first of these that applies**, looked up in the tables below:
@@ -184,7 +186,8 @@ requires no EventID, or one that Google doesn't document, gets no filter, and so
 
 No Google parser table covers these. They keep the types of version 1.0.0, except where the
 [changelog](../CHANGELOG.md) says otherwise (for example `service: wmi` without one of the five EventIDs that Google
-documents for Microsoft-Windows-WMI-Activity, and `category: file_event`, have no type). The
+documents for Microsoft-Windows-WMI-Activity, and `category: file_event`, have no type, and `category: webserver` has
+`NETWORK_CONNECTION` too, the type of some events of load balancers and similar products in front of a server). The
 Windows categories above come first for `product: windows`, so these rows are for other products, for rules with no
 product, and for the four product-independent categories (`dns`, `firewall`, `proxy`, `webserver`), which also apply
 on Windows.
@@ -218,7 +221,7 @@ other products. Sysmon for Linux exists, but the Sigma taxonomy lists it only fo
 | `category: dns` | `NETWORK_DNS` |
 | `category: firewall` | `NETWORK_CONNECTION`, `NETWORK_FLOW` |
 | `category: proxy` | `NETWORK_HTTP` |
-| `category: webserver` | `NETWORK_HTTP` |
+| `category: webserver` | `NETWORK_CONNECTION`, `NETWORK_HTTP` |
 | `service: dns` | `NETWORK_DNS` |
 | `service: netflow` | `NETWORK_CONNECTION`, `NETWORK_FLOW` |
 | `service: apache` | `NETWORK_HTTP` |

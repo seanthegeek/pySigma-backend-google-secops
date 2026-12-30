@@ -90,7 +90,9 @@ That makes every query longer, and under `not` none of the fields may match.
 **Don't map `Hashes`, `EventID`, `Provider_Name` or `User` yourself** unless you have to. This package's pipelines read
 the values of these fields, so a mapping of your own can give a query that finds too much or nothing, without an error.
 `Hashes` already searches the import hash field and the MD5, SHA-1 and SHA-256 fields of the
-[grouped field](grouped-fields.md) `hash`.
+[grouped field](grouped-fields.md) `hash`. The same goes for the
+[URL fields](web-and-dns-rules.md#conditions-on-the-url) of proxy and web server rules, such as `cs-uri-stem`: map one
+only to a field that holds just that part of the URL.
 
 ## Add a condition to every query
 

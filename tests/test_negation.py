@@ -31,6 +31,7 @@ from sigma.conversion.state import ConversionState
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.pipelines.secops.transformations import _ExistsFromStar
+from sigma.pipelines.secops.web import UrlPattern
 from sigma.processing.conditions import IncludeFieldCondition
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import DropDetectionItemTransformation, QueryExpressionPlaceholderTransformation
@@ -931,6 +932,8 @@ REJECTED: dict[type, tuple[str, str]] = {
 }
 # A query expression is written positively and rejected when negated: test_negated_plain_text_condition_is_rejected.
 REJECTED_WHEN_NEGATED = SigmaQueryExpression
+# A condition on the URL of a proxy or web server rule: tests/test_web_rules.py has the negated ones.
+TESTED_WITH_WEB_RULES = UrlPattern
 
 
 def test_the_walker_reports_a_type_nobody_handles():
@@ -948,7 +951,7 @@ def test_the_walker_reports_a_type_nobody_handles():
 
 
 def test_every_value_type_is_negated_or_rejected():
-    handled = [*NEGATED_BY_SHAPE, *REJECTED, REJECTED_WHEN_NEGATED]
+    handled = [*NEGATED_BY_SHAPE, *REJECTED, REJECTED_WHEN_NEGATED, TESTED_WITH_WEB_RULES]
     assert _not_covered(_value_types(), handled) == []
 
 
@@ -997,6 +1000,7 @@ KEYWORD_SELS: dict[type, str] = {
 KEYWORD_VALUES: dict[type, SigmaType] = {
     SigmaExists: SigmaExists(True),
     _ExistsFromStar: _ExistsFromStar(True, "*"),
+    UrlPattern: UrlPattern("a"),
 }
 KEYWORD_TYPES = _not_covered(_value_types(), [REJECTED_WHEN_NEGATED])
 
