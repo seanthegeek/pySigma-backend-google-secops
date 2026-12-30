@@ -17,10 +17,11 @@ from sigma.types import SigmaBool, SigmaString, SigmaType
 
 from .transformations import _EVENT_SOURCE_ATTRIBUTE
 
-# The flags of a DNS message that UDM has a field for. Google's page for Zeek logs (bro-json, under
-# https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/, read 2026-12-29): "AA | dns.log |
-# network.dns.authoritative", "TC | dns.log | network.dns.truncated", "RD | dns.log | network.dns.recursion_desired" and
-# "RA | dns.log | network.dns.recursion_available". The corelight page has the same four.
+# The flags that a condition on `dns.header.flags` can have, with their UDM fields. Google's page for Zeek logs
+# (bro-json, under https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/, read 2026-12-29): "AA |
+# dns.log | network.dns.authoritative", "TC | dns.log | network.dns.truncated", "RD | dns.log |
+# network.dns.recursion_desired" and "RA | dns.log | network.dns.recursion_available". The corelight page has the same
+# four.
 DNS_FLAGS: Mapping[str, str] = MappingProxyType(
     {
         "aa": "network.dns.authoritative",

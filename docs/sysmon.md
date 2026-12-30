@@ -101,6 +101,8 @@ All other rules are left alone, such as those for Linux or macOS, for `service: 
   rule the pipeline changes, also where the page gives only the event in the row. In a rule about other events, a field
   is left to `secops_udm`, except a process GUID, which is an error in a condition. If `secops_udm` doesn't map the
   field either, the error names the EventIDs to limit the rule to.
+- **For errors, use `category: sysmon_error` rather than `EventID: 255`.** The page stores the ID of these events as
+  `Error - [255]`, which a condition on `EventID: 255` doesn't match. This hasn't been checked on real events.
 - **A `sysmon_status` rule can use `State`, `Version` and `ConfigurationFileHash`**, although it is about EventIDs 4 and
   16. Each belongs to only one of the two events, and the page stores nothing in its UDM field for the other.
 - **`ImageLoaded` needs a rule about one kind of load.** The page stores it in

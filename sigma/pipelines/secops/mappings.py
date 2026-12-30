@@ -842,7 +842,7 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
         #   windows-dns: "XID | network.dns.id", and the parts of an answer in network.dns.answers.name, type, class,
         #   ttl and data. It sets network.dns.response_code to the number of the code.
         #   corelight: "rcode (integer - count) | network.dns.response_code"
-        # `dns.header.flags` isn't here, because each flag has a UDM field of its own (`network.py`).
+        # `dns.header.flags` isn't here, because each flag it accepts has a UDM field of its own (`network.py`).
         "network_dns": {
             **_FLOW_ADDRESSES,
             "dns.id": "network.dns.id",
