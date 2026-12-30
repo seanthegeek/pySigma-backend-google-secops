@@ -89,7 +89,7 @@ class NetworkCategoryValueTransformation(DetectionItemTransformation):
             if field is None:
                 raise SigmaFeatureNotSupportedByBackendError(
                     "dns.header.flags can only have the values AA, TC, RD and RA, as plain text or in a list, also "
-                    "with |all or |neq: SecOps has a field for each of these flags and for no other",
+                    "with |all or |neq",
                     source=item.source,
                 )
             if field not in fields:

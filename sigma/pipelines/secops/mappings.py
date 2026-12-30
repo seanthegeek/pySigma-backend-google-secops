@@ -513,7 +513,7 @@ UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
         "TerminalSessionId": _sysmon_only_reason("TerminalSessionId", 'additional.fields["TerminalSessionId"]'),
         # Conditions on it are changed first in the rules that can use it (`network.py`, #236).
         "dns.header.flags": (
-            "SecOps has a field for each flag: network.dns.authoritative (AA), network.dns.truncated (TC), "
+            "SecOps has a field for each of these flags: network.dns.authoritative (AA), network.dns.truncated (TC), "
             "network.dns.recursion_desired (RD) and network.dns.recursion_available (RA). A rule with category: "
             "network and service: dns can have conditions on dns.header.flags with these four flags. Anywhere else, "
             "write the UDM field"

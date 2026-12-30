@@ -379,8 +379,7 @@ def test_only_the_plain_names_in_that_field(selection: dict[str, Any], logsource
 
 FLAGS = {"AA": AA, "TC": TC, "RD": RD, "RA": RA}
 FLAGS_ERROR = (
-    "dns.header.flags can only have the values AA, TC, RD and RA, as plain text or in a list, also with |all or |neq: "
-    "SecOps has a field for each of these flags and for no other"
+    "dns.header.flags can only have the values AA, TC, RD and RA, as plain text or in a list, also with |all or |neq"
 )
 
 
@@ -469,7 +468,8 @@ def test_the_error_names_the_rule_file_and_is_collected(tmp_path: Path) -> None:
 
 FLAGS_REASON = (
     "Field 'dns.header.flags' isn't a UDM field, and the secops_udm pipeline didn't map it to one: SecOps has a field "
-    "for each flag: network.dns.authoritative (AA), network.dns.truncated (TC), network.dns.recursion_desired (RD) and "
+    "for each of these flags: network.dns.authoritative (AA), network.dns.truncated (TC), "
+    "network.dns.recursion_desired (RD) and "
     "network.dns.recursion_available (RA). A rule with category: network and service: dns can have conditions on "
     "dns.header.flags with these four flags. Anywhere else, write the UDM field"
 )

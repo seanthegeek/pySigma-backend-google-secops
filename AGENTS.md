@@ -556,7 +556,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   Google's parser stores it in one of two fields, depending on the event, so a condition on it searches both (#215).
   Another is `action` in firewall rules: a word that `firewall.py` knows is searched as a name in
   `security_result.action`, and any other text or number in `security_result.action_details` (#210). The last is
-  `dns.header.flags`: UDM has a field for each flag (#236).
+  `dns.header.flags`: UDM has a field for each of the flags it accepts (#236).
 - **Map every field that Sigma and SecOps both support (the maintainer's rule),** whether or not a SigmaHQ rule uses it.
   Take the fields to map from Sigma's
   [taxonomy](https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-appendix-taxonomy.md) as well
