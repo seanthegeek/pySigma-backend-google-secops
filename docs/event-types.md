@@ -20,9 +20,10 @@ The field mappings are on [Field mappings](field-mappings.md), and the conversio
 
 1. **The rule's own `event_types` key.** If the rule has a top-level `event_types` value (a name or a list of names
    from the UDM `metadata.event_type` list), it replaces everything below, and the field mappings follow the types it
-   names, with those of a [product](products.md) in front. The log type condition stays. A name that isn't a UDM event
-   type is an error. For example, `event_types: SERVICE_CREATION` gives only the common field mappings, because no field
-   group belongs to that type.
+   names, with those of a [product](products.md) in front. A [`service: netflow`](field-mappings.md#network-flow-logs)
+   rule also keeps its `netflow` mappings, whatever the types are. The log type condition stays. A name that isn't a UDM
+   event type is an error. For example, `event_types: SERVICE_CREATION` gives most rules only the common field mappings,
+   because no field group belongs to that type.
 2. **Otherwise, the first of these that applies**, looked up in the tables below:
    1. the Windows category, for `product: windows`;
    2. the category, for any product;

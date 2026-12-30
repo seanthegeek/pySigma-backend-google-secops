@@ -814,7 +814,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     an [image load](docs/field-mappings.md#image-loads) rule `image_load` (#109), a
     [process creation](docs/field-mappings.md#process-creation) rule `process_creation` (#108), a
     [firewall](docs/field-mappings.md#firewall-rules) rule `firewall` (#210), and a
-    [`service: netflow`](docs/field-mappings.md#network-flow-logs) rule `netflow` (#232).
+    [`service: netflow`](docs/field-mappings.md#network-flow-logs) rule `netflow` (#232), whatever its own
+    `event_types`.
     `product_source` finds the rule's product and service in `PRODUCT_SOURCES`, the only place that says which log
     sources have a source condition (#114), and `log_types` and `add_product_group` both use it. A rule in the table,
     with its exact names, gets the log type condition and the field group in front of all others (#127), whatever its

@@ -49,8 +49,8 @@ can come from any of the three steps above:
 - EventID 12, 13 or 14 in the `sel...` sections;
 - a registry type, such as `REGISTRY_MODIFICATION`, in the rule's own `event_types`.
 
-A rule with its own `event_types` has only the mappings of those types. If none of them is a registry type, it gets no
-rename mapping, even with `category: registry_rename`.
+A rule with its own `event_types` has the `registry` mappings only when one of those types is a registry type. Without
+one, it gets no rename mapping, even with `category: registry_rename`.
 
 The conditions are:
 
