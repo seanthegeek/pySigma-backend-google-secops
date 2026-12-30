@@ -541,8 +541,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   means in UDM search (#55, U2); a rule has no field for it (#145). This is how the backend writes an alias, not a
   mapping choice. The default format keeps the alias, except where no member may match or none may be set (#199).
   Another is `User` in Sysmon's events: Google's parser stores the two parts of `DOMAIN\name` in two fields, so a
-  condition on it is split between them (#109). The last is `Image` in process creation rules with `secops_defender`:
+  condition on it is split between them (#109). Another is `Image` in process creation rules with `secops_defender`:
   Google's parser stores it in one of two fields, depending on the event, so a condition on it searches both (#215).
+  The last is `action` in firewall rules: a word that `firewall.py` knows is searched as a name in
+  `security_result.action`, and any other text or number in `security_result.action_details` (#210).
 - `sigma/backends/secops/correlation.py`: reads and checks a correlation rule for the backend (`checked_correlation`,
   `check_reachable`, `grouping_field`, `check_comparable` and `counted_field`), and holds the messages for what can't
   be converted. It imports nothing from `secops.py`.
@@ -570,8 +572,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      `image_load` group in front of `process` (`add_image_load_group`, #109; see
      [Image loads](docs/field-mappings.md#image-loads)). A process creation rule gets the `process_creation` group in
      front of `process` (`add_process_creation_group`, #108), which maps `Description`, `Product` and `Company`, so no
-     other rule gets them. A rule whose log source is in `PRODUCT_SOURCES` gets that product's group in front of all of
-     these (`add_product_group`, #127). The step stores the types in the
+     other rule gets them. A `category: firewall` rule gets the `firewall` group in front of `network`
+     (`add_firewall_group`, #210), unless its log source is in `PRODUCT_SOURCES`. A rule whose log source is there gets
+     that product's group in front of all of these (`add_product_group`, #127). The step stores the types in the
      rule's `event_types` custom attribute as a sorted list, and removes it when there are none (#189). `to_dict()`
      saves it, and converting the saved rule reads it as the rule's own value: a filter that came from event IDs
      would otherwise be lost, because the field mappings have renamed `EventID` by then;
@@ -581,44 +584,48 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      `mappings.py`). Any other value is an error. A negated `EventType` is an error too, because several Sysmon
      words give one UDM type, so excluding one would exclude the others;
   5. for a rule with `product: windows` and `service: sysmon`, maps the fields that Google's parser for Sysmon stores
-     elsewhere (`sysmon_items(named=True)`, see `sysmon.py` below, #109). It must run before step 6, which renames the
+     elsewhere (`sysmon_items(named=True)`, see `sysmon.py` below, #109). It must run before step 7, which renames the
      same fields;
-  6. maps Sigma field names to UDM fields, both fields of a `|fieldref` condition included. One step
+  6. for a rule with the `firewall` field group, turns conditions on `action` and `blocked` into conditions on
+     `security_result.action` and `security_result.action_details` (`FirewallActionTransformation`, see `firewall.py`
+     below, #210);
+  7. maps Sigma field names to UDM fields, both fields of a `|fieldref` condition included. One step
      (`EventTypeFieldMappingTransformation`) maps every field, with the rule's field groups over the common mappings.
      Keep it one step: pySigma counts a `|fieldref` condition as mapped once a mapping step has looked at the field it
      refers to, so a later step that runs only on conditions no earlier step mapped skips it (#65);
-  7. renames `grouped.<alias>` to `<alias>` for the eight aliases in both `TopLevelFields["grouped"]` and
+  8. renames `grouped.<alias>` to `<alias>` for the eight aliases in both `TopLevelFields["grouped"]` and
      `GroupedFields` (`GroupedAliasFieldNameTransformation`, #148): on a tenant `grouped.hash` is accepted but finds
      no events (#55, U5, G8, G9). It covers detection fields, field references and `rule.fields`.
      `grouped.namespace` is left as it is and the next step rejects it;
-  8. checks field names against the UDM schema, and the names `|fieldref` refers to. For a field in
+  9. checks field names against the UDM schema, and the names `|fieldref` refers to. For a field in
      `UNMAPPED_FIELD_REASONS` (`CurrentDirectory`, `PipeName`, `GrantedAccess` and others) the error says why it isn't
      mapped (#109, #108), in an image load rule it says so for `Description`, `Product` and `Company` too
-     (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`), and in an `image_load` or `driver_load` category for `Signature`
-     (`LOAD_UNMAPPED_FIELD_REASONS`), and in a rule whose product and service are in `PRODUCT_UNMAPPED_FIELD_REASONS`
-     for that log source's fields (#121, #122, #123). That table has rows for `azure` `riskdetection` and `pim` too,
-     which get no log type and no mappings. A mapping in an earlier pipeline of the operator's, or step 5, renames the
-     field first, so it isn't refused;
-  9. on a field whose name ends in `integrity_level_rid` (`IntegrityLevel`, or the UDM field written directly), turns
+     (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`), in an `image_load` or `driver_load` category for `Signature`
+     (`LOAD_UNMAPPED_FIELD_REASONS`), in a firewall rule for `username` (`FIREWALL_UNMAPPED_FIELD_REASONS`, #210), and
+     in a rule whose product and service are in `PRODUCT_UNMAPPED_FIELD_REASONS` for that log source's fields (#121,
+     #122, #123). That last table has rows for `azure` `riskdetection` and `pim` too, which get no log type and no
+     mappings. A mapping in an earlier pipeline of the operator's, or step 5, renames the field first, so it isn't
+     refused;
+  10. on a field whose name ends in `integrity_level_rid` (`IntegrityLevel`, or the UDM field written directly), turns
      the six integrity level names and seven `S-1-16-` SIDs into the number UDM stores, ignoring case
      (`ConvertIntegrityLevelTransformation`, using `integrity_level_rids` in `mappings.py`), and writes names, SIDs,
      numbers and strings of plain digits that stand for the same number once (an exact whole number only; a float
      is never merged). `''`, `*` alone, `null`, `|exists` and comparisons are passed on and are never merged; any other
      string is an error;
-  10. on a field whose name ends in `access_mask` (`AccessMask`, or the UDM field written directly), turns text made
+  11. on a field whose name ends in `access_mask` (`AccessMask`, or the UDM field written directly), turns text made
      of `0x` or `0X` and ASCII hex digits into its number (`ConvertAccessMaskTransformation`, #100). A hex number above
      the largest uint64 is an error, found from the number of hex digits before the number is made. It handles other
-     values as step 9 does. A converted number a `SigmaNumber` can't hold exactly (above 2^53) is stored as its digits
+     values as step 10 does. A converted number a `SigmaNumber` can't hold exactly (above 2^53) is stored as its digits
      (`_number_value`), which the backend writes on a numeric field as they are;
-  11. on `network.dns.questions.type` only (`record_type`, or the UDM field written directly), turns DNS record type
+  12. on `network.dns.questions.type` only (`record_type`, or the UDM field written directly), turns DNS record type
      names from IANA's registry into their numbers, ignoring case (`ConvertDnsRecordTypeTransformation`, using
-     `dns_record_types` in `mappings.py`, #98). It handles other values as step 9 does, because the classes of steps 9,
-     10 and 11 are all subclasses of `_ConvertNamesToNumbersTransformation`;
-  12. converts enum values (`ConvertEnumValueTransformation`, using `enum_mappings` in `mappings.py`, which has only
+     `dns_record_types` in `mappings.py`, #98). It handles other values as step 10 does, because the classes of steps
+     10, 11 and 12 are all subclasses of `_ConvertNamesToNumbersTransformation`;
+  13. converts enum values (`ConvertEnumValueTransformation`, using `enum_mappings` in `mappings.py`, which has only
      `network.direction`, Sysmon's `Initiated`): a boolean is looked up as `"true"` or `"false"` (#89), a plain string
      ignoring case, and a `|cased` string or `|re` pattern by its exact text. Any other value type goes on to the
      backend;
-  13. in string values of the field `hash` (mapped from `Hashes`, `md5`, `sha1` and `sha256`, or written as `hash` or
+  14. in string values of the field `hash` (mapped from `Hashes`, `md5`, `sha1` and `sha256`, or written as `hash` or
      `grouped.hash`), removes the algorithm prefix (`RemoveHashAlgoFromValueTransformation`, #110), working on the
      value's parts so wildcards, `|cased` and escapes are kept (#15): `ALGO|value` keeps the part after the last `|`,
      and `MD5=`, `SHA1=`, `SHA256=` and `IMPHASH=` (after any leading `*`) are removed. A name is read in any case and
@@ -637,7 +644,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      are left alone (#87, #95). An IMPHASH value goes to `IMPORT_HASH_FIELD`
      (`target.process.file.file_metadata.pe.import_hash`, from Google's WINDOWS_SYSMON parser page; #55 M6): an item of
      only import hashes is renamed, and a mixed one is split in two, joined with OR (AND for `|all`, swapped for
-     `|neq`). This step decides where an `IMPHASH=` value goes, in both formats; the field mappings (step 6) send the
+     `|neq`). This step decides where an `IMPHASH=` value goes, in both formats; the field mappings (step 7) send the
      Sigma fields `imphash` and `Imphash` to the same field. The step also runs on `IMPORT_HASH_FIELD` itself, where it
      removes an `IMPHASH=` or `IMPHASH|` prefix, rejects a prefix naming MD5, SHA1, SHA256 or SHA512 (and any unknown
      `ALGO=`), and never moves or splits the item.
@@ -775,6 +782,22 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     - A pipeline changes no event type filter and adds no log type condition.
     - `tests/test_edr_pipelines.py` has its own list of the rows, so change both, and compares the tables on
       `docs/edr-pipelines.md` with the code.
+  - `firewall.py`: what `action` and `blocked` mean in a `category: firewall` rule that names no product with mappings
+    of its own (#210 to #213). `ACTION_WORDS` and `BLOCKED_WORDS` are the only place that says which names of
+    `security_result.action` a word stands for, each with what Google's pages say about it.
+    `FirewallActionTransformation` runs on the rules with the `firewall` field group, which only `add_firewall_group`
+    (`event_types.py`) gives.
+    - A known word becomes its names, and a list has each name once. Any other value goes to
+      `security_result.action_details` as it is. A value that asks only whether `action` is set (`null`, an empty
+      string, `|exists` or `*` alone) stays on `action`, which the field mapping sends to `security_result.action`.
+      So does a comparison with another field (`|fieldref`), which the backend refuses. `blocked` takes only true and
+      false.
+    - The new conditions are joined with OR, or with AND for `|all`, the other way round for `|neq`. With `|all`, a word
+      with two names is a list of its own, so pySigma can't save some of those rules, nor one in which a list with both
+      known and other values is next to another condition.
+    - No text from a rule is written here: only names from the tables, and values that the backend's writers write.
+    - `tests/test_firewall_rules.py` has its own list of the words, so change both, compares the page's lists with the
+      code, and compares random rules with their queries.
   - `mappings.py`: field mappings, `sysmon_registry_event_types`, `integrity_level_rids` (the integrity level
     names and SIDs, with the numbers they stand for) and `dns_record_types` (DNS record type names and numbers, read
     from `dns_record_types.json`);
@@ -786,8 +809,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     the only place that lists them: point to it rather than copy the list. A rule's own top-level
     `event_types` value replaces both; `SetRuleEventSourceTransformation` in `transformations.py` handles that value.
     A [registry rename](docs/field-mappings.md#registry-renames) rule gets `registry_rename` in front,
-    an [image load](docs/field-mappings.md#image-loads) rule `image_load` (#109), and a
-    [process creation](docs/field-mappings.md#process-creation) rule `process_creation` (#108).
+    an [image load](docs/field-mappings.md#image-loads) rule `image_load` (#109), a
+    [process creation](docs/field-mappings.md#process-creation) rule `process_creation` (#108), and a
+    [firewall](docs/field-mappings.md#firewall-rules) rule `firewall` (#210).
     `product_source` finds the rule's product and service in `PRODUCT_SOURCES`, the only place that says which log
     sources have a source condition (#114), and `log_types` and `add_product_group` both use it. A rule in the table,
     with its exact names, gets the log type condition and the field group in front of all others (#127), whatever its
@@ -819,8 +843,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - `errors.py`: `InvalidUDMFieldError`, a `SigmaTransformationError` that names the field, and the rule file when
     the rule was loaded from a file, and says why for a field in `UNMAPPED_FIELD_REASONS`, or with the reason the
     pipeline gives (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`, `LOAD_UNMAPPED_FIELD_REASONS`,
-    `PRODUCT_UNMAPPED_FIELD_REASONS`). The correlation
-    checks (`_checked_udm_field`) add only the `UNMAPPED_FIELD_REASONS` reasons, not these per-rule ones.
+    `FIREWALL_UNMAPPED_FIELD_REASONS`, `PRODUCT_UNMAPPED_FIELD_REASONS`). The correlation checks
+    (`_checked_udm_field`) add only the `UNMAPPED_FIELD_REASONS` reasons, not these per-rule ones.
 - `udm_field_schema.json`: the UDM field schema. `utils/get_field_schema_from_docs.py` generates it from Google's
   UDM field list page (`--html FILE` reads a saved copy, `--output FILE` writes elsewhere). It stops without
   writing anything when the page lacks the sections or tables it expects, and when an enumerated type's first row

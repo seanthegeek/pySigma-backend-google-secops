@@ -514,8 +514,8 @@ def test_a_field_that_a_step_maps_to_several_names():
 
 
 def _group_choices() -> Iterable[tuple[str, ...]]:
-    """Every combination of field groups in every order, also with registry_rename, image_load, process_creation or a
-    product's group in front: more than can occur."""
+    """Every combination of field groups in every order, also with registry_rename, image_load, process_creation,
+    firewall or a product's group in front: more than can occur."""
     for size in range(len(FIELD_GROUP_PRECEDENCE) + 1):
         for groups in itertools.permutations(FIELD_GROUP_PRECEDENCE, size):
             yield groups
@@ -526,6 +526,8 @@ def _group_choices() -> Iterable[tuple[str, ...]]:
             if "process" in groups:
                 yield ("image_load", *groups)
                 yield ("process_creation", *groups)
+            if "network" in groups:
+                yield ("firewall", *groups)
 
 
 def _two_steps(name: str, groups: tuple[str, ...]) -> str:
@@ -541,6 +543,7 @@ def _two_steps(name: str, groups: tuple[str, ...]) -> str:
 def test_one_step_maps_every_field_as_two_steps_did():
     mappings = get_field_mappings()
     front = {
+        "firewall",
         "image_load",
         "process_creation",
         "registry_rename",

@@ -5,8 +5,9 @@ Field mappings are chosen as in version 1.0.0, apart from the changes the [chang
 1. The rule's own `event_types` key, if it has one: each type's group, from the table `EVENT_TYPE_FIELD_GROUPS` in
    `sigma/pipelines/secops/event_types.py`. Types not in that table have no group. A
    [registry rename](#registry-renames) rule also gets `registry_rename` in front, an
-   [image load](#image-loads) rule `image_load`, and a [process creation](#process-creation) rule with the `process`
-   group `process_creation`. A rule that names a product with mappings of its own gets that product's group in front of
+   [image load](#image-loads) rule `image_load`, a [process creation](#process-creation) rule with the `process`
+   group `process_creation`, and a [firewall](#firewall-rules) rule with the `network` group
+   `firewall`. A rule that names a product with mappings of its own gets that product's group in front of
    all others, here and in the next two steps (see [Products](products.md)).
 2. Otherwise the category, the service or the product, the first found in the first table below. Each name is looked
    up only among names of its own kind.
@@ -16,7 +17,7 @@ Field mappings are chosen as in version 1.0.0, apart from the changes the [chang
    count.
 
 The groups are `process`, `process_creation`, `file`, `network`, `registry`, `registry_rename`, `image_load`,
-`authentication`, `common` and one for each log source on [Products](products.md), such as `github`, from
+`firewall`, `authentication`, `common` and one for each log source on [Products](products.md), such as `github`, from
 `mappings.py`. A group maps Sigma field names to UDM fields for that kind of event, and the common mappings (shared by
 every kind) are applied to the fields the group doesn't map. "common only" means the rule has no group of its own. The
 `metadata.event_type` filter and the rule's `event_types` key are explained on [Event types](event-types.md), and the
@@ -162,6 +163,52 @@ network direction is incoming. The
 `CommandLine` for EventID 1, not for Sysmon's file, pipe (EventIDs 17 and 18), network, DNS, registry or image load
 events. So in Sysmon's events of those kinds, a condition that asks for a command line finds nothing, and an exclusion
 on one leaves nothing out.
+
+## Firewall rules
+
+A `category: firewall` rule doesn't say which firewall recorded the events. Google's parsers for
+[Palo Alto Networks](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/pan-firewall),
+[FortiGate](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/fortinet-firewall),
+[Check Point](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/checkpoint-firewall),
+[Cisco ASA](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/cisco-asa-firewall) and
+[Cisco Firepower](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/cisco-firepower-firewall) agree
+on the addresses and ports ([#210](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/210)):
+
+- `src_ip` is `principal.ip`, and `src_port` is `principal.port`;
+- `dst_ip` is `target.ip`, and `dst_port` is `target.port`.
+
+The `firewall` group has these mappings and goes in front of `network`. A rule that names a [product](products.md) with
+mappings of its own, such as `product: fortigate` with `service: event`, doesn't have the group, even with
+`category: firewall`. [Limitations](limitations.md) says which firewall events these rules don't find.
+
+### `action` and `blocked`
+
+Firewalls use different words for letting traffic through or stopping it. The parsers turn them into a few names in
+`security_result.action`, so the query looks for those names:
+
+- `ALLOW` for `action: allow`, `allowed`, `accept`, `accepted`, `forward`, `pass`, `passed`, `permit`, `permitted` or
+  `passthrough`, and for `blocked: false`;
+- `BLOCK` or `FAIL` for `action: deny`, `denied`, `block`, `blocked`, `drop`, `dropped`, `reject`, `rejected`, `reset`,
+  `reset-both`, `reset-client` or `reset-server`, and for `blocked: true`.
+
+`FAIL` is included because a reset connection can be stored as `FAIL`. This was checked on real events. Google doesn't
+document what becomes of every word, so check the query against events of your own firewall.
+
+Other values and names:
+
+- **Any other `action`** is searched for as it is, in `security_result.action_details`, where a parser can keep the
+  firewall's own word. So `action: timeout` is `security_result.action_details = "timeout" nocase`. This covers numbers,
+  wildcards, `|re` and `|cased` too.
+- **`action` with `null`, an empty string, `|exists` or `*` alone** asks whether `security_result.action` is set.
+- **Any other `blocked`** is an error.
+- **Letter case is ignored** in these words, and in `true` and `false`, which can also be quoted.
+- **In a rule's `fields` and in correlation rules**, both names are `security_result.action`.
+
+### `username`
+
+`username` is an error, because the parsers don't agree on one field for a user's name. It can be in
+`principal.user.userid`, the user who sends the traffic, or in `target.user.userid`, the one who receives it. In
+the rule, write the UDM field that your firewall's events have.
 
 ## PowerShell script and service fields
 

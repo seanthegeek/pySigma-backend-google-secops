@@ -31,7 +31,8 @@ the other:
   (`category: registry_rename` is known, and a registry rename rule gets the `registry_rename` group in front of its
   others; which rules those are is under "Registry renames" in `docs/field-mappings.md`), #109 (an image load
   rule gets the `image_load` group in front of the `process` group), #108 (a process creation rule gets the
-  `process_creation` group in front of the `process` group) and #127 (a rule whose log source is in
+  `process_creation` group in front of the `process` group), #210 (a firewall rule that names no product in
+  `PRODUCT_SOURCES` gets the `firewall` group in front of the `network` group) and #127 (a rule whose log source is in
   `PRODUCT_SOURCES` gets that product's group in front of all others). The filter decision never removes field
   mappings.
   `tests/test_event_sources_1_0_0.py` checks both against a copy of 1.0.0's tables.
@@ -846,6 +847,16 @@ def add_process_creation_group(rule: SigmaRule, field_groups: tuple[str, ...]) -
     return field_groups
 
 
+def add_firewall_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
+    """Put the `firewall` group in front of `field_groups` when they include `network`, the rule's category is
+    `firewall` and `PRODUCT_SOURCES` doesn't have its log source (#210). This is the only place that decides which rules
+    are read as generic firewall rules. A product's own log can use the same names for something else: in FortiGate's
+    event logs, `action` can be what an administrator did."""
+    if "network" in field_groups and rule.logsource.category == "firewall" and product_source(rule) is None:
+        return ("firewall", *field_groups)
+    return field_groups
+
+
 def add_product_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
     """Put the group of the rule's product in front of `field_groups` when `PRODUCT_SOURCES` has the rule's log source
     (#127)."""
@@ -856,9 +867,15 @@ def add_product_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[s
 
 
 def add_front_groups(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
-    """Add the groups that go in front of others: `registry_rename`, `image_load` and `process_creation`, and in front
-    of them all the group of the product the rule names (`add_product_group`)."""
-    for add_group in (add_registry_rename_group, add_image_load_group, add_process_creation_group, add_product_group):
+    """Add the groups that go in front of others: `registry_rename`, `image_load`, `process_creation` and `firewall`,
+    and in front of them all the group of the product the rule names (`add_product_group`)."""
+    for add_group in (
+        add_registry_rename_group,
+        add_image_load_group,
+        add_process_creation_group,
+        add_firewall_group,
+        add_product_group,
+    ):
         field_groups = add_group(rule, field_groups)
     return field_groups
 
