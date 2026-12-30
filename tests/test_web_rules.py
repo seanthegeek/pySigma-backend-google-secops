@@ -42,6 +42,7 @@ from sigma.types import (
     SpecialChars,
 )
 from tests.correlation_helpers import CheckedBackend, collection, correlation, expected_rule
+from tests.pipeline_helpers import RemoveText
 from tests.query_oracle import _sigma_string_matches, compile_query
 
 FORMATS = pytest.mark.parametrize("output_format", ["default", "yara_l"])
@@ -240,6 +241,12 @@ SHAPES: dict[str, tuple[str, Any, str, str]] = {
         '{e}target.url = "http://a.b/c" nocase',
         '{e}target.url != "http://a.b/c" nocase',
     ),
+    "a whole URL in cs-uri": (
+        "cs-uri",
+        "http://a.b/c",
+        '{e}target.url = "http://a.b/c" nocase',
+        '{e}target.url != "http://a.b/c" nocase',
+    ),
     "the start of a whole URL": ("c-uri|startswith", "http://", *_both(r"^http:\/\/")),
     "contains": ("c-uri|contains", "/a.b", *_both(r"\/a\.b")),
     "contains in a stem": ("cs-uri-stem|contains", "/a", *_both(r"\/a")),
@@ -297,6 +304,7 @@ SHAPES: dict[str, tuple[str, Any, str, str]] = {
     ),
     "neq no query": ("cs-uri-query|neq", None, r"{e}target.url = /\?./", r"{e}target.url != /\?./"),
     "no URL": ("c-uri", None, URL_IS_NOT_SET, URL_IS_SET),
+    "no URL in cs-uri": ("cs-uri", None, URL_IS_NOT_SET, URL_IS_SET),
     "an empty stem": ("cs-uri-stem", "", f"{URL_IS_NOT_SET} nocase", f"{URL_IS_SET} nocase"),
     "any stem": ("cs-uri-stem", "*", URL_IS_SET, URL_IS_NOT_SET),
     "an extension that exists": ("c-uri-extension|exists", True, URL_IS_SET, URL_IS_NOT_SET),
@@ -374,11 +382,11 @@ def test_each_shape(shape: str, output_format: str):
 
 
 @FORMATS
-@pytest.mark.parametrize("field", ["cs-uri", "cs-uri-query", "cs-uri-stem"])
-def test_a_web_server_rule_reads_the_url_as_a_proxy_rule_does(field: str, output_format: str):
-    for value in ("/a", None, ["/a*", "/b"]):
-        rule = {field: value}
-        assert _convert(_rule(rule, logsource=WEB), output_format) == _convert(_rule(rule), output_format)
+@pytest.mark.parametrize("shape", [name for name, (field, *_) in SHAPES.items() if field.startswith("cs-")])
+def test_a_web_server_rule_reads_the_url_as_a_proxy_rule_does(shape: str, output_format: str):
+    field, value, query, negated = SHAPES[shape]
+    for condition, expected in (("sel", query), ("not sel", negated)):
+        assert _convert(_rule({field: value}, condition, WEB), output_format) == _expected(expected, output_format)
 
 
 REFUSED = "{} can't be converted: Google's parsers store the whole URL in target.url, and "
@@ -682,6 +690,24 @@ def test_a_placeholder(output_format: str):
     assert _error(_rule({"cs-uri-stem|expand": "%paths%"}), output_format, lookup) == (
         REFUSED.format("cs-uri-stem") + "a value of type SigmaQueryExpression can't be looked for in a part of it"
     )
+
+
+@FORMATS
+@pytest.mark.parametrize(
+    ("field", "value", "pattern"),
+    [
+        ("c-uri", "Q*/a", r"\/a$"),
+        ("cs-uri-query", "/a*Q", START + r"\/a"),
+        ("cs-uri-query", "Q?a", r"^[^?]*\?.a$"),
+        ("cs-uri-stem|contains", "Q*/aQ", r"\/a"),
+        ("cs-uri-stem", "Q*.jsp", HOST + r"\/[^?]*\.jsp" + QUERY),
+        ("c-uri-extension", "Q*x", HOST + r"\/[^?]*\.[^.\/?]*x" + QUERY),
+    ],
+)
+def test_text_that_an_earlier_step_removed(field: str, value: str, pattern: str, output_format: str):
+    """Such a step leaves an empty text part, which secops_udm removes before the URL is read."""
+    without_q = _step(RemoveText("Q"))
+    assert _convert(_rule({field: value}), output_format, without_q) == _expected(_url(pattern), output_format)
 
 
 def test_an_earlier_mapping_wins():

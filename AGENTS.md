@@ -591,9 +591,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   6. for a rule with the `firewall` field group, turns conditions on `action` and `blocked` into conditions on
      `security_result.action` and `security_result.action_details` (`FirewallActionTransformation`, see `firewall.py`
      below, #210);
-  7. for a rule with the `proxy` or `webserver` field group, turns conditions on the URL and its parts into the pattern
-     to look for in `target.url` (`UrlConditionTransformation`, see `web.py` below, #228, #229). It must run before step
-     8, which renames the same fields;
+  7. for a rule with the `proxy` or `webserver` field group, turns the values of conditions on the URL and its parts
+     into patterns to look for in `target.url`, except those that are searched for as they are written
+     (`UrlConditionTransformation`, see `web.py` below, #228, #229). It must run before step 8, which renames the same
+     fields;
   8. maps Sigma field names to UDM fields, both fields of a `|fieldref` condition included. One step
      (`EventTypeFieldMappingTransformation`) maps every field, with the rule's field groups over the common mappings.
      Keep it one step: pySigma counts a `|fieldref` condition as mapped once a mapping step has looked at the field it
@@ -812,11 +813,12 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     - A condition that isn't searched for as it is written gets a `UrlPattern` as its value: fixed pattern text from this
       module and the rule's own values. No text from a rule becomes pattern text here. `SecOpsBackend._url_condition`
       writes the values with `_regex_body` and the whole with `_regex_literal`.
-    - The patterns are written with `nocase` and never with `(?i)`. For a `|cased` value there is no `nocase`, so the
-      optional scheme has both cases.
+    - A pattern with values is written with `nocase`, and never with `(?i)`. For a `|cased` value there is no `nocase`,
+      so the optional scheme has both cases. The test for a query string, `/\?./`, has no letters and no `nocase`.
     - `_HOST_NOT_SCHEME` is used where the text after the first `/` can itself start with `/`. With `_HOST` there,
       `http:` could pass for the host of `http://example.com`, which would then have the extension `com`.
-    - A list of extensions becomes one pattern. Any other list is written value by value.
+    - The extensions in a list become one pattern, but with `|all` each has its own. Any other list that has a
+      `UrlPattern` is written value by value.
     - A `UrlPattern` has no form that a rule can be saved in, so `to_dict()` raises pySigma's error for such a rule.
     - A correlation rule can't group by or count a field that is only a part of the URL (`is_url_part`, in
       `SecOpsBackend._names_from_pipeline`).
@@ -1167,7 +1169,10 @@ third. Read the detail page, not only an overview, because overviews leave out e
     `target.file.full_path` and, in those looked at, no `target.file.names`. `principal.process.file.full_path` is
     filled in file creation events, and `target.process.file.full_path` there holds the path of the written file.
   - Settled on a SecOps tenant for URL patterns (#55, #228, #229, 2026-12-29): in UDM search,
-    `target.url = /^([a-z]+:\/\/)?[^\/?]*\/api\// nocase` is accepted and finds events.
+    `target.url = /^([a-z]+:\/\/)?[^\/?]*\/api\// nocase` is accepted and finds events. The pattern for
+    `c-uri-extension: [exe, vbs, bat]`,
+    `target.url = /^([a-z]+:\/\/)?([^\/?]*[^\/?:])?\/[^?]*\.(exe|vbs|bat)(\?.*)?$/ nocase`, is accepted too and finds
+    URLs with and without a query string.
   - Confirmed by the maintainer: a YARA-L `meta:` key can't repeat, so the backend writes one line per key and joins
     several values in that line with a comma and a space (`", "`).
 - **Sigma** (the input format): the [Sigma specification](https://github.com/SigmaHQ/sigma-specification) is the
@@ -1563,9 +1568,9 @@ These rules come from bugs that reviews found in this package.
   - one value of a value list: `SecOpsBackend.convert_value_for_in_expression`, through `_regex_body` and `_anchored`
     as for a single value with wildcards (an empty string is `^$`). A list written value by value (see "Value lists"
     under Architecture) doesn't get here: each value is written as a single value;
-  - a value on a part of the URL in a proxy or web server rule (#228, #229): `SecOpsBackend._url_condition`, through
-    `_regex_body`, between the fixed pattern text of a `UrlPattern` (`sigma/pipelines/secops/web.py`), which also says
-    what a wildcard becomes;
+  - a value on a URL field of a proxy or web server rule that isn't searched for as it is written (#228, #229):
+    `SecOpsBackend._url_condition`, through `_regex_body`, between the fixed pattern text of a `UrlPattern`
+    (`sigma/pipelines/secops/web.py`), which also says what a wildcard becomes;
   - a `|re` pattern: `SecOpsBackend.convert_value_re`, which keeps each existing backslash pair as written and puts a
     backslash before a `"` or `/` that isn't already escaped; it rejects `\Q...\E`;
   - a value on an enum field: `SecOpsBackend._enum_condition`, which writes only names from the field's list in

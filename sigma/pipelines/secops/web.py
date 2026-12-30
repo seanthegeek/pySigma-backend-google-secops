@@ -12,8 +12,13 @@ that says what a condition on one of them looks for in `target.url`:
 - the path (`c-uri-stem`, `cs-uri-stem`): what stands between the host and the "?";
 - the extension (`c-uri-extension`): what follows a "." at the end of the path.
 
-A value that may stand anywhere (|contains), a |re pattern, and a value on the whole URL or the query string that is
-only tied to the end (|endswith) are searched for in the whole URL as they are written.
+On every field but the extension, a value that may stand anywhere (|contains) and a |re pattern are searched for in the
+whole URL as they are written. So are, on the whole URL and the query string, a value that is only tied to the end
+(|endswith), and on the whole URL, a value that doesn't start with "/". On the extension, every string and number is
+looked for in the extension only, and a |re pattern is an error.
+
+Null, an empty string, |exists and "*" alone ask whether the URL has a query string on the query string's fields, and
+whether `target.url` is set on the others.
 
 No text from a rule becomes part of a pattern here. A `UrlPattern` holds fixed text for a pattern and the rule's own
 values, and the backend writes the values with the same escaping as any other value.
@@ -72,8 +77,8 @@ _PARTS = MappingProxyType(
     }
 )
 
-# The start of a URL up to the path. "/" is written "\/", because a pattern stands between slashes in a query. The
-# scheme has both cases, because a |cased value is searched for without nocase.
+# The start of a URL up to the path. "/" is written "\/", because a pattern stands between slashes in a query.
+# _SCHEME_ANY_CASE is for a |cased value, which is searched for without nocase.
 _SCHEME = r"^([a-z]+:\/\/)?"
 _SCHEME_ANY_CASE = r"^([A-Za-z]+:\/\/)?"
 _HOST = r"[^\/?]*"
@@ -175,7 +180,7 @@ class _Reader:
         )
 
     def _string(self, value: SigmaString) -> SigmaType:
-        parts = [part for part in value.s if part != ""]
+        parts = list(value.s)
         start, end = 0, len(parts)
         while parts[start] == SpecialChars.WILDCARD_MULTI:
             start += 1
@@ -272,8 +277,8 @@ def _as_one_pattern(values: list[SigmaType]) -> list[SigmaType]:
 
 @dataclass
 class UrlConditionTransformation(DetectionItemTransformation):
-    """Turns the conditions on the URL fields of a rule with the `proxy` or `webserver` field group into conditions on
-    `target.url`, as the top of this module says.
+    """Replaces the values of the conditions on the URL fields of a rule with the `proxy` or `webserver` field group by
+    what to look for in `target.url`, as the top of this module says.
 
     `add_web_group` (event_types.py) decides which rules have the groups. This runs before the field mapping, which
     renames the fields, also in the rule's `fields`. Running it again changes nothing.

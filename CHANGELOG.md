@@ -841,12 +841,12 @@ by AttackIQ as `pysigma-backend-secops`.
   `action: deny` and `blocked: true` look for `BLOCK` or `FAIL`. An `action` that isn't a known word is searched for in
   `security_result.action_details`. `username` is an error that says why. See
   [Firewall rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md#firewall-rules).
-- Rules with `category: dns`, `proxy` or `webserver` convert whichever product recorded the events
+- The fields of rules with `category: dns`, `proxy` or `webserver` are mapped
   ([#227](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/227),
   [#228](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/228),
   [#229](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/229)). 1.0.0 had no mapping for most
-  of their fields. SecOps has one field for the URL, so a condition on a path, a query string or a file extension
-  becomes a pattern that finds it in `target.url`, whether that holds a full URL, one without the scheme or only the
+  of their fields. SecOps has one field for the URL, so most conditions on a path, a query string or a file extension
+  become a pattern that finds it in `target.url`, whether that holds a full URL, one without the scheme or only the
   path: `c-uri: /a.php` is `target.url = /^([a-z]+:\/\/)?[^\/?]*\/a\.php$/ nocase`. Web server rules search
   `NETWORK_CONNECTION` events as well as `NETWORK_HTTP`. `cs-cookie`, `cs-version` and `cs-content-type`, and `cs-host`
   in web server rules, are errors that say why. See
