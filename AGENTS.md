@@ -489,10 +489,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     - `StarToExistsTransformation` (#187) is the only place that gives `*` alone (a string of only `*`: `'*'`, `'**'`,
       `|contains: ''`, `|cased` or not) its meaning: it replaces the value with `|exists: true`, also inside an
       expansion. So the writers never see `*` alone from a rule. It leaves keywords and `|re` patterns alone. Steps
-      before it see the `*`: Sysmon's registry `EventType` and `Hashes: 'MD5=*'` stay errors. `to_dict()` still gives
-      the `*`: the step leaves `original_value` alone, and the new value (`_ExistsFromStar`, a `SigmaExists`) is itself
-      saved as the text it replaced, because another step may copy the item's values into `original_value`, for example
-      one that changes another value of the item when the rule is converted again.
+      before it see the `*`: Sysmon's registry `EventType` and `Hashes: 'MD5=*'` stay errors, and on a URL's query
+      string the URL step (`web.py`) reads it as any query string. `to_dict()` still gives the `*`: the step leaves
+      `original_value` alone, and the new value (`_ExistsFromStar`, a `SigmaExists`) is itself saved as the text it
+      replaced, because another step may copy the item's values into `original_value`, for example one that changes
+      another value of the item when the rule is converted again.
     The class attribute is a plain table, read whenever a pipeline is built: at each `convert()`, and in
     `convert_rule()` and `convert_correlation_rule()` when there is no pipeline yet, when the kept one is for another
     format, and at each call from a conversion callback. So a step appended to one of its pipelines, a pipeline assigned
@@ -573,59 +574,64 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      [Image loads](docs/field-mappings.md#image-loads)). A process creation rule gets the `process_creation` group in
      front of `process` (`add_process_creation_group`, #108), which maps `Description`, `Product` and `Company`, so no
      other rule gets them. A `category: firewall` rule gets the `firewall` group in front of `network`
-     (`add_firewall_group`, #210), unless its log source is in `PRODUCT_SOURCES`. A rule whose log source is there gets
-     that product's group in front of all of these (`add_product_group`, #127). The step stores the types in the
-     rule's `event_types` custom attribute as a sorted list, and removes it when there are none (#189). `to_dict()`
-     saves it, and converting the saved rule reads it as the rule's own value: a filter that came from event IDs
-     would otherwise be lost, because the field mappings have renamed `EventID` by then;
+     (`add_firewall_group`, #210), unless its log source is in `PRODUCT_SOURCES`, and `category: dns`, `proxy` and
+     `webserver` rules get the group with that name in the same way (`add_web_group`, #227, #228, #229). A rule whose log
+     source is there gets that product's group in front of all of these (`add_product_group`, #127). The step stores the
+     types in the rule's `event_types` custom attribute as a sorted list, and removes it when there are none (#189).
+     `to_dict()` saves it, and converting the saved rule reads it as the rule's own value: a filter that came from event
+     IDs would otherwise be lost, because the field mappings have renamed `EventID` by then;
   4. for a rule with the `registry` field group, replaces the values of Sysmon's `EventType` field (`SetValue`,
      `CreateKey` and so on) with UDM event types, because the registry field mappings map `EventType` to
      `metadata.event_type` (`ConvertSysmonRegistryEventTypeTransformation`, using `sysmon_registry_event_types` in
      `mappings.py`). Any other value is an error. A negated `EventType` is an error too, because several Sysmon
      words give one UDM type, so excluding one would exclude the others;
   5. for a rule with `product: windows` and `service: sysmon`, maps the fields that Google's parser for Sysmon stores
-     elsewhere (`sysmon_items(named=True)`, see `sysmon.py` below, #109). It must run before step 7, which renames the
+     elsewhere (`sysmon_items(named=True)`, see `sysmon.py` below, #109). It must run before step 8, which renames the
      same fields;
   6. for a rule with the `firewall` field group, turns conditions on `action` and `blocked` into conditions on
      `security_result.action` and `security_result.action_details` (`FirewallActionTransformation`, see `firewall.py`
      below, #210);
-  7. maps Sigma field names to UDM fields, both fields of a `|fieldref` condition included. One step
+  7. for a rule with the `proxy` or `webserver` field group, turns conditions on the URL and its parts into the pattern
+     to look for in `target.url` (`UrlConditionTransformation`, see `web.py` below, #228, #229). It must run before step
+     8, which renames the same fields;
+  8. maps Sigma field names to UDM fields, both fields of a `|fieldref` condition included. One step
      (`EventTypeFieldMappingTransformation`) maps every field, with the rule's field groups over the common mappings.
      Keep it one step: pySigma counts a `|fieldref` condition as mapped once a mapping step has looked at the field it
      refers to, so a later step that runs only on conditions no earlier step mapped skips it (#65);
-  8. renames `grouped.<alias>` to `<alias>` for the eight aliases in both `TopLevelFields["grouped"]` and
+  9. renames `grouped.<alias>` to `<alias>` for the eight aliases in both `TopLevelFields["grouped"]` and
      `GroupedFields` (`GroupedAliasFieldNameTransformation`, #148): on a tenant `grouped.hash` is accepted but finds
      no events (#55, U5, G8, G9). It covers detection fields, field references and `rule.fields`.
      `grouped.namespace` is left as it is and the next step rejects it;
-  9. checks field names against the UDM schema, and the names `|fieldref` refers to. For a field in
+  10. checks field names against the UDM schema, and the names `|fieldref` refers to. For a field in
      `UNMAPPED_FIELD_REASONS` (`CurrentDirectory`, `PipeName`, `GrantedAccess` and others) the error says why it isn't
      mapped (#109, #108), in an image load rule it says so for `Description`, `Product` and `Company` too
      (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`), in an `image_load` or `driver_load` category for `Signature`
-     (`LOAD_UNMAPPED_FIELD_REASONS`), in a firewall rule for `username` (`FIREWALL_UNMAPPED_FIELD_REASONS`, #210), and
-     in a rule whose product and service are in `PRODUCT_UNMAPPED_FIELD_REASONS` for that log source's fields (#121,
-     #122, #123). That last table has rows for `azure` `riskdetection` and `pim` too, which get no log type and no
-     mappings. A mapping in an earlier pipeline of the operator's, or step 5, renames the field first, so it isn't
-     refused;
-  10. on a field whose name ends in `integrity_level_rid` (`IntegrityLevel`, or the UDM field written directly), turns
+     (`LOAD_UNMAPPED_FIELD_REASONS`), in a firewall rule for `username` (`FIREWALL_UNMAPPED_FIELD_REASONS`, #210), in a
+     proxy or web server rule for `cs-cookie` and others (#228, #229; `CATEGORY_UNMAPPED_FIELD_REASONS` holds the
+     reasons of each field group), and in a rule whose product and service are in `PRODUCT_UNMAPPED_FIELD_REASONS` for
+     that log source's fields (#121, #122, #123). That last table has rows for `azure` `riskdetection` and `pim` too,
+     which get no log type and no mappings. A mapping in an earlier pipeline of the operator's, or step 5, renames the
+     field first, so it isn't refused;
+  11. on a field whose name ends in `integrity_level_rid` (`IntegrityLevel`, or the UDM field written directly), turns
      the six integrity level names and seven `S-1-16-` SIDs into the number UDM stores, ignoring case
      (`ConvertIntegrityLevelTransformation`, using `integrity_level_rids` in `mappings.py`), and writes names, SIDs,
      numbers and strings of plain digits that stand for the same number once (an exact whole number only; a float
      is never merged). `''`, `*` alone, `null`, `|exists` and comparisons are passed on and are never merged; any other
      string is an error;
-  11. on a field whose name ends in `access_mask` (`AccessMask`, or the UDM field written directly), turns text made
+  12. on a field whose name ends in `access_mask` (`AccessMask`, or the UDM field written directly), turns text made
      of `0x` or `0X` and ASCII hex digits into its number (`ConvertAccessMaskTransformation`, #100). A hex number above
      the largest uint64 is an error, found from the number of hex digits before the number is made. It handles other
-     values as step 10 does. A converted number a `SigmaNumber` can't hold exactly (above 2^53) is stored as its digits
+     values as step 11 does. A converted number a `SigmaNumber` can't hold exactly (above 2^53) is stored as its digits
      (`_number_value`), which the backend writes on a numeric field as they are;
-  12. on `network.dns.questions.type` only (`record_type`, or the UDM field written directly), turns DNS record type
+  13. on `network.dns.questions.type` only (`record_type`, or the UDM field written directly), turns DNS record type
      names from IANA's registry into their numbers, ignoring case (`ConvertDnsRecordTypeTransformation`, using
-     `dns_record_types` in `mappings.py`, #98). It handles other values as step 10 does, because the classes of steps
-     10, 11 and 12 are all subclasses of `_ConvertNamesToNumbersTransformation`;
-  13. converts enum values (`ConvertEnumValueTransformation`, using `enum_mappings` in `mappings.py`, which has only
+     `dns_record_types` in `mappings.py`, #98). It handles other values as step 11 does, because the classes of steps
+     11, 12 and 13 are all subclasses of `_ConvertNamesToNumbersTransformation`;
+  14. converts enum values (`ConvertEnumValueTransformation`, using `enum_mappings` in `mappings.py`, which has only
      `network.direction`, Sysmon's `Initiated`): a boolean is looked up as `"true"` or `"false"` (#89), a plain string
      ignoring case, and a `|cased` string or `|re` pattern by its exact text. Any other value type goes on to the
      backend;
-  14. in string values of the field `hash` (mapped from `Hashes`, `md5`, `sha1` and `sha256`, or written as `hash` or
+  15. in string values of the field `hash` (mapped from `Hashes`, `md5`, `sha1` and `sha256`, or written as `hash` or
      `grouped.hash`), removes the algorithm prefix (`RemoveHashAlgoFromValueTransformation`, #110), working on the
      value's parts so wildcards, `|cased` and escapes are kept (#15): `ALGO|value` keeps the part after the last `|`,
      and `MD5=`, `SHA1=`, `SHA256=` and `IMPHASH=` (after any leading `*`) are removed. A name is read in any case and
@@ -644,7 +650,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      are left alone (#87, #95). An IMPHASH value goes to `IMPORT_HASH_FIELD`
      (`target.process.file.file_metadata.pe.import_hash`, from Google's WINDOWS_SYSMON parser page; #55 M6): an item of
      only import hashes is renamed, and a mixed one is split in two, joined with OR (AND for `|all`, swapped for
-     `|neq`). This step decides where an `IMPHASH=` value goes, in both formats; the field mappings (step 7) send the
+     `|neq`). This step decides where an `IMPHASH=` value goes, in both formats; the field mappings (step 8) send the
      Sigma fields `imphash` and `Imphash` to the same field. The step also runs on `IMPORT_HASH_FIELD` itself, where it
      removes an `IMPHASH=` or `IMPHASH|` prefix, rejects a prefix naming MD5, SHA1, SHA256 or SHA512 (and any unknown
      `ALGO=`), and never moves or splits the item.
@@ -798,6 +804,24 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     - No text from a rule is written here: only names from the tables, and values that the backend's writers write.
     - `tests/test_firewall_rules.py` has its own list of the words, so change both, compares the page's lists with the
       code, and compares random rules with their queries.
+  - `web.py`: what a condition on the URL means in a `category: proxy` or `webserver` rule that names no product with
+    mappings of its own (#228, #229), because `target.url` holds the whole URL, with or without the scheme and the host.
+    `_PARTS` lists the fields and the part of the URL each stands for. `UrlConditionTransformation` runs on the rules
+    with the `proxy` or `webserver` field group, which only `add_web_group` (`event_types.py`) gives. `_Reader` decides
+    what one value looks for, or refuses it.
+    - A condition that isn't searched for as it is written gets a `UrlPattern` as its value: fixed pattern text from this
+      module and the rule's own values. No text from a rule becomes pattern text here. `SecOpsBackend._url_condition`
+      writes the values with `_regex_body` and the whole with `_regex_literal`.
+    - The patterns are written with `nocase` and never with `(?i)`. For a `|cased` value there is no `nocase`, so the
+      optional scheme has both cases.
+    - `_HOST_NOT_SCHEME` is used where the text after the first `/` can itself start with `/`. With `_HOST` there,
+      `http:` could pass for the host of `http://example.com`, which would then have the extension `com`.
+    - A list of extensions becomes one pattern. Any other list is written value by value.
+    - A `UrlPattern` has no form that a rule can be saved in, so `to_dict()` raises pySigma's error for such a rule.
+    - A correlation rule can't group by or count a field that is only a part of the URL (`is_url_part`, in
+      `SecOpsBackend._names_from_pipeline`).
+    - `tests/test_web_rules.py` compares random rules with their queries on URLs in all three forms, and the tables and
+      queries on `docs/web-and-dns-rules.md` with the code.
   - `mappings.py`: field mappings, `sysmon_registry_event_types`, `integrity_level_rids` (the integrity level
     names and SIDs, with the numbers they stand for) and `dns_record_types` (DNS record type names and numbers, read
     from `dns_record_types.json`);
@@ -810,8 +834,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `event_types` value replaces both; `SetRuleEventSourceTransformation` in `transformations.py` handles that value.
     A [registry rename](docs/field-mappings.md#registry-renames) rule gets `registry_rename` in front,
     an [image load](docs/field-mappings.md#image-loads) rule `image_load` (#109), a
-    [process creation](docs/field-mappings.md#process-creation) rule `process_creation` (#108), and a
-    [firewall](docs/field-mappings.md#firewall-rules) rule `firewall` (#210).
+    [process creation](docs/field-mappings.md#process-creation) rule `process_creation` (#108), a
+    [firewall](docs/field-mappings.md#firewall-rules) rule `firewall` (#210), and a
+    [DNS, proxy or web server](docs/web-and-dns-rules.md) rule `dns`, `proxy` or `webserver` (#227, #228, #229).
     `product_source` finds the rule's product and service in `PRODUCT_SOURCES`, the only place that says which log
     sources have a source condition (#114), and `log_types` and `add_product_group` both use it. A rule in the table,
     with its exact names, gets the log type condition and the field group in front of all others (#127), whatever its
@@ -843,7 +868,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - `errors.py`: `InvalidUDMFieldError`, a `SigmaTransformationError` that names the field, and the rule file when
     the rule was loaded from a file, and says why for a field in `UNMAPPED_FIELD_REASONS`, or with the reason the
     pipeline gives (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`, `LOAD_UNMAPPED_FIELD_REASONS`,
-    `FIREWALL_UNMAPPED_FIELD_REASONS`, `PRODUCT_UNMAPPED_FIELD_REASONS`). The correlation checks
+    `CATEGORY_UNMAPPED_FIELD_REASONS`, `PRODUCT_UNMAPPED_FIELD_REASONS`). The correlation checks
     (`_checked_udm_field`) add only the `UNMAPPED_FIELD_REASONS` reasons, not these per-rule ones.
 - `udm_field_schema.json`: the UDM field schema. `utils/get_field_schema_from_docs.py` generates it from Google's
   UDM field list page (`--html FILE` reads a saved copy, `--output FILE` writes elsewhere). It stops without
@@ -1141,6 +1166,8 @@ third. Read the detail page, not only an overview, because overviews leave out e
     `target.process.file.exif_info.original_file != ""`. File creation events have the full path in
     `target.file.full_path` and, in those looked at, no `target.file.names`. `principal.process.file.full_path` is
     filled in file creation events, and `target.process.file.full_path` there holds the path of the written file.
+  - Settled on a SecOps tenant for URL patterns (#55, #228, #229, 2026-12-29): in UDM search,
+    `target.url = /^([a-z]+:\/\/)?[^\/?]*\/api\// nocase` is accepted and finds events.
   - Confirmed by the maintainer: a YARA-L `meta:` key can't repeat, so the backend writes one line per key and joins
     several values in that line with a comma and a space (`", "`).
 - **Sigma** (the input format): the [Sigma specification](https://github.com/SigmaHQ/sigma-specification) is the
@@ -1194,15 +1221,15 @@ third. Read the detail page, not only an overview, because overviews leave out e
 - **Tests that read the pages:** `tests/test_event_types_pages.py` compares the tables in `docs/event-types.md` and
   `docs/field-mappings.md` with the tables in `event_types.py`; `test_page_tables_match_the_code` reads every table
   on those two pages, so any other table added to them fails it. `tests/test_products.py` does the same for
-  `docs/products.md`. `tests/test_doc_links.py` checks that the inline
-  links and `#anchor`s it reads in the README and `docs/` resolve, that the README has no relative links, that
-  links to this repository's files use `blob/main`, and that each `docs/` page is linked (see below). It reads inline
-  links and images, an image inside a link, and links to this repository in the forms it accepts. It reports as
-  unreadable a leftover `](` (a title in single quotes or parentheses, brackets inside link text, a target in angle
-  brackets that contains a space), reference-style links and definitions in the usual form, and HTML `<a href>` and
-  `<img src>`. It is a pattern-based checker, not a full Markdown parser, so other shapes aren't checked (reference
-  definitions without a space after the colon, autolinks and bare URLs, other HTML tags). Use only inline links, in
-  the plain `[text](target "title")` form.
+  `docs/products.md`, and `tests/test_web_rules.py` for `docs/web-and-dns-rules.md`. `tests/test_doc_links.py` checks
+  that the inline links and `#anchor`s it reads in the README and `docs/` resolve, that the README has no relative
+  links, that links to this repository's files use `blob/main`, and that each `docs/` page is linked (see below). It
+  reads inline links and images, an image inside a link, and links to this repository in the forms it accepts. It
+  reports as unreadable a leftover `](` (a title in single quotes or parentheses, brackets inside link text, a target in
+  angle brackets that contains a space), reference-style links and definitions in the usual form, and HTML `<a href>`
+  and `<img src>`. It is a pattern-based checker, not a full Markdown parser, so other shapes aren't checked (reference
+  definitions without a space after the colon, autolinks and bare URLs, other HTML tags). Use only inline links, in the
+  plain `[text](target "title")` form.
 - **Every `docs/` page has at least one link and is linked from its parent page.** The README links each page
   directly under `docs/`; a page under `docs/field-values/` is linked from `docs/field-values.md`, not from another
   page. `tests/test_doc_links.py` checks both (`unlinked_pages`).
@@ -1250,6 +1277,9 @@ third. Read the detail page, not only an overview, because overviews leave out e
   [linking documentation](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue)
   asks for the full syntax for each issue (`Fixes #1, fixes #2`); `Fixes #1, #2` isn't the documented form. GitHub
   closes linked issues a few seconds after the merge, so check again after that before closing any by hand.
+- **When mappings are incomplete for lack of data, the issue stays open** (the maintainer's rule). It gets a comment that
+  lists what is complete, what is missing and how others can help, and the "help wanted" label. The PR says "Part of #N",
+  and no commit message has a closing keyword for that issue.
 - **Handle bugs found along the way.** When work on one thing turns up a different bug (in a review, while
   planning, or a type-checker error that turns out to be a real bug), first decide whether to raise it at all.
   Security problems always go to the maintainer (step 1). For everything else (steps 2 to 6), before raising, filing
@@ -1533,6 +1563,9 @@ These rules come from bugs that reviews found in this package.
   - one value of a value list: `SecOpsBackend.convert_value_for_in_expression`, through `_regex_body` and `_anchored`
     as for a single value with wildcards (an empty string is `^$`). A list written value by value (see "Value lists"
     under Architecture) doesn't get here: each value is written as a single value;
+  - a value on a part of the URL in a proxy or web server rule (#228, #229): `SecOpsBackend._url_condition`, through
+    `_regex_body`, between the fixed pattern text of a `UrlPattern` (`sigma/pipelines/secops/web.py`), which also says
+    what a wildcard becomes;
   - a `|re` pattern: `SecOpsBackend.convert_value_re`, which keeps each existing backslash pair as written and puts a
     backslash before a `"` or `/` that isn't already escaped; it rejects `\Q...\E`;
   - a value on an enum field: `SecOpsBackend._enum_condition`, which writes only names from the field's list in

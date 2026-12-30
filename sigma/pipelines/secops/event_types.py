@@ -32,7 +32,8 @@ the other:
   others; which rules those are is under "Registry renames" in `docs/field-mappings.md`), #109 (an image load
   rule gets the `image_load` group in front of the `process` group), #108 (a process creation rule gets the
   `process_creation` group in front of the `process` group), #210 (a firewall rule that names no product in
-  `PRODUCT_SOURCES` gets the `firewall` group in front of the `network` group) and #127 (a rule whose log source is in
+  `PRODUCT_SOURCES` gets the `firewall` group in front of the `network` group), #227, #228 and #229 (the same for DNS,
+  proxy and web server rules, with the groups `dns`, `proxy` and `webserver`) and #127 (a rule whose log source is in
   `PRODUCT_SOURCES` gets that product's group in front of all others). The filter decision never removes field
   mappings.
   `tests/test_event_sources_1_0_0.py` checks both against a copy of 1.0.0's tables.
@@ -242,7 +243,12 @@ GENERIC_CATEGORIES: dict[str, frozenset[str]] = {
     "dns": _types("NETWORK_DNS"),
     "firewall": _types("NETWORK_CONNECTION"),
     "proxy": _types("NETWORK_HTTP"),
-    "webserver": _types("NETWORK_HTTP"),
+    # Web server rules are also about what load balancers and similar products in front of a server log (#229), and
+    # Google's parsers give such events either type. The Cloudflare page (read 2026-12-29, under
+    # https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/) has "NETWORK_CONNECTION" for an event
+    # "if the EgressIP and SourceIP fields are not empty or the OriginIP and SourceIP fields are not empty", and the
+    # change log of the F5 BIG-IP LTM parser names "event_type USER_LOGIN and NETWORK_CONNECTION" (2023-03-14).
+    "webserver": _types("NETWORK_HTTP", "NETWORK_CONNECTION"),
 }
 
 # Services, for any product. A Windows service whose rule pins event IDs that are all in its log's table here uses
@@ -857,6 +863,16 @@ def add_firewall_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[
     return field_groups
 
 
+def add_web_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
+    """Put the `dns`, `proxy` or `webserver` group in front of `field_groups` when they include `network`, the rule's
+    category has that name and `PRODUCT_SOURCES` doesn't have its log source (#227, #228, #229). This is the only place
+    that decides which rules are read as generic DNS, proxy and web server rules."""
+    category = rule.logsource.category
+    if "network" in field_groups and category in ("dns", "proxy", "webserver") and product_source(rule) is None:
+        return (category, *field_groups)
+    return field_groups
+
+
 def add_product_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
     """Put the group of the rule's product in front of `field_groups` when `PRODUCT_SOURCES` has the rule's log source
     (#127)."""
@@ -867,13 +883,15 @@ def add_product_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[s
 
 
 def add_front_groups(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
-    """Add the groups that go in front of others: `registry_rename`, `image_load`, `process_creation` and `firewall`,
-    and in front of them all the group of the product the rule names (`add_product_group`)."""
+    """Add the groups that go in front of others: `registry_rename`, `image_load`, `process_creation`, `firewall`,
+    `dns`, `proxy` and `webserver`, and in front of them all the group of the product the rule names
+    (`add_product_group`)."""
     for add_group in (
         add_registry_rename_group,
         add_image_load_group,
         add_process_creation_group,
         add_firewall_group,
+        add_web_group,
         add_product_group,
     ):
         field_groups = add_group(rule, field_groups)

@@ -26,6 +26,7 @@ from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.pipelines.secops.transformations import _ExistsFromStar
+from sigma.pipelines.secops.web import UrlPattern
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import QueryExpressionPlaceholderTransformation
 from sigma.rule import SigmaRule
@@ -505,6 +506,8 @@ EVERY_TYPE: dict[type, dict[str, list[str]]] = {
 }
 # These are refused on such a field: tests/test_negation.py and tests/test_field_references.py have the errors.
 REFUSED_TYPES = [SigmaTimestampPart, SigmaFieldReference]
+# A UrlPattern is only for target.url, which holds one value (tests/test_web_rules.py).
+OTHER_TYPES = [UrlPattern]
 _NAME = re.compile(r"(?P<word>\b(?:any|all) )?(?P<name>\$event1\.(?P<field>[a-z0-9_.]+))")
 
 
@@ -515,7 +518,7 @@ def _value_types(root: type) -> set[type]:
 def test_every_value_type_is_listed():
     # Not the types that other tests define.
     ours = {value_type for value_type in _value_types(SigmaType) if value_type.__module__.startswith("sigma.")}
-    assert ours == {*EVERY_TYPE, *REFUSED_TYPES}
+    assert ours == {*EVERY_TYPE, *REFUSED_TYPES, *OTHER_TYPES}
 
 
 @pytest.mark.parametrize(

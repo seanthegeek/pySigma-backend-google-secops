@@ -278,6 +278,8 @@ A value that is only `*` means that the field is set, on every field a condition
   enum's list, so `'*'` doesn't find events with those values.
 - A `|re` pattern that matches any text, such as `.*`, is still written as a pattern. To find events where a field
   isn't set, use `null`.
+- On `c-uri-query` and `cs-uri-query` in a proxy or web server rule, it asks whether the
+  [URL has a query string](web-and-dns-rules.md#conditions-on-the-url).
 - On Sysmon's registry field [`EventType`](field-values.md#sysmon-eventtype-values), any wildcard is an error.
 
 ## Fields that can hold several values

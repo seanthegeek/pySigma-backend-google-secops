@@ -7,7 +7,8 @@ Field mappings are chosen as in version 1.0.0, apart from the changes the [chang
    [registry rename](#registry-renames) rule also gets `registry_rename` in front, an
    [image load](#image-loads) rule `image_load`, a [process creation](#process-creation) rule with the `process`
    group `process_creation`, and a [firewall](#firewall-rules) rule with the `network` group
-   `firewall`. A rule that names a product with mappings of its own gets that product's group in front of
+   `firewall`. In the same way, a [DNS, proxy or web server rule](web-and-dns-rules.md) gets `dns`, `proxy` or
+   `webserver`. A rule that names a product with mappings of its own gets that product's group in front of
    all others, here and in the next two steps (see [Products](products.md)).
 2. Otherwise the category, the service or the product, the first found in the first table below. Each name is looked
    up only among names of its own kind.
@@ -17,11 +18,11 @@ Field mappings are chosen as in version 1.0.0, apart from the changes the [chang
    count.
 
 The groups are `process`, `process_creation`, `file`, `network`, `registry`, `registry_rename`, `image_load`,
-`firewall`, `authentication`, `common` and one for each log source on [Products](products.md), such as `github`, from
-`mappings.py`. A group maps Sigma field names to UDM fields for that kind of event, and the common mappings (shared by
-every kind) are applied to the fields the group doesn't map. "common only" means the rule has no group of its own. The
-`metadata.event_type` filter and the rule's `event_types` key are explained on [Event types](event-types.md), and the
-`metadata.log_type` condition on [Products](products.md).
+`firewall`, `dns`, `proxy`, `webserver`, `authentication`, `common` and one for each log source on
+[Products](products.md), such as `github`, from `mappings.py`. A group maps Sigma field names to UDM fields for that
+kind of event, and the common mappings (shared by every kind) are applied to the fields the group doesn't map. "common
+only" means the rule has no group of its own. The `metadata.event_type` filter and the rule's `event_types` key are
+explained on [Event types](event-types.md), and the `metadata.log_type` condition on [Products](products.md).
 
 For rules with `product: windows` and `service: sysmon`, and for more rules with the `secops_sysmon` pipeline, a few
 fields are mapped before the groups are used, to where Google's parser for Sysmon stores them. [Sysmon](sysmon.md) lists

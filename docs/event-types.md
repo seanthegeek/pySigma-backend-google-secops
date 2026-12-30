@@ -183,7 +183,8 @@ requires no EventID, or one that Google doesn't document, gets no filter, and so
 
 No Google parser table covers these. They keep the types of version 1.0.0, except where the
 [changelog](../CHANGELOG.md) says otherwise (for example `service: wmi` without one of the five EventIDs that Google
-documents for Microsoft-Windows-WMI-Activity, and `category: file_event`, have no type). The
+documents for Microsoft-Windows-WMI-Activity, and `category: file_event`, have no type, and `category: webserver` has
+`NETWORK_CONNECTION` too, the type of some events of load balancers and similar products in front of a server). The
 Windows categories above come first for `product: windows`, so these rows are for other products, for rules with no
 product, and for the four product-independent categories (`dns`, `firewall`, `proxy`, `webserver`), which also apply
 on Windows.
@@ -217,7 +218,7 @@ other products. Sysmon for Linux exists, but the Sigma taxonomy lists it only fo
 | `category: dns` | `NETWORK_DNS` |
 | `category: firewall` | `NETWORK_CONNECTION` |
 | `category: proxy` | `NETWORK_HTTP` |
-| `category: webserver` | `NETWORK_HTTP` |
+| `category: webserver` | `NETWORK_CONNECTION`, `NETWORK_HTTP` |
 | `service: dns` | `NETWORK_DNS` |
 | `service: apache` | `NETWORK_HTTP` |
 | `service: nginx` | `NETWORK_HTTP` |

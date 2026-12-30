@@ -123,6 +123,9 @@ can't work around them.
     `security_result.action_details`, which not every firewall event has.
   - An `action` list with both known and other words can become two conditions. Such a rule can't always be saved with
     `to_dict()` after it was converted: pySigma then gives an error.
+- **DNS, proxy and web server rules don't find every event of such products.** Some parsers give their events another
+  type or store a field elsewhere, and some logs don't have the whole URL. See the
+  [limits of these rules](web-and-dns-rules.md#limits).
 - **A condition can't use a field that holds a time, bytes or a group of fields.** The backend rejects such a
   condition with `SigmaFeatureNotSupportedByBackendError`, so sigma-cli's `-s` option skips the rule
   ([#94](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/94)):

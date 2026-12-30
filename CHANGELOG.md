@@ -841,6 +841,16 @@ by AttackIQ as `pysigma-backend-secops`.
   `action: deny` and `blocked: true` look for `BLOCK` or `FAIL`. An `action` that isn't a known word is searched for in
   `security_result.action_details`. `username` is an error that says why. See
   [Firewall rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md#firewall-rules).
+- Rules with `category: dns`, `proxy` or `webserver` convert whichever product recorded the events
+  ([#227](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/227),
+  [#228](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/228),
+  [#229](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/229)). 1.0.0 had no mapping for most
+  of their fields. SecOps has one field for the URL, so a condition on a path, a query string or a file extension
+  becomes a pattern that finds it in `target.url`, whether that holds a full URL, one without the scheme or only the
+  path: `c-uri: /a.php` is `target.url = /^([a-z]+:\/\/)?[^\/?]*\/a\.php$/ nocase`. Web server rules search
+  `NETWORK_CONNECTION` events as well as `NETWORK_HTTP`. `cs-cookie`, `cs-version` and `cs-content-type`, and `cs-host`
+  in web server rules, are errors that say why. See
+  [DNS, proxy and web server rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/web-and-dns-rules.md).
 - Image load, driver load, process access, remote thread and file description fields convert
   ([#108](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/108)). 1.0.0 had no mapping for them.
   With `secops_udm` alone, `ImageLoaded`, `SourceImage` and `TargetImage` are mapped, and `Description`, `Product` and

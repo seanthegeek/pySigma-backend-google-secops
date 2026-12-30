@@ -223,7 +223,7 @@ EXPECTED_GENERIC_CATEGORIES = {
     "dns": {"NETWORK_DNS"},
     "firewall": {"NETWORK_CONNECTION"},
     "proxy": {"NETWORK_HTTP"},
-    "webserver": {"NETWORK_HTTP"},
+    "webserver": {"NETWORK_HTTP", "NETWORK_CONNECTION"},
 }
 EXPECTED_SERVICES = {
     "dns": {"NETWORK_DNS"},
@@ -577,8 +577,9 @@ def test_mappings_read_event_ids_as_1_0_0_did():
         # #51: a name is only looked up among entries of its own kind.
         ("{product: x, service: process_creation}", _source(set(), "network")),
         ("{product: dns}", _source(set(), "network")),
-        ("{category: dns}", _source({"NETWORK_DNS"}, "network")),
-        ("{category: proxy}", _source({"NETWORK_HTTP"}, "network")),
+        ("{category: dns}", _source({"NETWORK_DNS"}, "dns", "network")),
+        ("{category: proxy}", _source({"NETWORK_HTTP"}, "proxy", "network")),
+        ("{category: webserver}", _source({"NETWORK_HTTP", "NETWORK_CONNECTION"}, "webserver", "network")),
         ("{product: x, service: proxy}", _source(set(), "network")),
         ("{product: zeek, service: dns}", _source({"NETWORK_DNS"}, "network")),
         ("{product: mysql}", _source({"RESOURCE_READ"})),

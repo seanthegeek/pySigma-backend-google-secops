@@ -26,6 +26,7 @@ from .transformations import (
     SetPrependMetadataTransformation,
     SetRuleEventSourceTransformation,
 )
+from .web import UrlConditionTransformation
 
 # LOAD UDM SCHEMA
 udm_schema = json.loads(
@@ -69,6 +70,13 @@ def _firewall_action_proc_item() -> ProcessingItem:
     return ProcessingItem(
         identifier="secops_firewall_action",
         transformation=FirewallActionTransformation(),
+    )
+
+
+def _url_condition_proc_item() -> ProcessingItem:
+    return ProcessingItem(
+        identifier="secops_url_condition",
+        transformation=UrlConditionTransformation(),
     )
 
 
@@ -153,6 +161,7 @@ def secops_udm_pipeline(prepend_metadata: bool = True) -> ProcessingPipeline:
             _convert_sysmon_registry_event_type_proc_item(),
             *sysmon_items(named=True),
             _firewall_action_proc_item(),
+            _url_condition_proc_item(),
             _event_type_field_mapping_proc_item(),
             _grouped_alias_field_name_proc_item(),
             _udm_validation_proc_item(),
