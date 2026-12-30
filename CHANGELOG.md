@@ -723,10 +723,10 @@ by AttackIQ as `pysigma-backend-secops`.
   ([#51](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/51)). Now the three are looked up
   separately. `dns`, `firewall`, `proxy` and `webserver` are categories, as in the Sigma taxonomy's "Other" table,
   with their 1.0.0 types and mappings; `firewall`, `proxy` and `webserver` no longer give a type or mappings as
-  services, and `dns` still does (for example Zeek's `service: dns`). `service: apache` and `service: nginx`, which
-  got `NETWORK_HTTP` only through the product table, keep it as service entries. `wmi` gets no filter from its
-  service and keeps the process field mappings. Its event IDs are typed with the other Windows channels' (see the
-  Windows channels entry above).
+  services, and `dns` still does, except for Zeek's `service: dns` (see the Zeek entry above). `service: apache` and
+  `service: nginx`, which got `NETWORK_HTTP` only through the product table, keep it as service entries. `wmi` gets no
+  filter from its service and keeps the process field mappings. Its event IDs are typed with the other Windows channels'
+  (see the Windows channels entry above).
 - Fields under `security_result.about` were rejected as unknown, for example `security_result.about.file.sha256`,
   and so were the fields under a noun's `network` and `security_result` (`principal.network.application_protocol`,
   `target.security_result.summary`)
@@ -851,6 +851,13 @@ by AttackIQ as `pysigma-backend-secops`.
   `NETWORK_CONNECTION` events as well as `NETWORK_HTTP`. `cs-cookie`, `cs-version` and `cs-content-type`, and `cs-host`
   in web server rules, are errors that say why. See
   [DNS, proxy and web server rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/web-and-dns-rules.md).
+- Rules for Zeek search only Zeek's logs with the log type `BRO_JSON`, and only the kind of log that the rule names, and
+  have their fields mapped ([#129](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/129)):
+  `product: zeek` with `service: conn`, `dce_rpc`, `dns`, `http`, `kerberos`, `rdp`, `smb_files` or `x509`. For example,
+  a rule with `service: dns` gets `metadata.log_type = "BRO_JSON" AND metadata.product_event_type = "dns"` in front of
+  its query. These rules get no event type filter, unless they set their own `event_types`. For the fields `Z`,
+  `client_header_names` and `request_body_len`, the error says why they aren't mapped. See
+  [Products](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/products.md#zeek).
 - Image load, driver load, process access, remote thread and file description fields convert
   ([#108](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/108)). 1.0.0 had no mapping for them.
   With `secops_udm` alone, `ImageLoaded`, `SourceImage` and `TargetImage` are mapped, and `Description`, `Product` and

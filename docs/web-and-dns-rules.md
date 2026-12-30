@@ -67,6 +67,7 @@ SecOps has one field for the URL, `target.url`. Depending on the product, it hol
   other than `/`, or a `c-uri-extension` with a dot in front.
 - **A rule with one of these patterns can't be saved** with `to_dict()` after it was converted: pySigma then gives an
   error.
+- **A rule for [Zeek's HTTP log](products.md#zeek)** has the same patterns for `uri` and `c-uri`.
 - **In a correlation rule**, `c-uri` and `cs-uri` can be used to group by or to count, as `target.url`. The fields for a
   part of the URL are an error there.
 

@@ -18,6 +18,7 @@ from sigma.pipelines.secops.yara_l_sections import (
 TYPE = '$event1.metadata.event_type = "PROCESS_LAUNCH"'
 TWO_TYPES = f'{TYPE} OR $event1.metadata.event_type = "FILE_CREATION"'
 LOG = '$event1.metadata.log_type = "GITHUB"'
+KIND = '$event1.metadata.product_event_type = "smb_files"'
 TWO_LOGS = f'{LOG} OR $event1.metadata.log_type = "OKTA"'
 
 
@@ -43,6 +44,8 @@ def test_event_variable_rejects_anything_but_a_whole_number_of_at_least_one(n: o
         ("$event1", [TWO_LOGS], True),
         ("$event1", [LOG, TYPE], True),
         ("$event1", [TWO_LOGS, TWO_TYPES], True),
+        ("$event1", [LOG, KIND], True),
+        ("$event1", [LOG, KIND, TYPE], True),
         ("$event2", [LOG.replace("$event1", "$event2"), TYPE.replace("$event1", "$event2")], True),
         # The variable must be the one asked for, in every condition.
         ("$event2", [TYPE], False),
@@ -53,12 +56,18 @@ def test_event_variable_rejects_anything_but_a_whole_number_of_at_least_one(n: o
         ("$event1", [f"{TYPE} AND a = 1"], False),
         ("$event1", ['$event1.metadata.event_type = "process_launch"'], False),
         ("$event1", ['$event1.metadata.log_type = "GITHUB" nocase'], False),
+        ("$event1", ['$event1.metadata.log_type = "github"'], False),
+        ("$event1", ['$event1.metadata.product_event_type = "DNS"'], False),
+        ("$event1", [KIND + " nocase"], False),
         ("$event1", [""], False),
-        # One condition is about one field, and only about these two.
+        # One condition is about one field, and only about these three.
         ("$event1", [f"{LOG} OR {TYPE}"], False),
         ("$event1", ['$event1.metadata.product_name = "GITHUB"'], False),
         ("$event1", ['$event1.metadataxlog_type = "GITHUB"'], False),
-        # The log type comes first, and each condition only once.
+        # The log type comes first, then the kind of log, and each condition only once.
+        ("$event1", [KIND, LOG], False),
+        ("$event1", [LOG, TYPE, KIND], False),
+        ("$event1", [LOG, KIND, KIND], False),
         ("$event1", [TYPE, LOG], False),
         ("$event1", [LOG, LOG], False),
         ("$event1", [TYPE, TYPE], False),

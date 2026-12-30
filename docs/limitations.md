@@ -37,6 +37,9 @@ can't work around them.
   they store many fields in different places or without a named key. A rule converts when it tests only the mapped
   fields, and most of SigmaHQ's sign-in log rules test others. See
   [Entra ID sign-in logs](products.md#entra-id-sign-in-logs).
+- **Zeek rules search only Zeek's logs with the log type `BRO_JSON`**, because Google's parsers for the other two store
+  most fields elsewhere. A rule that needs the `path` of an `smb_files` event misses the many events that have none. See
+  [Zeek](products.md#zeek).
 - **The PowerShell script and service fields haven't been checked on real events.** The mappings of `ScriptBlockText`,
   `ImagePath` and `ServiceName` follow Google's parser page.
 - **A UDM search doesn't find a value that SecOps added by aliasing.** SecOps can show a value it added from its

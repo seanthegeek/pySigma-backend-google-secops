@@ -19,6 +19,7 @@ itself:
 | [Okta](#okta) | `product: okta`, `service: okta` | `OKTA` |
 | [Entra ID audit logs](#entra-id-audit-logs) | `product: azure`, `service: auditlogs` | `AZURE_AD_AUDIT` |
 | [Entra ID sign-in logs](#entra-id-sign-in-logs) | `product: azure`, `service: signinlogs` | `AZURE_AD`, `AZURE_AD_SIGNIN` |
+| [Zeek](#zeek) | `product: zeek`, `service: conn`, `dce_rpc`, `dns`, `http`, `kerberos`, `rdp`, `smb_files` or `x509` | `BRO_JSON` |
 
 The rule's `product` and `service` must be written exactly as in the table. GitHub rules can have any service or none.
 Other services of the other products, such as Cisco's `aaa` or Azure's `activitylogs`, get nothing from this page.
@@ -42,15 +43,16 @@ In a YARA-L rule the condition is a line of its own in `events:`:
 ```
 
 - A product with two log types searches both, joined with `OR`.
-- The [event type filter](event-types.md), when the rule has one, comes after the log type.
-- A rule's own `event_types` key changes only the event types. The log type condition and the product's field mappings
+- A [Zeek](#zeek) rule also gets a condition on the kind of log, after the log type.
+- The [event type filter](event-types.md), when the rule has one, comes after these.
+- A rule's own `event_types` key changes only the event types. The other conditions and the product's field mappings
   stay.
 - In a [correlation rule](correlation-rules.md), each base rule keeps its own log type, so rules for different products
   can be used together.
 - **If your logs have another log type**, for example because you use a parser of your own, set
-  [`prepend_metadata=false`](usage.md#backend-options). That leaves out the log type condition and also the event type
-  filter, for every rule you convert. The field mappings stay. You can add your own log type with
-  [a pipeline of your own](custom-pipelines.md#add-a-condition-to-every-query).
+  [`prepend_metadata=false`](usage.md#backend-options). That leaves out the log type condition, and also the condition
+  on the kind of Zeek log and the event type filter, for every rule you convert. The field mappings stay. You can add
+  your own log type with [a pipeline of your own](custom-pipelines.md#add-a-condition-to-every-query).
 
 ## GitHub
 
@@ -213,3 +215,64 @@ updated on 2026-12-21). These mappings haven't been checked on real events:
 
 Rules with `service: riskdetection` or `service: pim` get no log type and no field mappings. For `riskEventType`, the
 field SigmaHQ's rules use, the error says why.
+
+## Zeek
+
+Zeek writes several kinds of log, such as `dns.log`, and the rule's `service` says which one it is about. A rule with
+`service: dce_rpc` and `operation: JobAdd` gives this UDM search:
+
+```text
+metadata.log_type = "BRO_JSON" AND metadata.product_event_type = "dce_rpc" AND additional.fields["operation"] = "JobAdd" nocase
+```
+
+Google's page doesn't say that `metadata.product_event_type` holds the kind of log. This is checked on real events, but
+not for `rdp`.
+
+The mappings follow Google's
+[Zeek parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/bro-json), as last updated on
+2026-12-21. The page doesn't name the keys of `additional.fields`. The keys below are Zeek's names of the fields,
+checked on real events:
+
+| Service | Sigma field | UDM field |
+| --- | --- | --- |
+| all but `x509` | `id.orig_h` | `principal.ip` |
+| all but `x509` | `id.orig_p` | `principal.port` |
+| all but `x509` | `id.resp_h` | `target.ip` |
+| all but `x509` | `id.resp_p` | `target.port` |
+| `dce_rpc` | `endpoint` | `additional.fields["endpoint"]` |
+| `dce_rpc` | `operation` | `additional.fields["operation"]` |
+| `dns` | `query` | `network.dns.questions.name` |
+| `dns` | `answers` | `network.dns.answers.data` |
+| `dns` | `qtype_name` | `additional.fields["qtype_name"]` |
+| `dns` | `rejected` | `additional.fields["rejected"]` |
+| `http` | `method` | `network.http.method` |
+| `http` | `host` | `target.hostname` |
+| `http` | `uri` | `target.url` |
+| `http` | `user_agent` | `network.http.user_agent` |
+| `http` | `status_code` | `network.http.response_code` |
+| `http` | `resp_mime_types` | `additional.fields["resp_mime_types"]` |
+| `http` | `c-uri` | `target.url` |
+| `http` | `c-useragent` | `network.http.user_agent` |
+| `kerberos` | `request_type` | `additional.fields["request_type"]` |
+| `kerberos` | `service` | `additional.fields["service"]` |
+| `kerberos` | `cipher` | `network.tls.cipher` |
+| `smb_files` | `path` | `target.file.full_path` |
+| `smb_files` | `name` | `additional.fields["name"]` |
+| `x509` | `certificate.serial` | `network.tls.server.certificate.serial` |
+
+- **Only Zeek logs with the log type `BRO_JSON` are searched.** Google's parsers for `BRO_TSV` and `CORELIGHT` store
+  most of these fields elsewhere.
+- **`uri` is searched in `target.url`**, which holds the host and the URI together, such as `example.com/a.exe`. An
+  exact value or one with `|startswith` that starts with `/` is looked for after the host, as `c-uri` is in a
+  [proxy rule](web-and-dns-rules.md#conditions-on-the-url). Any other text is looked for in the whole URL, so
+  `uri|contains: webdav` also finds a host name with `webdav` in it.
+- **Many `smb_files` events have no `path`.** A rule that needs one, such as SigmaHQ's
+  `zeek_smb_converted_win_susp_psexec`, doesn't find those events.
+- **`rejected` is stored as text.** `rejected: true` and `rejected: 'true'` give the same query.
+- **`resp_mime_types` can be a list in Zeek's log.** How a list with several types is stored hasn't been checked, so an
+  exact value may not find such an event.
+- **There is no event type filter**, unless the rule sets its own `event_types`, because one kind of log can have events
+  of several types.
+- **Other Zeek fields are an error.** For `Z`, `client_header_names` and `request_body_len`, which SigmaHQ's rules use,
+  the error says why: it isn't known how they are stored
+  ([#129](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/129)).

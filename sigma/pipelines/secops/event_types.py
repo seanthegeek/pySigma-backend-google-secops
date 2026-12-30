@@ -42,7 +42,8 @@ the other:
 `SetRuleEventSourceTransformation` in `transformations.py`, which also puts the groups of `add_front_groups` in front).
 
 The log types are a third decision, which nothing in a rule but `product` and `service` changes: `log_types` reads them
-from `PRODUCT_SOURCES` for the `metadata.log_type = ...` condition (#114).
+from `PRODUCT_SOURCES` for the `metadata.log_type = ...` condition (#114). For Zeek, the same table gives the kind of
+log for the `metadata.product_event_type = ...` condition (`product_event_types`, #129).
 """
 
 import json
@@ -355,10 +356,19 @@ WINEVTLOG_EVENT_TYPES: dict[str, dict[str, frozenset[str]]] = _load_winevtlog_ev
 @dataclass(frozen=True)
 class ProductSource:
     """What a rule that names a product gets: the log types its query is limited to, and the field group with the
-    mappings of that product's parser, a key of `get_field_mappings()`."""
+    mappings of that product's parser, a key of `get_field_mappings()`.
+
+    `product_event_type` is for a product that has several kinds of log in one log type. The rule's query is limited to
+    the events with this value in `metadata.product_event_type`, and it gets no event type filter from its log source.
+    """
 
     field_group: str
     log_types: tuple[str, ...]
+    product_event_type: str | None = None
+
+
+# The kinds of Zeek log that have field mappings (#129), named as Sigma's `service` and as Zeek names them.
+_ZEEK_LOGS = ("conn", "dce_rpc", "dns", "http", "kerberos", "rdp", "smb_files", "x509")
 
 
 PRODUCT_SOURCES: Mapping[tuple[str, str | None], ProductSource] = MappingProxyType(
@@ -377,13 +387,17 @@ PRODUCT_SOURCES: Mapping[tuple[str, str | None], ProductSource] = MappingProxyTy
         ("azure", "auditlogs"): ProductSource("entra_audit", ("AZURE_AD_AUDIT",)),
         # "Azure AD | LDAP | AZURE_AD" and "Azure AD Sign-In | Misc Windows Specific | AZURE_AD_SIGNIN"
         ("azure", "signinlogs"): ProductSource("entra_signin", ("AZURE_AD", "AZURE_AD_SIGNIN")),
+        # "Zeek JSON | DNS | BRO_JSON". Zeek's other two log types, BRO_TSV and CORELIGHT, have parsers that store most
+        # of the fields elsewhere. Google's page for BRO_JSON doesn't say that metadata.product_event_type holds the
+        # kind of log: that is checked on real events.
+        **{("zeek", log): ProductSource(f"zeek_{log}", ("BRO_JSON",), log) for log in _ZEEK_LOGS},
     }
 )
 """The log sources whose rules search only one product's logs (#114, #127), by Sigma product and service. A key with the
 service `None` covers every service of the product, and rules with no service. This is the only place that says which
 log sources do. Each comment quotes the row of Google's list of default parsers as "Vendor / Product | Category | Log
 type" (https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/supported-default-parsers, read 2026-12-28;
-the Okta and Microsoft Entra ID rows 2026-12-29).
+the Okta, Microsoft Entra ID and Zeek rows 2026-12-29).
 
 The field group of each entry holds the fields of its parser (`add_product_group`). Operating systems aren't here:
 `product: windows` or `linux` doesn't name the program that recorded the event."""
@@ -402,6 +416,12 @@ def log_types(rule: SigmaRule | SigmaCorrelationRule) -> tuple[str, ...]:
     """The log types a rule's query is limited to, or none (see `product_source`)."""
     source = product_source(rule)
     return source.log_types if source else ()
+
+
+def product_event_types(rule: SigmaRule | SigmaCorrelationRule) -> tuple[str, ...]:
+    """The kind of log a rule's query is limited to, as a tuple of one name, or none (see `ProductSource`)."""
+    source = product_source(rule)
+    return (source.product_event_type,) if source and source.product_event_type else ()
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -698,7 +718,12 @@ def resolve_event_types(rule: SigmaRule) -> frozenset[str]:
     where 1.0.0 looked them up in Sysmon's numbering whatever the log (#46). If a pinned ID has no row in its log's
     table (#47), the condition doesn't pin event IDs (#56), or no single provider can be chosen (#57), the event IDs
     give nothing, and the service and product are looked up instead.
+
+    A rule that is limited to one kind of a product's logs (`product_event_types`) gets no type, because one kind can
+    have events of several types (#129).
     """
+    if product_event_types(rule):
+        return NO_TYPES
     logsource = rule.logsource
     category, service, product = logsource.category, logsource.service, logsource.product
     if product == "windows" and category in WINDOWS_CATEGORIES:

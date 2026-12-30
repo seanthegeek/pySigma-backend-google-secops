@@ -9,14 +9,14 @@ from typing import Any
 
 from sigma.correlations import SigmaCorrelationRule
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaRuleLocation, SigmaTransformationError
-from sigma.pipelines.secops.event_types import log_types
+from sigma.pipelines.secops.event_types import log_types, product_event_types
 from sigma.pipelines.secops.exclusions import TableExclusion, exclusion_of
 from sigma.pipelines.secops.field_types import is_repeated, strip_event_variable, udm_field_type
 from sigma.pipelines.secops.grouping import has_no_bare_or
 from sigma.pipelines.secops.quoting import quoted_string
 from sigma.pipelines.secops.yara_l_sections import (
     MAX_OUTCOME_VARIABLES,
-    METADATA_FIELDS,
+    METADATA_NAMES,
     event_field,
     event_lines,
     event_variable,
@@ -55,10 +55,8 @@ _OUTCOME_FIELD_KINDS = frozenset({"string", "number", "enum"})
 # The part before a grouped alias in the UDM field list's spelling, grouped.hash (#148).
 _GROUPED_PREFIX = "grouped."
 
-# UDM event type names and SecOps log types are upper-case letters, digits and underscores only.
-_METADATA_NAME = re.compile(r"[A-Z0-9_]+")
-# What an error calls a name in the condition on each field of METADATA_FIELDS.
-_METADATA_NOUNS = ("SecOps log type", "UDM event type")
+# What an error calls a name in the condition on each field of METADATA_NAMES.
+_METADATA_NOUNS = ("SecOps log type", "kind of product log", "UDM event type")
 
 # In the events: lines, without the text of their strings and regular expressions: a field of the event, with the "any"
 # or "all" in front of it, if any, and the name of a data table or reference list, with the "in" in front of it, if any.
@@ -108,13 +106,15 @@ _ATTACK_TECHNIQUE = re.compile(r"t[0-9]{4}(\.[0-9]{3})?")
 
 
 class PrependMetadataPostprocessingTransformation(QueryPostprocessingTransformation):
-    """Put the rule's metadata conditions in front of its query: its product's log types (#114) and its event types.
+    """Put the rule's metadata conditions in front of its query: its product's log types (#114), the kind of that
+    product's log (#129) and its event types.
 
-    In the default format the result is "<log types> AND <event types> AND <query>", without the conditions the rule
-    doesn't have. Several names in one condition are joined with OR in parentheses, and a single one has none. The query
-    is put in parentheses unless the backend recorded that its exact text has no OR outside parentheses (grouping.py,
-    #102), so an OR in the query can't group with the conditions. For YARA-L output the conditions and the query are
-    written on lines of their own, separated by blank lines, for YaraLPostprocessingTransformation's events: section.
+    In the default format the result is "<log types> AND <kind of log> AND <event types> AND <query>", without the
+    conditions the rule doesn't have. Several names in one condition are joined with OR in parentheses, and a single
+    one has none. The query is put in parentheses unless the backend recorded that its exact text has no OR outside
+    parentheses (grouping.py, #102), so an OR in the query can't group with the conditions. For YARA-L output the
+    conditions and the query are written on lines of their own, separated by blank lines, for
+    YaraLPostprocessingTransformation's events: section.
     """
 
     def apply(self, rule: SigmaRule, query: str) -> str:  # type: ignore
@@ -132,8 +132,8 @@ class PrependMetadataPostprocessingTransformation(QueryPostprocessingTransformat
 
     @classmethod
     def metadata_conditions(cls, rule: SigmaRule, event: int | None) -> list[str]:
-        """Write the conditions that go in front of the rule's query: its log types, then its event types, each left out
-        when the rule has none. This is the only code that writes them.
+        """Write the conditions that go in front of the rule's query: its log types, the kind of its product's log, then
+        its event types, each left out when the rule has none. This is the only code that writes them.
 
         A condition is metadata.event_type = "A" OR metadata.event_type = "B", without parentheses around it. event is
         the number of the YARA-L event variable to put in front of each field, or None for the default format. The
@@ -141,15 +141,17 @@ class PrependMetadataPostprocessingTransformation(QueryPostprocessingTransformat
         """
         event_types = rule.custom_attributes.get("event_types", set())
         conditions: list[str] = []
-        for name, values, noun in zip(METADATA_FIELDS, (log_types(rule), event_types), _METADATA_NOUNS, strict=True):
+        values_of = (log_types(rule), product_event_types(rule), event_types)
+        for (name, allowed), values, noun in zip(METADATA_NAMES.items(), values_of, _METADATA_NOUNS, strict=True):
             field = name if event is None else event_field(event, name)
-            conditions.append(" OR ".join(f'{field} = "{value}"' for value in cls._checked_names(values, noun)))
+            names = cls._checked_names(values, allowed, noun)
+            conditions.append(" OR ".join(f'{field} = "{value}"' for value in names))
         return [condition for condition in conditions if condition]
 
     @staticmethod
-    def _checked_names(value: object, noun: str) -> list[str]:
-        """Return the names sorted and without repeats, or raise if any isn't upper-case letters, digits and
-        underscores. noun is what the error calls a name.
+    def _checked_names(value: object, allowed: re.Pattern[str], noun: str) -> list[str]:
+        """Return the names sorted and without repeats, or raise if allowed doesn't match the whole of each. noun is
+        what the error calls a name.
 
         For event types this is the second check, after the pipeline's own check against the UDM enum, because the names
         are written between quotes. A bare string counts as one name. The sort makes the output independent of Python's
@@ -163,7 +165,7 @@ class PrependMetadataPostprocessingTransformation(QueryPostprocessingTransformat
             raise SigmaTransformationError(f"Invalid {noun}s: {value!r}")
         checked: set[str] = set()
         for name in names:
-            if not isinstance(name, str) or not _METADATA_NAME.fullmatch(name):
+            if not isinstance(name, str) or not allowed.fullmatch(name):
                 raise SigmaTransformationError(f"Invalid {noun}: {name!r}")
             checked.add(name)
         return sorted(checked)
@@ -419,8 +421,9 @@ class YaraLPostprocessingTransformation(QueryPostprocessingTransformation):
         *conditions, text = query.split("\n\n")
         if conditions and conditions != PrependMetadataPostprocessingTransformation.metadata_conditions(rule, 1):
             raise SigmaTransformationError(
-                "The text before the last blank line of the YARA-L query isn't exactly the log type and event type "
-                "conditions that the backend writes for this rule, so the query can't be put in the events: section"
+                "The text before the last blank line of the YARA-L query isn't exactly the conditions on the log type, "
+                "the kind of log and the event type that the backend writes for this rule, so the query can't be put "
+                "in the events: section"
             )
         return event_lines(event_variable(1), conditions, text, has_no_bare_or(rule, text))
 

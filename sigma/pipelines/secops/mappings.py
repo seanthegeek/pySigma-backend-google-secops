@@ -72,12 +72,17 @@ def _left_unmapped(why: str, *fields: str) -> dict[str, str]:
     }
 
 
+_ZEEK_UNKNOWN_FORM = (
+    "Google's page for Zeek logs puts it in additional.fields without saying under which key, and it isn't known how "
+    "its values are written there"
+)
 _SIGNIN_PARSERS = "Google's two parsers for Entra sign-in logs (AZURE_AD and AZURE_AD_SIGNIN)"
 
 # Fields that the Microsoft Entra ID and Okta rules in SigmaHQ's rules/ folder use and that have no one UDM field
-# (#121, #122, #123), keyed by the rule's product and service. Each reason rests on the pages and change logs named at
-# the field groups `okta`, `entra_audit` and `entra_signin` below (read 2026-12-29), and for Privileged Identity
-# Management on Google's list of parsers
+# (#121, #122, #123), keyed by the rule's product and service, and those of Zeek's logs whose stored form isn't known
+# (#129; the rows are at the field groups `zeek_dns` and `zeek_http`). Each reason rests on the pages and change logs
+# named at the field groups `okta`, `entra_audit` and `entra_signin` below (read 2026-12-29), and for Privileged
+# Identity Management on Google's list of parsers
 # (https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/supported-default-parsers).
 PRODUCT_UNMAPPED_FIELD_REASONS: Mapping[tuple[str | None, str | None], Mapping[str, str]] = MappingProxyType(
     {
@@ -199,6 +204,10 @@ PRODUCT_UNMAPPED_FIELD_REASONS: Mapping[tuple[str | None, str | None], Mapping[s
                     "target.displayName",
                 ),
             }
+        ),
+        ("zeek", "dns"): MappingProxyType(_left_unmapped(_ZEEK_UNKNOWN_FORM, "Z")),
+        ("zeek", "http"): MappingProxyType(
+            _left_unmapped(_ZEEK_UNKNOWN_FORM, "client_header_names", "request_body_len")
         ),
     }
 )
@@ -324,6 +333,19 @@ UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
             "FileVersion", "target.asset.software.version", "process creations and image loads (EventIDs 1 and 7)"
         ),
         "GrantedAccess": GRANTED_ACCESS_REASON,
+    }
+)
+
+
+# The connection fields that Zeek's logs of network protocols share, for the field groups of those logs (#129). Google's
+# page for BRO_JSON has these rows for each of the logs: "id.orig_h | conn.log | principal.ip", "id.orig_p | conn.log |
+# principal.port", "id.resp_h | conn.log | target.ip" and "id.resp_p | conn.log | target.port".
+_ZEEK_CONNECTION: Mapping[str, str] = MappingProxyType(
+    {
+        "id.orig_h": "principal.ip",
+        "id.orig_p": "principal.port",
+        "id.resp_h": "target.ip",
+        "id.resp_p": "target.port",
     }
 )
 
@@ -771,6 +793,68 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             # AZURE_AD: "record_ClientAppUsed | principal.application | Directly mapped". AZURE_AD_SIGNIN:
             # "clientAppUsed | event.idm.read_only_udm.principal.application | Mapped from changelog".
             "ClientApp": "principal.application",
+        },
+        # For a rule with `product: zeek` and one of these services (#129). The rows, from the "Network protocols" and
+        # "Files" tables of Google's page for BRO_JSON
+        # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/bro-json, last updated 2026-12-21,
+        # read 2026-12-29), are quoted as "field | log | UDM field". Where the page says only
+        # "additional.fields.key/value", the key is Zeek's name for the field, checked on real events.
+        "zeek_conn": {**_ZEEK_CONNECTION},
+        "zeek_dce_rpc": {
+            **_ZEEK_CONNECTION,
+            "endpoint": 'additional.fields["endpoint"]',  # endpoint | dce_rpc.log | additional.fields.key/value
+            "operation": 'additional.fields["operation"]',  # operation | dce_rpc.log | additional.fields.key/value
+        },
+        # Not mapped: "Z | dns.log | additional.fields.key/value".
+        "zeek_dns": {
+            **_ZEEK_CONNECTION,
+            # query | dns.log | network.dns.questions.name ; If the length of the query log field exceeds 255
+            # characters, it is mapped to additional.fields[original_query] and truncated to 255 characters before
+            # mapping to network.dns.questions.name.
+            "query": "network.dns.questions.name",
+            "answers": "network.dns.answers.data",  # answers | dns.log | network.dns.answers.data
+            # qtype_name | dns.log | additional.fields.key/value. The number of the type is another field of the log:
+            # "qtype | dns.log | network.dns.questions.type".
+            "qtype_name": 'additional.fields["qtype_name"]',
+            "rejected": 'additional.fields["rejected"]',  # rejected | dns.log | additional.fields.key/value
+        },
+        # Not mapped: "client_header_names | http.log | additional.fields.key/value" and "request_body_len | http.log |
+        # additional.fields.key/value".
+        "zeek_http": {
+            **_ZEEK_CONNECTION,
+            "method": "network.http.method",  # method | http.log | network.http.method
+            # host | http.log | target.hostname ; If the length of the host log field exceeds 255 characters, it is
+            # mapped to additional.fields[original_host] and truncated to 255 characters before mapping to
+            # target.hostname.
+            "host": "target.hostname",
+            # uri | http.log | If the URI log field value is not equal to host log field, then the target.url is set to
+            # "%{host}%{uri}" otherwise target.url is set to "%{uri}". So a condition on it is changed first (`web.py`).
+            "uri": "target.url",
+            "user_agent": "network.http.user_agent",  # user_agent | http.log | network.http.user_agent
+            "status_code": "network.http.response_code",  # status_code | http.log | network.http.response_code
+            # resp_mime_types | http.log | additional.fields.key/value
+            "resp_mime_types": 'additional.fields["resp_mime_types"]',
+            # Sigma's names for proxy logs, which a SigmaHQ rule for Zeek uses for `uri` and `user_agent`.
+            "c-uri": "target.url",
+            "c-useragent": "network.http.user_agent",
+        },
+        "zeek_kerberos": {
+            **_ZEEK_CONNECTION,
+            # request_type | kerberos.log | additional.fields.key/value
+            "request_type": 'additional.fields["request_type"]',
+            "service": 'additional.fields["service"]',  # service | kerberos.log | additional.fields.key/value
+            "cipher": "network.tls.cipher",  # cipher | kerberos.log | network.tls.cipher
+        },
+        "zeek_rdp": {**_ZEEK_CONNECTION},
+        "zeek_smb_files": {
+            **_ZEEK_CONNECTION,
+            "path": "target.file.full_path",  # path | smb_files.log | target.file.full_path
+            "name": 'additional.fields["name"]',  # name | smb_files.log | additional.fields.key/value
+        },
+        # The page has no rows for the connection fields in x509.log.
+        "zeek_x509": {
+            # certificate.serial | x509.log | network.tls.server.certificate.serial
+            "certificate.serial": "network.tls.server.certificate.serial",
         },
     }
 
