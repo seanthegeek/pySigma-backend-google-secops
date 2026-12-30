@@ -886,10 +886,12 @@ by AttackIQ as `pysigma-backend-secops`.
   `network.state` and `network.history` are errors that say why. The mappings follow Google's parser pages and haven't
   been checked on real events. See
   [Network connections and DNS messages](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md#network-connections-and-dns-messages).
-- `LogonId`, `LogonGuid`, `TerminalSessionId` and `UtcTime` are errors that say why
-  ([#236](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/236)), except `LogonGuid` where it is
-  mapped, in authentication rules. See
-  [Limitations](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/limitations.md).
+- The other fields of Sysmon's events that Google's parser page places convert for Sysmon's events, such as
+  `RuleName`, `LogonId`, `SourceUser`, `TargetFilename` and the WMI fields, and a process GUID gets the `SYSMON:` that
+  the parser stores it with ([#236](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/236)). Fields
+  that the page splits or doesn't place are errors that say why. So is `UtcTime`, and so are `LogonId`, `LogonGuid` and
+  `TerminalSessionId` in other rules, except `LogonGuid` in authentication rules. See
+  [Sysmon](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/sysmon.md).
 - Image load, driver load, process access, remote thread and file description fields convert
   ([#108](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/108)). 1.0.0 had no mapping for them.
   With `secops_udm` alone, `ImageLoaded`, `SourceImage` and `TargetImage` are mapped, and `Description`, `Product` and

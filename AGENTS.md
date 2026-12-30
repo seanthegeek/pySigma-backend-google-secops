@@ -632,7 +632,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   10. checks field names against the UDM schema, and the names `|fieldref` refers to. For a field in
      `UNMAPPED_FIELD_REASONS` (`CurrentDirectory`, `PipeName`, `GrantedAccess` and others) the error says why it isn't
      mapped (#109, #108, #236), in an image load rule it says so for `Description`, `Product` and `Company` too
-     (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`), in an `image_load` or `driver_load` category for `Signature`
+     (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`), in a rule about events Sysmon records for the fields in
+     `SYSMON_UNMAPPED_FIELD_REASONS` (#236), in an `image_load` or `driver_load` category for `Signature`
      (`LOAD_UNMAPPED_FIELD_REASONS`), in a firewall rule for `username` (`FIREWALL_UNMAPPED_FIELD_REASONS`, #210), in a
      proxy or web server rule for `cs-cookie` and others (#228, #229, #235, #236), in a rule with `category: network`
      and `service: connection` for `event.duration` and others (#236; `CATEGORY_UNMAPPED_FIELD_REASONS` holds the
@@ -787,12 +788,19 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     the backend;
   - `sysmon.py`: `secops_sysmon_pipeline()` and the one step it shares with `secops_udm` (#109), made by
     `sysmon_items(named)`. `SYSMON_FIELDS` is the only list of the fields that Google's WINDOWS_SYSMON page stores
-    elsewhere, each with the quote it rests on and the Sysmon events it is about. The step
+    elsewhere, each with the quote it rests on and the Sysmon events it is about. A field can have several rows, for
+    different events (#236). The step
     (`SysmonFieldMappingTransformation`) runs on the rules `IsSysmonRuleCondition` accepts, builds its mapping for each
     rule from that list, and changes nothing when it runs a second time. A row with Sysmon events applies only to a
     rule whose events are all among them. `ImageLoaded` is also refused unless the rule is about one of EventID 6 and 7
     only, because the other one's field is where `secops_udm` maps it (#108). `GrantedAccess` is refused in every
-    Sysmon rule, and booleans on `Initiated` and `Signed` become text.
+    Sysmon rule, and booleans on the fields in `_TEXT_BOOLEAN_FIELDS` become text.
+    - A condition on a process GUID (`_GUID_FIELDS`) gets the `SYSMON:` that the parser stores it with
+      (`_with_guid_prefix`, on the value's parts, also in what `to_dict()` saves). A value with a leading `*`, one that
+      already starts with the prefix, a leading placeholder and anything that isn't text stay. It is refused in a rule
+      whose events have no row, and it can be compared only with another GUID.
+    - `RuleName` and `ID` are refused when asked whether they are set (`_UNSET_REASONS`), because the parser writes
+      other text in the same UDM field.
     - `_split_user` splits a condition on `User` between `principal.administrative_domain` and `principal.user.userid`.
       It works on the parts of the value, so wildcards, escapes and `|cased` are kept. `_user_condition` decides what
       one value asks of each field and refuses what it can't split for certain. `tests/test_sysmon_pipeline.py`
@@ -929,8 +937,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - `errors.py`: `InvalidUDMFieldError`, a `SigmaTransformationError` that names the field, and the rule file when
     the rule was loaded from a file, and says why for a field in `UNMAPPED_FIELD_REASONS`, or with the reason the
     pipeline gives (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`, `LOAD_UNMAPPED_FIELD_REASONS`,
-    `CATEGORY_UNMAPPED_FIELD_REASONS`, `PRODUCT_UNMAPPED_FIELD_REASONS`). The correlation checks
-    (`_checked_udm_field`) add only the `UNMAPPED_FIELD_REASONS` reasons, not these per-rule ones.
+    `CATEGORY_UNMAPPED_FIELD_REASONS`, `PRODUCT_UNMAPPED_FIELD_REASONS`, `SYSMON_UNMAPPED_FIELD_REASONS`). The
+    correlation checks (`_checked_udm_field`) add only the `UNMAPPED_FIELD_REASONS` reasons, not these per-rule ones.
 - `udm_field_schema.json`: the UDM field schema. `utils/get_field_schema_from_docs.py` generates it from Google's
   UDM field list page (`--html FILE` reads a saved copy, `--output FILE` writes elsewhere). It stops without
   writing anything when the page lacks the sections or tables it expects, and when an enumerated type's first row

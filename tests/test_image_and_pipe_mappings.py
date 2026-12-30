@@ -219,7 +219,6 @@ def test_an_image_load_rule_says_why_the_file_description_is_refused(field: str,
     [
         {"service": "system", "product": "windows"},
         {"category": "sysmon_error", "product": "windows"},
-        {**SYSMON, "category": "sysmon_error"},
         DRIVER_LOAD,
         {"category": "antivirus"},
         {**PROCESS, "category": "file_event"},
@@ -372,6 +371,11 @@ def test_each_row_applies_to_no_other_event(field: str):
             # secops_udm maps an image load's file.
             assert _convert(rule, pipeline=_both()) == (
                 f'metadata.product_event_type = "7" nocase AND {STARTED} = "a" nocase'
+            )
+        elif (field, event_id) == ("Description", 255):
+            # An error event has a row of its own.
+            assert _convert(rule, pipeline=_both()) == (
+                'metadata.product_event_type = "255" nocase AND security_result.description = "a" nocase'
             )
         else:
             with pytest.raises(

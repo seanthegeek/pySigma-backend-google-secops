@@ -39,6 +39,7 @@ from .event_types import (
     EventSource,
     add_front_groups,
     field_groups_for_event_types,
+    is_sysmon_rule,
     resolve_event_source,
 )
 from .field_types import INTEGER_MAXIMUMS
@@ -47,6 +48,7 @@ from .mappings import (
     CATEGORY_UNMAPPED_FIELD_REASONS,
     LOAD_UNMAPPED_FIELD_REASONS,
     PRODUCT_UNMAPPED_FIELD_REASONS,
+    SYSMON_UNMAPPED_FIELD_REASONS,
     dns_classes,
     dns_record_types,
     dns_response_codes,
@@ -546,12 +548,14 @@ class EnsureValidUDMFieldsTransformation(DetectionItemTransformation):
         # Image load and driver load rules say more about some of the fields they can't use (#108), and so do firewall
         # rules (#210), proxy and web server rules (#228, #229, #235, #236), rules with `category: network` and
         # `service: connection` (#236) and rules for the log sources in `PRODUCT_UNMAPPED_FIELD_REASONS` (#121, #122,
-        # #123, #129).
+        # #123, #129), and about fields of Sysmon's events in rules about events that Sysmon records (#236).
         source = getattr(rule, _EVENT_SOURCE_ATTRIBUTE, None)
         field_groups = source.field_groups if isinstance(source, EventSource) else ()
         is_load = isinstance(rule, SigmaRule) and rule.logsource.category in ("image_load", "driver_load")
         log_source = (rule.logsource.product, rule.logsource.service) if isinstance(rule, SigmaRule) else None
+        is_sysmon = isinstance(rule, SigmaRule) and is_sysmon_rule(rule, named=False)
         self._reasons = {
+            **(SYSMON_UNMAPPED_FIELD_REASONS if is_sysmon else {}),
             **(PRODUCT_UNMAPPED_FIELD_REASONS.get(log_source, {}) if log_source else {}),
             **{
                 field: reason

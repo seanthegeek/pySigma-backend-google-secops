@@ -4,12 +4,16 @@ The fields are written out here from version 2.1.0 of the taxonomy, sections "Fi
 2026-12-29):
 https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-appendix-taxonomy.md
 When a later version adds a field, add it here, and map it or give it a reason.
+
+The fields of Sysmon's events are written out too, by event ID, from the event descriptions of Sysmon's schema and
+Google's WINDOWS_SYSMON page. The header fields that every Windows log has are left out (#239).
 """
 
 import pytest
 
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
+from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.pipelines.secops.errors import InvalidUDMFieldError
 
@@ -99,4 +103,162 @@ def test_how_many_fields_the_taxonomy_has() -> None:
         "category: webserver": 21,
         "category: network, service: connection": 15,
         "category: network, service: dns": 16,
+    }
+
+
+# --- Sysmon's events ------------------------------------------------------------------------------------------------
+
+SYSMON_EVENTS: dict[int, str] = {
+    1: (
+        "RuleName UtcTime ProcessGuid ProcessId Image FileVersion Description Product Company "
+        "OriginalFileName CommandLine CurrentDirectory User LogonGuid LogonId TerminalSessionId "
+        "IntegrityLevel Hashes ParentProcessGuid ParentProcessId ParentImage ParentCommandLine ParentUser"
+    ),
+    2: ("RuleName UtcTime ProcessGuid ProcessId Image TargetFilename CreationUtcTime PreviousCreationUtcTime User"),
+    3: (
+        "RuleName UtcTime ProcessGuid ProcessId Image User Protocol Initiated SourceIsIpv6 SourceIp "
+        "SourceHostname SourcePort SourcePortName DestinationIsIpv6 DestinationIp DestinationHostname "
+        "DestinationPort DestinationPortName"
+    ),
+    4: "UtcTime State SchemaVersion",
+    5: "RuleName UtcTime ProcessGuid ProcessId Image User",
+    6: "RuleName UtcTime ImageLoaded Hashes Signed Signature SignatureStatus",
+    7: (
+        "RuleName UtcTime ProcessGuid ProcessId Image ImageLoaded FileVersion Description Product Company "
+        "OriginalFileName Hashes Signed Signature SignatureStatus User"
+    ),
+    8: (
+        "RuleName UtcTime SourceProcessGuid SourceProcessId SourceImage TargetProcessGuid TargetProcessId "
+        "TargetImage NewThreadId StartAddress StartModule StartFunction SourceUser TargetUser"
+    ),
+    9: "RuleName UtcTime ProcessGuid ProcessId Image Device User",
+    10: (
+        "RuleName UtcTime SourceProcessGUID SourceProcessId SourceThreadId SourceImage TargetProcessGUID "
+        "TargetProcessId TargetImage GrantedAccess CallTrace SourceUser TargetUser"
+    ),
+    11: "RuleName UtcTime ProcessGuid ProcessId Image TargetFilename CreationUtcTime User",
+    12: "RuleName EventType UtcTime ProcessGuid ProcessId Image TargetObject User",
+    13: "RuleName EventType UtcTime ProcessGuid ProcessId Image TargetObject Details User",
+    14: "RuleName EventType UtcTime ProcessGuid ProcessId Image TargetObject NewName User",
+    15: "RuleName UtcTime ProcessGuid ProcessId Image TargetFilename CreationUtcTime Hash Contents User",
+    16: "UtcTime Configuration ConfigurationFileHash User",
+    17: "RuleName EventType UtcTime ProcessGuid ProcessId PipeName Image User",
+    18: "RuleName EventType UtcTime ProcessGuid ProcessId PipeName Image User",
+    19: "RuleName EventType UtcTime Operation User EventNamespace Name Query",
+    20: "RuleName EventType UtcTime Operation User Name Type Destination",
+    21: "RuleName EventType UtcTime Operation User Consumer Filter",
+    22: "RuleName UtcTime ProcessGuid ProcessId QueryName QueryStatus QueryResults Image User",
+    23: "RuleName UtcTime ProcessGuid ProcessId User Image TargetFilename Hashes IsExecutable Archived",
+    24: "RuleName UtcTime ProcessGuid ProcessId Image Session ClientInfo Hashes Archived User",
+    25: "RuleName UtcTime ProcessGuid ProcessId Image Type User",
+    26: "RuleName UtcTime ProcessGuid ProcessId User Image TargetFilename Hashes IsExecutable",
+    27: "RuleName UtcTime ProcessGuid ProcessId User Image TargetFilename Hashes",
+    28: "RuleName UtcTime ProcessGuid ProcessId User Image TargetFilename Hashes IsExecutable",
+    29: "RuleName UtcTime ProcessGuid ProcessId User Image TargetFilename Hashes",
+    255: "UtcTime ID Description",
+}
+# The fields that are refused in a rule about that event, in secops_udm and secops_sysmon alike. Each has a reason.
+SYSMON_REFUSED: dict[int, str] = {
+    1: "UtcTime",
+    2: "UtcTime",
+    3: "UtcTime",
+    4: "UtcTime",
+    5: "UtcTime",
+    6: "UtcTime",
+    7: "UtcTime",
+    8: "UtcTime",
+    9: "UtcTime",
+    10: "UtcTime SourceProcessId SourceThreadId GrantedAccess",
+    11: "UtcTime",
+    12: "UtcTime",
+    13: "UtcTime",
+    14: "UtcTime",
+    15: "UtcTime Contents",
+    16: "UtcTime Configuration ConfigurationFileHash",
+    17: "UtcTime EventType",
+    18: "UtcTime EventType",
+    19: "UtcTime EventType",
+    20: "UtcTime EventType",
+    21: "UtcTime EventType",
+    22: "UtcTime QueryStatus",
+    23: "UtcTime",
+    24: "UtcTime Session ClientInfo User",
+    25: "UtcTime",
+    26: "UtcTime",
+    # Google's page covers events 1 to 26 and 255.
+    27: "UtcTime ProcessGuid TargetFilename",
+    28: "UtcTime ProcessGuid TargetFilename IsExecutable",
+    29: "UtcTime ProcessGuid TargetFilename",
+    255: "UtcTime",
+}
+# Values that the field's UDM type takes.
+SYSMON_VALUES = {
+    "EventType": "SetValue",
+    "Hash": "MD5=aa",
+    "Hashes": "MD5=aa",
+    "IntegrityLevel": "High",
+    "ProcessId": "1",
+    "Protocol": "tcp",
+    "SourcePort": "1",
+    "DestinationPort": "1",
+    "SourceIp": "10.0.0.1",
+    "DestinationIp": "10.0.0.1",
+}
+
+
+@pytest.mark.parametrize(
+    ("event", "field"), [(event, field) for event, fields in SYSMON_EVENTS.items() for field in fields.split()]
+)
+def test_a_sysmon_field(event: int, field: str) -> None:
+    """In a rule about its event, the field is mapped, or refused with a reason."""
+    value = SYSMON_VALUES.get(field, "a")
+    rule = (
+        "title: t\nlogsource: {product: windows, service: sysmon}\n"
+        f"detection:\n  sel: {{EventID: {event}, {field}: {value}}}\n  condition: sel\n"
+    )
+    backend = SecOpsBackend(secops_udm_pipeline(prepend_metadata=False))
+    if field in SYSMON_REFUSED[event].split():
+        with pytest.raises((InvalidUDMFieldError, SigmaFeatureNotSupportedByBackendError)) as error:
+            backend.convert(SigmaCollection.from_yaml(rule))
+        if isinstance(error.value, InvalidUDMFieldError):
+            assert error.value.message.startswith(f"{_plain_message(field)}: ")
+        else:
+            assert str(error.value).startswith(f"{field} can't be used in a condition: ")
+    else:
+        assert backend.convert(SigmaCollection.from_yaml(rule))
+
+
+def test_how_many_sysmon_fields() -> None:
+    """The number of fields of each event, so that none is lost here by mistake."""
+    assert {event: len(fields.split()) for event, fields in SYSMON_EVENTS.items()} == {
+        1: 23,
+        2: 9,
+        3: 18,
+        4: 3,
+        5: 6,
+        6: 7,
+        7: 16,
+        8: 14,
+        9: 7,
+        10: 13,
+        11: 8,
+        12: 8,
+        13: 9,
+        14: 9,
+        15: 10,
+        16: 4,
+        17: 8,
+        18: 8,
+        19: 8,
+        20: 8,
+        21: 7,
+        22: 9,
+        23: 10,
+        24: 10,
+        25: 7,
+        26: 9,
+        27: 8,
+        28: 9,
+        29: 8,
+        255: 3,
     }

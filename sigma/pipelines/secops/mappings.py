@@ -36,6 +36,91 @@ GRANTED_ACCESS_REASON = (
     "secops_udm (and before secops_sysmon, if you use it)"
 )
 
+
+def _sysmon_not_stored_reason(field: str, why: str) -> str:
+    return (
+        f"{why}. If another program recorded the events, write the UDM field its parser fills in the rule, or map "
+        f"{field} to it in a processing pipeline of your own that runs before secops_udm"
+    )
+
+
+def _sysmon_reasons() -> dict[str, str]:
+    guid = "principal.process.product_specific_process_id or target.process.product_specific_process_id"
+    rows = {
+        "RuleName": ("security_result.rule_name", None),
+        "SourceUser": ("principal.user.userid", None),
+        "TargetUser": ("target.user.userid", None),
+        "SourcePortName": ('additional.fields["SourcePortName"]', None),
+        "DestinationPortName": ('additional.fields["DestinationPortName"]', None),
+        "SourceIsIpv6": ('additional.fields["SourceIsIpv6"]', None),
+        "DestinationIsIpv6": ('additional.fields["DestinationIsIpv6"]', None),
+        "SchemaVersion": ('additional.fields["SchemaVersion"]', None),
+        "NewThreadId": ('additional.fields["NewThreadId"]', None),
+        "ProcessGuid": (guid, "events 1 to 3, 5, 7, 9, 11 to 15, 17, 18 and 22 to 26"),
+        "ParentProcessGuid": ("principal.process.product_specific_process_id", "process creations (EventID 1)"),
+        "SourceProcessGuid": ("principal.process.product_specific_process_id", "remote threads (EventID 8)"),
+        "SourceProcessGUID": ("principal.process.product_specific_process_id", "process access (EventID 10)"),
+        "TargetProcessGuid": ("target.process.product_specific_process_id", "remote threads (EventID 8)"),
+        "TargetProcessGUID": ("target.process.product_specific_process_id", "process access (EventID 10)"),
+        "SourceProcessId": ("principal.process.pid", "remote threads (EventID 8)"),
+        "TargetProcessId": ("target.process.pid", "remote threads and process access (EventIDs 8 and 10)"),
+        "TargetFilename": ("target.file.full_path", "file events (EventIDs 2, 11, 15, 23 and 26)"),
+        "Hash": ("target.process.file and its hash fields", "events 1, 6, 7, 15, 16, 23, 24 and 26"),
+        "CreationUtcTime": (
+            'target.resource.attribute.labels["CreationUtcTime"] or target.resource.name',
+            "events 2, 11 and 15",
+        ),
+        "PreviousCreationUtcTime": (
+            'target.resource.attribute.labels["PreviousCreationUtcTime"]',
+            "file time changes (EventID 2)",
+        ),
+        "Archived": ('target.resource.attribute.labels["Archived"]', "events 23 and 24"),
+        "IsExecutable": ('target.resource.attribute.labels["IsExecutable"]', "events 23 and 26"),
+        "State": ("target.resource.name", "service state changes (EventID 4)"),
+        "Device": ("target.file.full_path", "raw disk reads (EventID 9)"),
+        "EventNamespace": ("target.file.full_path", "WMI filters (EventID 19)"),
+        "Name": ('target.application or target.resource.attribute.labels["Name"]', "WMI events 19 and 20"),
+        "Query": ("target.resource.name", "WMI filters (EventID 19)"),
+        "Type": (
+            'target.resource.attribute.labels["Type"] or additional.fields["Type"]',
+            "WMI consumers and process tampering (EventIDs 20 and 25)",
+        ),
+        "Destination": ("target.resource.name", "WMI consumers (EventID 20)"),
+        "Consumer": ('target.resource.attribute.labels["Consumer"]', "WMI bindings (EventID 21)"),
+        "Filter": ("target.resource.name", "WMI bindings (EventID 21)"),
+        "Operation": ('target.resource.attribute.labels["Operation"]', "WMI events (EventIDs 19 to 21)"),
+        "ID": ("security_result.summary", "errors (EventID 255)"),
+    }
+    reasons = {field: _sysmon_only_reason(field, udm, events) for field, (udm, events) in rows.items()}
+    # secops_udm maps these in rules that have other field mappings.
+    for field in ("ProcessGuid", "ParentProcessGuid", "TargetFilename"):
+        reasons[field] = reasons[field].replace("maps it to no field", "maps it to no field in this rule")
+    not_on_page = "Google's page for its Sysmon parser doesn't say where it stores this field"
+    split = "Google's parser for Sysmon splits it between other fields, or stores it in different places"
+    reasons.update(
+        (field, _sysmon_not_stored_reason(field, why))
+        for field, why in (
+            ("ClientInfo", split),
+            ("Configuration", split),
+            ("ConfigurationFileHash", split),
+            ("Contents", not_on_page),
+            ("Session", not_on_page),
+            ("SourceThreadId", not_on_page),
+            (
+                "EventType",
+                "secops_udm converts EventType only in rules about registry events, and Google's page for its Sysmon "
+                "parser has no field for it",
+            ),
+        )
+    )
+    return reasons
+
+
+# Why a field is left unmapped in a rule about events that Sysmon records (`is_sysmon_rule`), for names too common to
+# have a reason in every rule, such as Name and Type (#236). `sysmon.py` maps these fields for the events its rows name.
+SYSMON_UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(_sysmon_reasons())
+
+
 # Description, Product and Company in an image load rule, where they are left unmapped (#108). The secops_udm pipeline
 # maps them in process creation rules only, so other rules get the plain message.
 IMAGE_LOAD_UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
@@ -378,10 +463,11 @@ CATEGORY_UNMAPPED_FIELD_REASONS: Mapping[str, Mapping[str, str]] = MappingProxyT
 # `properties.AdditionalFields.ProcessCurrentWorkingDirectory` to
 # `additional.fields[ProcessCurrentWorkingDirectory]`.
 #
-# LogonId, LogonGuid and TerminalSessionId (#236): the WINDOWS_SYSMON page (read 2026-12-29) has "LogonId |
-# principal.network.session_id", "LogonGuid | additional.fields[LogonGuid]" and "TerminalSessionId |
-# additional.fields[TerminalSessionId]". The Microsoft Defender for Endpoint page puts `properties.LogonId` in
-# `network.session_id`. The mapping of LogonGuid in the field group `authentication` comes first.
+# LogonId, LogonGuid and TerminalSessionId (#236, mapped for Sysmon's events by `sysmon.py`): the WINDOWS_SYSMON page
+# (read 2026-12-29) has "LogonId | principal.network.session_id", "LogonGuid | additional.fields[LogonGuid]" and
+# "TerminalSessionId | additional.fields[TerminalSessionId]". The Microsoft Defender for Endpoint page puts
+# `properties.LogonId` in `network.session_id`. The mapping of LogonGuid in the field group `authentication` comes
+# first.
 UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
     {
         "CurrentDirectory": (
