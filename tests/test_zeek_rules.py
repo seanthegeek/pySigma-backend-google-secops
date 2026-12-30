@@ -171,7 +171,7 @@ def test_a_rule_for_no_kind_of_zeek_log_can_be_a_flow_log_or_firewall_rule(
 
 @pytest.mark.parametrize("output_format", FORMATS)
 def test_a_rule_for_a_kind_of_log_isnt_a_firewall_rule(output_format: str):
-    """It has no event types and no mappings from `category: firewall`."""
+    """It has no event types, and not the mappings of the `firewall` group, such as the one of `action`."""
     logsource = {"product": "zeek", "service": "conn", "category": "firewall"}
     rule = {**_rule(None, {"id.resp_p": 80}), "logsource": logsource}
     assert _convert(rule, output_format) == _expected(output_format, LOG, _kind("conn"), "target.port = 80")
