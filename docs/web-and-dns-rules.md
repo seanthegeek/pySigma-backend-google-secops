@@ -43,7 +43,8 @@ Sigma field to it in a [pipeline of your own](custom-pipelines.md) that runs bef
 
 SecOps has one field for the URL, `target.url`. Depending on the product, it holds a full URL
 (`https://example.com/a?b=1`), a URL without the scheme (`example.com/a?b=1`) or only the path and the query string
-(`/a?b=1`). So a condition on the URL or a part of it becomes a pattern that finds all three:
+(`/a?b=1`). So a condition on a path, a query string or a file extension becomes a pattern that finds it in all three.
+The list below the table says which conditions are looked for as they are written instead.
 
 | In the rule | What the query looks for | Query (`prepend_metadata=False`) |
 | --- | --- | --- |
@@ -56,20 +57,25 @@ SecOps has one field for the URL, `target.url`. Depending on the product, it hol
 | `c-uri-extension: [exe, dll]` | a path that ends in `.exe` or `.dll` | `target.url = /^([a-z]+:\/\/)?([^\/?]*[^\/?:])?\/[^?]*\.(exe\|dll)(\?.*)?$/ nocase` |
 | `cs-uri-query\|contains: cmd=` | the text anywhere in the URL | `target.url = /cmd=/ nocase` |
 
-- **A value that starts with `/`** on `c-uri`, `cs-uri`, `c-uri-query` or `cs-uri-query` is read as a path, because web
-  server rules often write one in `cs-uri-query`. On the two query fields, any other value is what follows the `?`.
-- **These are looked for in the whole URL, as they are written:** `|contains`, `|re` on any field but
-  `c-uri-extension`, `|endswith` on the URL and query fields, and a value on `c-uri` or `cs-uri` that doesn't start with
-  `/`.
+- **These are looked for in the whole URL, as they are written:** on every field but `c-uri-extension`, `|contains` and
+  `|re`; on `c-uri`, `cs-uri`, `c-uri-query` and `cs-uri-query`, also `|endswith`; and on `c-uri` and `cs-uri`, also a
+  value that doesn't start with `/`.
+- **Any other value that starts with `/`** on `c-uri`, `cs-uri`, `c-uri-query` or `cs-uri-query` is read as a path,
+  because web server rules often write one in `cs-uri-query`. On the two query fields, one that starts with anything
+  else is what follows the `?`.
+- **On `c-uri-extension`, text is looked for only in the extension,** also with `|contains`, `|startswith` or
+  `|endswith`, and `|re` is an error.
 - **`null`, an empty string, `|exists` and `*` alone** ask whether the URL has a query string on `c-uri-query` and
   `cs-uri-query`. On the other URL fields they ask whether `target.url` is set.
 - **A value that can't be read this way is an error**, for example a `cs-uri-stem` that has to start with something
   other than `/`, or a `c-uri-extension` with a dot in front.
-- **A rule with one of these patterns can't be saved** with `to_dict()` after it was converted: pySigma then gives an
-  error.
-- **A rule for [Zeek's HTTP log](products.md#zeek)** has the same patterns for `uri` and `c-uri`.
+- **A rule with a condition that became one of these patterns can't be saved** with `to_dict()` after it was converted:
+  pySigma then gives an error. Conditions that are looked for as they are written don't prevent it.
 - **In a correlation rule**, `c-uri` and `cs-uri` can be used to group by or to count, as `target.url`. The fields for a
-  part of the URL are an error there.
+  part of the URL are an error there. They are also an error on either side of
+  [`|fieldref`](usage.md#comparing-two-fields).
+- **In a rule for [Zeek's HTTP log](products.md#zeek)**, `uri` and `c-uri` are read as `c-uri` is here, also in a
+  correlation rule and with `|fieldref`. The other URL fields are an error there.
 
 ## Limits
 
@@ -78,11 +84,12 @@ SecOps has one field for the URL, `target.url`. Depending on the product, it hol
   can't log the path, so a rule that asks for one finds nothing there.
 - **Proxy rules don't find all web traffic.** They search `NETWORK_HTTP` events, and Google's parsers give URL logs of
   [Palo Alto Networks firewalls](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/pan-firewall)
-  and events of
+  the type `NETWORK_CONNECTION`, and events of
   [Symantec Web Security Service](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/symantec-wss)
-  the type `NETWORK_CONNECTION`. To find those too, give the rule its own
-  [`event_types`](event-types.md#how-the-filter-is-chosen): `event_types: [NETWORK_HTTP, NETWORK_CONNECTION]`. Don't do
-  that with a rule that looks for a missing value, such as SigmaHQ's `proxy_ua_empty.yml`, which looks for an empty
+  `NETWORK_CONNECTION`, `STATUS_UPDATE` or `NETWORK_UNCATEGORIZED`. To find the `NETWORK_CONNECTION` events too, give
+  the rule its own [`event_types`](event-types.md#how-the-filter-is-chosen):
+  `event_types: [NETWORK_HTTP, NETWORK_CONNECTION]`. That still misses Symantec's events of the other two types. Don't
+  do it with a rule that looks for a missing value, such as SigmaHQ's `proxy_ua_empty.yml`, which looks for an empty
   user agent: it would match nearly every network connection.
 - **Access logs that don't name the server are probably missed.** Google's parsers for
   [Apache](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/apache) and
@@ -91,14 +98,27 @@ SecOps has one field for the URL, `target.url`. Depending on the product, it hol
   [Apache's documentation](https://httpd.apache.org/docs/2.4/logs.html) and
   [nginx's `combined` format](https://nginx.org/en/docs/http/ngx_http_log_module.html) don't have the server's name or
   address.
+- **Web server rules can miss Tomcat events.** Google's
+  [page for Tomcat](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/tomcat) says that the event
+  type is always `USER_UNCATEGORIZED`. The parser's
+  [change log](https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/tomcat-changelog) says that it is
+  `NETWORK_HTTP` for an event with the client, the server and the HTTP method. To find both, give the rule its own
+  `event_types: [NETWORK_HTTP, NETWORK_CONNECTION, USER_UNCATEGORIZED]`. With `USER_UNCATEGORIZED` alone, the web
+  server fields aren't mapped. A condition on the URL probably finds nothing either way, because the parser stores it
+  elsewhere, as the list below says.
 - **A rule that needs the URL to start with `http`** misses events whose URL is stored without the scheme.
 - **Some parsers store a field elsewhere:**
   - [Netskope](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/netskope-webproxy) keeps
     `cs-host` in `additional.fields`;
   - [Blue Coat](https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/bluecoat-webproxy-changelog) stores
     a host that is an IP address in `target.ip`;
-  - [Tomcat](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/tomcat) keeps the query string in
-    `additional.fields`;
+  - [IIS](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/iis): Google's page says that `c-ip`
+    is stored in `observer.ip` and `intermediary.ip`. The parser's
+    [change log](https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/iis-changelog) says that it is in
+    `principal.ip` when the log has no `X-Forwarded-For` address, and in `intermediary.ip` when it has one, which is
+    then in `principal.ip`;
+  - [Tomcat](https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/tomcat-changelog) stores the path in
+    `target.file.full_path` and the query string in `additional.fields`;
   - [Corelight](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/corelight) and
     [Akamai](https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/akamai-dns-changelog) store DNS answers
     in `network.dns.answers.name`, and a rule's `answer` is `network.dns.answers.data`.

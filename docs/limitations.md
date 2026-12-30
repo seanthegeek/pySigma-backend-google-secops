@@ -161,7 +161,9 @@ can't work around them.
   [`|fieldref`](usage.md#comparing-two-fields) when either field:
   - doesn't hold text, such as a number, an enum, a boolean or a time;
   - is a [grouped field](grouped-fields.md), such as `hash` or `user`, which stands for several fields;
-  - can hold several values in one event, such as `target.ip`.
+  - can hold several values in one event, such as `target.ip`;
+  - is only a part of the URL in a proxy or web server rule, such as `cs-uri-query` or `cs-uri-stem`, because SecOps
+    stores the [whole URL](web-and-dns-rules.md#conditions-on-the-url) in one field.
 
   It also refuses `|fieldref` together with `|contains`, `|startswith` or `|endswith`, or with `|windash` or
   `|base64offset`.

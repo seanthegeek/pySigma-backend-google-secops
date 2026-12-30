@@ -7,13 +7,15 @@ from typing import Any
 
 import pytest
 
+from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
-from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaTransformationError
-from sigma.pipelines.secops import event_types
+from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaTransformationError, SigmaValueError
+from sigma.pipelines.secops import event_types, secops_udm_pipeline
 from sigma.pipelines.secops.errors import InvalidUDMFieldError
 from sigma.pipelines.secops.postprocessing import YaraLPostprocessingTransformation
-from sigma.processing.pipeline import ProcessingPipeline, QueryPostprocessingItem
+from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline, QueryPostprocessingItem
 from sigma.processing.postprocessing import ReplaceQueryTransformation
+from sigma.processing.transformations import QueryExpressionPlaceholderTransformation
 from sigma.rule import SigmaRule
 from tests.correlation_helpers import (
     NETWORK,
@@ -233,6 +235,43 @@ HOST = r"^([a-z]+:\/\/)?[^\/?]*"
 def test_the_uri(field: str, modifier: str, value: Any, written: str, output_format: str):
     converted = _convert(_rule("http", {field + modifier: value}), output_format)
     assert converted == _expected(output_format, LOG, _kind("http"), f"target.url = {written}")
+
+
+@pytest.mark.parametrize("field", ["uri", "c-uri"])
+def test_the_uri_is_the_whole_url_in_a_comparison_and_a_lookup(field: str):
+    compared = _convert(_rule("http", {f"{field}|fieldref": "target.hostname"}), prepend_metadata=False)
+    assert compared == '(target.url = target.hostname nocase AND target.url != "")'
+
+    def lookup() -> ProcessingPipeline:
+        step = QueryExpressionPlaceholderTransformation(expression="{field} in %{id}")
+        return ProcessingPipeline([ProcessingItem(step)])
+
+    rules = SigmaCollection.from_dicts([_rule("http", {f"{field}|expand": "%urls%"})])
+    before = lookup() + secops_udm_pipeline(prepend_metadata=False)
+    assert SecOpsBackend(before).convert(rules) == ["target.url in %urls"]
+
+    rules = SigmaCollection.from_dicts([_rule("http", {f"{field}|expand": "%urls%"})])
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
+        new_backend(lookup()).convert(rules)
+    assert str(error.value).startswith(
+        f"{field} can't be converted: Google's parsers store the whole URL in target.url, and where the value '%urls%' "
+        "is looked for depends on the text of its placeholder"
+    )
+
+
+@pytest.mark.parametrize("field", ["uri", "c-uri"])
+def test_a_rule_with_a_uri_that_follows_the_host_cannot_be_saved(field: str):
+    rule = SigmaRule.from_dict(_rule("http", {field: "/a"}))
+    assert new_backend(prepend_metadata=False).convert_rule(rule) == [rf"target.url = /{HOST}\/a$/ nocase"]
+    with pytest.raises(SigmaValueError):
+        rule.to_dict()
+
+
+@pytest.mark.parametrize("field", ["cs-uri", "c-uri-stem", "cs-uri-query", "c-uri-extension", "cs-cookie"])
+def test_the_other_url_fields_of_web_rules_are_an_error(field: str):
+    with pytest.raises(InvalidUDMFieldError) as error:
+        _convert(_rule("http", {field: "/a"}))
+    assert str(error.value) == f"Field '{field}' isn't a UDM field, and the secops_udm pipeline didn't map it to one"
 
 
 def test_random_conditions_on_the_uri_find_what_the_rule_asks_for():

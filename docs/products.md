@@ -267,7 +267,10 @@ without the key. The keys in the table are Zeek's names of the fields, checked o
   exact value or one with `|startswith` that starts with `/` is looked for after the host, as `c-uri` is in a
   [proxy rule](web-and-dns-rules.md#conditions-on-the-url). Any other text is looked for in the whole URL, so
   `uri|contains: webdav` also finds a host name with `webdav` in it.
-- **In a correlation rule**, `uri` as a field to group by or to count stands for the host and the URI together.
+- **`uri` stands for the host and the URI together** as a field to group by or to count in a correlation rule, in a
+  comparison with another field (`|fieldref`) and in a [list lookup](data-tables.md#which-lookup-to-write).
+- **A rule with a `uri` or `c-uri` value that is looked for after the host can't be saved** with `to_dict()` after it
+  was converted: pySigma then gives an error.
 - **Some `smb_files` events have no `target.file.full_path`** (checked on real events; the cause isn't known). A rule
   that looks for text in `path`, such as SigmaHQ's `zeek_smb_converted_win_susp_psexec`, doesn't find them.
 - **`rejected` is stored as text.** `rejected: true` and `rejected: 'true'` give the same query.

@@ -573,12 +573,15 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             "dst_ip": "target.ip",
         },
         # The pages, read as for `dns`:
-        #   iis: "cs-uri-stem | target.url", "cs-uri-query | target.url", with the note "Concatenated with cs-uri-stem
-        #   and mapped to target.url .", "cs-method | network.http.method", "sc-status | network.http.response_code",
-        #   "cs ( User-Agent ) | network.http.user_agent , network.http.parsed_user_agent", "cs ( Referer ) |
-        #   network.http.referral_url", "cs-username (user part) | principal.user.userid", "c_ip | principal.ip ,
-        #   principal.asset.ip | If xff_ip is present: intermediary.ip", "s-ip | target.ip , target.asset.ip" and
-        #   "s-port | target.port"
+        #   iis: "cs-uri-stem | target.url", "cs-uri-query | target.url", which the page's list of changed mappings
+        #   explains as "Concatenated with cs-uri-stem and mapped to target.url .", "cs-method | network.http.method",
+        #   "sc-status | network.http.response_code", "cs ( User-Agent ) | network.http.user_agent ,
+        #   network.http.parsed_user_agent", "cs ( Referer ) | network.http.referral_url", "cs-username (user part) |
+        #   principal.user.userid", "s-ip | target.ip , target.asset.ip" and "s-port | target.port". The client's
+        #   address is an exception: "c-ip | observer.ip , intermediary.ip" and "xff_ip | principal.ip ,
+        #   principal.asset.ip". The change log puts it in principal.ip when there is no X-Forwarded-For address: "If
+        #   principal_xff_ips is not present, then mapped principal_or_intermediary_ip to principal.ip" (2024-02-18),
+        #   and in intermediary.ip when there is one.
         #   apache: "method | network.http.method", "status | network.http.response_code", "useragent |
         #   network.http.user_agent", "referer | network.http.referral_url" and "user | principal.user.userid"
         #   cloudflare: "ClientRequestURI | read_only_udm.target.url | The value is taken from the ClientRequestURI

@@ -4,7 +4,8 @@ pySigma keeps much of a correlation rule as the rule file gave it, and its pipel
 and condition fields of the rule object as if the correlation rule had events of its own. So the backend reads the rule
 once, before that pass, with checked_correlation(), and builds the YARA-L rule only from the result, an immutable
 CorrelationInput. Everything the backend can't write is refused here or, when it depends on the fields' UDM names, by
-grouping_field(), check_comparable() and counted_field().
+grouping_field(), check_comparable() and counted_field(). One kind of field is refused before those, by
+SecOpsBackend._names_from_pipeline(): one that is only a part of the URL in a proxy or web server rule.
 
 The specification quoted in the comments is
 https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-correlation-rules-specification.md.

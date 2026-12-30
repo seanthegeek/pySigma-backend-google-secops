@@ -721,10 +721,13 @@ by AttackIQ as `pysigma-backend-secops`.
   service and product names were looked up in one merged table, so a product named `dns` or a service named
   `process_creation` got a type and field mappings
   ([#51](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/51)). Now the three are looked up
-  separately. `dns`, `firewall`, `proxy` and `webserver` are categories, as in the Sigma taxonomy's "Other" table,
-  with their 1.0.0 types and mappings; `firewall`, `proxy` and `webserver` no longer give a type or mappings as
-  services, and `dns` still does. In a Zeek rule, `service: dns` gives mappings but no event type (see the Zeek entry
-  under Added). `service: apache` and
+  separately. `dns`, `firewall`, `proxy` and `webserver` are categories, as in the Sigma taxonomy's "Other" table;
+  the entries for [#210](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/210),
+  [#227](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/227),
+  [#228](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/228) and
+  [#229](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/229) describe their types and mappings.
+  `firewall`, `proxy` and `webserver` no longer give a type or mappings as services, and `dns` still does. In a Zeek
+  rule, `service: dns` gives mappings but no event type (see the Zeek entry under Added). `service: apache` and
   `service: nginx`, which got `NETWORK_HTTP` only through the product table, keep it as service entries. `wmi` gets no
   filter from its service and keeps the process field mappings. Its event IDs are typed with the other Windows channels'
   (see the Windows channels entry above).
@@ -842,12 +845,12 @@ by AttackIQ as `pysigma-backend-secops`.
   `action: deny` and `blocked: true` look for `BLOCK` or `FAIL`. An `action` that isn't a known word is searched for in
   `security_result.action_details`. `username` is an error that says why. See
   [Firewall rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md#firewall-rules).
-- Rules with `category: dns`, `proxy` or `webserver` convert whichever product recorded the events
+- The fields of rules with `category: dns`, `proxy` or `webserver` are mapped
   ([#227](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/227),
   [#228](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/228),
   [#229](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/229)). 1.0.0 had no mapping for most
-  of their fields. SecOps has one field for the URL, so a condition on a path, a query string or a file extension
-  becomes a pattern that finds it in `target.url`, whether that holds a full URL, one without the scheme or only the
+  of their fields. SecOps has one field for the URL, so most conditions on a path, a query string or a file extension
+  become a pattern that finds it in `target.url`, whether that holds a full URL, one without the scheme or only the
   path: `c-uri: /a.php` is `target.url = /^([a-z]+:\/\/)?[^\/?]*\/a\.php$/ nocase`. Web server rules search
   `NETWORK_CONNECTION` events as well as `NETWORK_HTTP`. `cs-cookie`, `cs-version` and `cs-content-type`, and `cs-host`
   in web server rules, are errors that say why. See
@@ -899,10 +902,12 @@ by AttackIQ as `pysigma-backend-secops`.
   ([#195](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/195)). Anywhere else on such a field, and
   with any other text, `not` in front of a lookup is an error. See
   [Data table and reference list lookups](docs/data-tables.md).
-- The backend option `prepend_metadata`, so sigma-cli can leave out the `metadata.event_type` filter and the
-  `metadata.log_type` condition with `-O prepend_metadata=false`. It wins over the argument of `secops_udm_pipeline()`
+- The backend option `prepend_metadata`, so sigma-cli can leave out the `metadata.event_type` filter, the
+  `metadata.log_type` condition and the condition on the kind of Zeek log with `-O prepend_metadata=false`. It wins over
+  the argument of `secops_udm_pipeline()`
   ([#117](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/117),
-  [#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)).
+  [#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114),
+  [#129](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/129)).
 - Sigma correlation rules convert to YARA-L rules with a `match:` section
   ([#97](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/97)): `event_count`, `value_count`,
   `value_sum`, `value_avg`, `value_median`, `temporal` and `temporal_ordered`. A temporal condition can need every
@@ -910,22 +915,24 @@ by AttackIQ as `pysigma-backend-secops`.
   `a and not b`: no `b` within the timespan after `a`, or before it, as the order of the rules says
   ([#173](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/173)). `value_percentile`, `not` in
   `temporal`, "at least 2 of 3", `or` between anything but rule names, correlations of correlations,
-  group-by fields that stand for several UDM fields (such as `ComputerName`), more than 20 group-by entries, processing
-  pipelines that rearrange a rule's `fields` or refuse unknown names, and the `default` format are refused.
+  group-by fields that stand for several UDM fields (such as `ComputerName`) or for a part of the URL (such as
+  `cs-uri-stem`), more than 20 group-by entries, processing pipelines that rearrange a rule's `fields` or refuse unknown
+  names, and the `default` format are refused.
   See [Correlation rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/correlation-rules.md).
 - Map fields with a key, such as `additional.fields["key"]` and `target.labels["key"]`, can be used in rules,
   correlation rules and your own pipelines, in both formats
   ([#111](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/111)). They are written as text fields
-  that hold one value. Of the package's own mappings, only those for Sysmon use them. See
+  that hold one value. Of the package's own mappings, those for Sysmon and for some
+  [products](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/products.md) use them. See
   [Map fields](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/map-fields.md).
 - `|fieldref`, which compares two fields of one event, converts in both formats
   ([#118](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/118)). `User|fieldref: ParentUser`
   in a `process_creation` rule is
   `(target.user.userid = principal.user.userid nocase AND target.user.userid != "")`, and `not` and `|neq` also find
   events where either field isn't set. Fields that don't hold text, grouped fields, fields that can hold several values,
-  two Sigma fields that map to one UDM field (such as `ParentImage` and `ParentProcessImage` in a `process_creation`
-  rule), and
-  `|contains`, `|startswith`, `|endswith`, `|windash` and `|base64offset` with `|fieldref` are refused. See
+  fields for a part of the URL (such as `cs-uri-stem`), two Sigma fields that map to one UDM field (such as
+  `ParentImage` and `ParentProcessImage` in a `process_creation` rule), and `|contains`, `|startswith`, `|endswith`,
+  `|windash` and `|base64offset` with `|fieldref` are refused. See
   [Usage](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/usage.md#comparing-two-fields).
 - YARA-L rules have an `outcome:` section between `events:` and `condition:`
   ([#116](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/116)). It holds `$risk_score`, from

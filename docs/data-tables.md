@@ -70,6 +70,12 @@ describes these forms:
 The first two can end in `nocase`, which ignores letter case; the page documents it for string and regular expression
 lists. Sigma compares text without regard to letter case, so the example above has it.
 
+In a proxy or web server rule, a lookup on `c-uri` or `cs-uri` compares the whole URL with the list. So does one on
+`uri` or `c-uri` in a rule for [Zeek's HTTP log](products.md#zeek), where the URL is the host and the URI together. The
+pipeline that fills in the placeholder must then run before `secops_udm`, so give it a `priority` below 20. After it,
+the placeholder is an error. In proxy and web server rules, a lookup on a field for a
+[part of the URL](web-and-dns-rules.md#conditions-on-the-url), such as `cs-uri-stem`, is always an error.
+
 ## Lookups under `not`
 
 The backend writes a positive lookup exactly as your pipeline gives it. Under `not`, it writes only the three forms

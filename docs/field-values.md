@@ -1,6 +1,8 @@
 # Field values
 
-How the backend converts the values of particular Sigma fields, one `##` section per field.
+How the backend converts the values of particular Sigma fields, one `##` section per field. The conditions on the
+URL fields of proxy and web server rules, and of rules for [Zeek's HTTP log](products.md#zeek), are on
+[DNS, proxy and web server rules](web-and-dns-rules.md#conditions-on-the-url).
 
 ## Sysmon `EventType` values
 
