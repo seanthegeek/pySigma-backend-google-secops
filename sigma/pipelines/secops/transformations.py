@@ -653,10 +653,10 @@ class SetRuleEventSourceTransformation(PreprocessingTransformation):
             setattr(rule, _OWN_EVENT_TYPES_ATTRIBUTE, own_value)
         if own_value is not None:
             event_types = self._validated_event_types(own_value)
-            # The field groups come from the types themselves, the alphabetically first type's winning (#3). A
-            # registry rename, image load or process creation rule gets its group in front, and so does a rule that
-            # names a product with a group. On a second pass the rule's fields are already renamed, so the group of a
-            # registry rename or image load rule can be missing then, with nothing left for it to map.
+            # The field groups come from the types themselves, the alphabetically first type's winning (#3).
+            # `add_front_groups` then puts the groups that some rules get in front of them. On a second pass the rule's
+            # fields are already renamed, so the group of a registry rename or image load rule can be missing then,
+            # with nothing left for it to map.
             field_groups = field_groups_for_event_types(event_types)
             if isinstance(rule, SigmaRule):
                 field_groups = add_front_groups(rule, field_groups)

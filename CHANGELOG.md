@@ -725,8 +725,9 @@ by AttackIQ as `pysigma-backend-secops`.
   separately. `dns`, `firewall`, `proxy` and `webserver` are categories, as in the Sigma taxonomy's "Other" table;
   the entries for [#210](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/210),
   [#227](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/227),
-  [#228](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/228) and
-  [#229](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/229) describe their types and mappings.
+  [#228](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/228),
+  [#229](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/229) and
+  [#232](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/232) describe their types and mappings.
   `firewall`, `proxy` and `webserver` no longer give a type or mappings as services, and `dns` still does. In a Zeek
   rule, `service: dns` gives mappings but no event type (see the Zeek entry under Added). `service: apache` and
   `service: nginx`, which got `NETWORK_HTTP` only through the product table, keep it as service entries. `wmi` gets no
@@ -864,6 +865,12 @@ by AttackIQ as `pysigma-backend-secops`.
   These rules get no event type filter, unless they set their own `event_types`. For the fields `Z`,
   `client_header_names` and `request_body_len`, the error says why they aren't mapped. See
   [Products](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/products.md#zeek).
+- Network flow logs are searched
+  ([#232](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/232)). Rules with `category: firewall` and
+  rules with `service: netflow` search `NETWORK_CONNECTION` and `NETWORK_FLOW` events. In a `service: netflow` rule,
+  `source.ip`, `source.port`, `destination.ip` and `destination.port` are mapped, unless the rule names a product with
+  mappings of its own. See
+  [Network flow logs](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md#network-flow-logs).
 - Image load, driver load, process access, remote thread and file description fields convert
   ([#108](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/108)). 1.0.0 had no mapping for them.
   With `secops_udm` alone, `ImageLoaded`, `SourceImage` and `TargetImage` are mapped, and `Description`, `Product` and

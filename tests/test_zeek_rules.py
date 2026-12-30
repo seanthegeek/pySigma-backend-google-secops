@@ -153,6 +153,32 @@ def test_other_zeek_logs_have_no_conditions_and_no_mappings(service: str | None,
     assert str(error.value) == f"Field '{field}' isn't a UDM field, and the secops_udm pipeline didn't map it to one"
 
 
+@pytest.mark.parametrize(
+    ("logsource", "selection", "query"),
+    [
+        ({"service": "netflow"}, {"destination.port": 80}, "target.port = 80"),
+        ({"category": "firewall"}, {"dst_port": 80}, "target.port = 80"),
+    ],
+)
+def test_a_rule_for_no_kind_of_zeek_log_can_be_a_flow_log_or_firewall_rule(
+    logsource: dict[str, str], selection: dict[str, Any], query: str
+):
+    """#232 and #210: such a rule has no condition on Zeek's logs."""
+    rule = {**_rule(None, selection), "logsource": {"product": "zeek", **logsource}}
+    types = '(metadata.event_type = "NETWORK_CONNECTION" OR metadata.event_type = "NETWORK_FLOW")'
+    assert _convert(rule) == f"{types} AND {query}"
+
+
+@pytest.mark.parametrize("output_format", FORMATS)
+def test_a_rule_for_a_kind_of_log_isnt_a_firewall_rule(output_format: str):
+    """It has no event types and no mappings from `category: firewall`."""
+    logsource = {"product": "zeek", "service": "conn", "category": "firewall"}
+    rule = {**_rule(None, {"id.resp_p": 80}), "logsource": logsource}
+    assert _convert(rule, output_format) == _expected(output_format, LOG, _kind("conn"), "target.port = 80")
+    with pytest.raises(InvalidUDMFieldError, match="Field 'action' isn't a UDM field"):
+        _convert({**_rule(None, {"action": "deny"}), "logsource": logsource}, output_format)
+
+
 def test_a_field_of_another_kind_of_log_is_an_error():
     with pytest.raises(InvalidUDMFieldError, match="Field 'operation' isn't a UDM field"):
         _convert(_rule("dns", {"operation": "x"}))
