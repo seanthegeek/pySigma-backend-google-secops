@@ -14,8 +14,9 @@ that says what a condition on one of them looks for in `target.url`:
 
 On every field but the extension, a value that may stand anywhere (|contains) and a |re pattern are searched for in the
 whole URL as they are written. So are, on the whole URL and the query string, a value that is only tied to the end
-(|endswith), and on the whole URL, a value that doesn't start with "/". On the extension, every string and number is
-looked for in the extension only, and a |re pattern is an error.
+(|endswith), and on the whole URL, a value that doesn't start with "/". On the extension, text and whole numbers are
+looked for in the extension only. Text with a "." in front or with a "/" or a "?" (not the wildcard) in it, a decimal
+number and a |re pattern are errors there.
 
 Null, an empty string, |exists and "*" alone ask whether the URL has a query string on the query string's fields, and
 whether `target.url` is set on the others.
@@ -174,6 +175,11 @@ class _Reader:
             return value
         if len(values) == 1:
             return values[0]
+        if self.part is _Part.EXTENSION:
+            self._refuse(
+                "a value with a modifier that makes several values of one, such as |base64offset, can't be looked for "
+                "in the extension"
+            )
         self._refuse(
             "a value with a modifier that makes several values of one, such as |windash or |base64offset, can only be "
             "looked for anywhere in it: add |contains"

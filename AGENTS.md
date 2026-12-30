@@ -163,6 +163,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
         one that adds a prefix works), and the correlation rule is refused with a `SigmaTransformationError` that names
         the base rule. There is no second way to find the names. A
         name with nothing between its markers was dropped or moved, and is refused too (`_checked_udm_field`).
+      - It refuses a group-by or condition field that is only a part of the URL in the base rule (`is_url_part` in
+        `web.py`, #228, #229), because its UDM name, `target.url`, no longer says so.
       - An error a step raises isn't caught. Only a `SigmaError` about a marker, such as a strict field mapping's, is
         replaced by one that explains the marker, with the original as its cause. So a pipeline that refuses every name
         it doesn't know can't convert correlation rules. None of this package's steps does any of that; keep it so when
@@ -403,8 +405,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     - pySigma's own method, which it asks first, says no (its text is the same in 2.4.1 and 2.5.0). With this backend's
       settings that is an AND, such as `|all` gives (`convert_and_as_in` is false); parts that aren't all conditions on
       one and the same field; or a value that isn't a string or a number, such as `null`, a `|re` pattern, a `|cidr`
-      value, `|exists` (which `*` alone is by then, see `output_format_processing_pipeline` below), an expansion or a
-      query expression. Strings with other wildcards are allowed (`in_expressions_allow_wildcards`);
+      value, `|exists` (which `*` alone is by then, see `output_format_processing_pipeline` below), an expansion, a
+      `UrlPattern` (`web.py`) or a query expression. Strings with other wildcards are allowed
+      (`in_expressions_allow_wildcards`);
     - a value is a timestamp part, which is then rejected;
     - some values are `|cased` and some aren't, a number counting as not cased (#29). One regular expression has one
       case rule, so each value keeps its own by itself. Inline `(?i:...)` groups aren't used, because no tenant check
@@ -429,6 +432,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       values, checked in that order for the condition's own field and then for the other. A typed writer refuses a field
       reference on its field before that, with its own error. A grouped alias is refused before `_field_written` turns
       to its members.
+    - Refused before those checks, by the pipeline: a field that is only a part of the URL in a proxy or web server rule
+      (`web.py`, #228, #229), on either side.
     - Refused after those checks: two names for one UDM field (the maintainer's decision). In a `process_creation`
       rule, `ParentImage|fieldref: ParentProcessImage` would compare `principal.process.file.full_path` with itself,
       which finds every event where the field is set. `User|fieldref: User` is refused too, because the backend sees
@@ -508,9 +513,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     pySigma's method makes. A step that a caller or subclass supplies isn't copied, and neither is a condition someone
     adds to one of this package's steps: everything that uses it shares it. The steps of `secops_udm_pipeline()`,
     `secops_sysmon_pipeline()` and `secops_defender_pipeline()` aren't copied either, so each thread needs its own
-    backend and its own pipelines. (The Sysmon and EDR steps also keep the mapping of the rule they are working on.) A
-    subclass that overrides `init_processing_pipeline` must call `super()` (`SecOpsBackend`'s method), or its backends
-    share this package's steps and conversions in different threads can fail.
+    backend and its own pipelines. (The Sysmon and EDR steps also keep the mapping of the rule they are working on, and
+    the URL step its field group.) A subclass that overrides `init_processing_pipeline` must call `super()`
+    (`SecOpsBackend`'s method), or its backends share this package's steps and conversions in different threads can
+    fail.
   - It does not add the SecOps pipeline by itself (`requires_pipeline = True`). Callers pass
     `secops_udm_pipeline()`, or `-p secops_udm` in sigma-cli.
 - **Design rule for pipelines (the maintainer's decision):** `secops_udm` stays generic. It maps each Sigma field to
@@ -822,6 +828,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     - A `UrlPattern` has no form that a rule can be saved in, so `to_dict()` raises pySigma's error for such a rule.
     - A correlation rule can't group by or count a field that is only a part of the URL (`is_url_part`, in
       `SecOpsBackend._names_from_pipeline`).
+    - Such a field can't be compared with another one either, on either side of `|fieldref`: `_Reader.read` refuses it
+      as the condition's own field, and `UrlConditionTransformation.apply_detection_item` as the other. `c-uri` and
+      `cs-uri` can be compared.
     - `tests/test_web_rules.py` compares random rules with their queries on URLs in all three forms, and the tables and
       queries on `docs/web-and-dns-rules.md` with the code.
   - `mappings.py`: field mappings, `sysmon_registry_event_types`, `integrity_level_rids` (the integrity level
@@ -1168,7 +1177,7 @@ third. Read the detail page, not only an overview, because overviews leave out e
     `target.process.file.exif_info.original_file != ""`. File creation events have the full path in
     `target.file.full_path` and, in those looked at, no `target.file.names`. `principal.process.file.full_path` is
     filled in file creation events, and `target.process.file.full_path` there holds the path of the written file.
-  - Settled on a SecOps tenant for URL patterns (#55, #228, #229, 2026-12-29): in UDM search,
+  - Settled on a SecOps tenant for URL patterns (#55, #228, #229): in UDM search,
     `target.url = /^([a-z]+:\/\/)?[^\/?]*\/api\// nocase` is accepted and finds events. The pattern for
     `c-uri-extension: [exe, vbs, bat]`,
     `target.url = /^([a-z]+:\/\/)?([^\/?]*[^\/?:])?\/[^?]*\.(exe|vbs|bat)(\?.*)?$/ nocase`, is accepted too and finds
@@ -1222,7 +1231,7 @@ third. Read the detail page, not only an overview, because overviews leave out e
 - **Each `docs/` page covers one subject.** Conversions by field type go in the type pages
   (`docs/enum-fields.md`, `docs/numeric-and-boolean-fields.md`). Conversions of one named Sigma field's values go in
   `docs/field-values.md`, one `##` section per field; a section over about 100 lines moves to its own page under
-  `docs/field-values/`.
+  `docs/field-values/`. Those of the URL fields are on `docs/web-and-dns-rules.md`.
 - **Tests that read the pages:** `tests/test_event_types_pages.py` compares the tables in `docs/event-types.md` and
   `docs/field-mappings.md` with the tables in `event_types.py`; `test_page_tables_match_the_code` reads every table
   on those two pages, so any other table added to them fails it. `tests/test_products.py` does the same for

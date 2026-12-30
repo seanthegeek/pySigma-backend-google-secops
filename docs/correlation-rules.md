@@ -427,6 +427,9 @@ also list conditions that convert:
 - a group-by or condition field that isn't a UDM field, is a grouped name, maps to several fields, or has a kind that
   can't be used (a group-by field that holds true or false, a decimal number, a time or other fields; a counted field
   that isn't text or a number, or for a sum, average or median, not a number);
+- a group-by or condition field that is only a part of the URL in a proxy or web server rule, such as `cs-uri-stem`,
+  because SecOps stores the whole URL in one field (see
+  [Conditions on the URL](web-and-dns-rules.md#conditions-on-the-url));
 - an alias used as the condition's `field`, or a condition that names more than one field;
 - a threshold that is negative or has a fraction, or that no group of events can meet;
 - a `timespan` outside the limits below;

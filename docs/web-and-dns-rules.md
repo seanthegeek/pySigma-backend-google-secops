@@ -72,7 +72,8 @@ The list below the table says which conditions are looked for as they are writte
 - **A rule with a condition that became one of these patterns can't be saved** with `to_dict()` after it was converted:
   pySigma then gives an error. Conditions that are looked for as they are written don't prevent it.
 - **In a correlation rule**, `c-uri` and `cs-uri` can be used to group by or to count, as `target.url`. The fields for a
-  part of the URL are an error there.
+  part of the URL are an error there. They are also an error on either side of
+  [`|fieldref`](usage.md#comparing-two-fields).
 
 ## Limits
 
@@ -109,6 +110,11 @@ The list below the table says which conditions are looked for as they are writte
     `cs-host` in `additional.fields`;
   - [Blue Coat](https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/bluecoat-webproxy-changelog) stores
     a host that is an IP address in `target.ip`;
+  - [IIS](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/iis): Google's page says that `c-ip`
+    is stored in `observer.ip` and `intermediary.ip`. The parser's
+    [change log](https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/iis-changelog) says that it is in
+    `principal.ip` when the log has no `X-Forwarded-For` address, and in `intermediary.ip` when it has one, which is
+    then in `principal.ip`;
   - [Tomcat](https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/tomcat-changelog) stores the path in
     `target.file.full_path` and the query string in `additional.fields`;
   - [Corelight](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/corelight) and

@@ -396,6 +396,10 @@ SEVERAL = (
     "a value with a modifier that makes several values of one, such as |windash or |base64offset, can only be looked "
     "for anywhere in it: add |contains"
 )
+SEVERAL_EXTENSIONS = (
+    "a value with a modifier that makes several values of one, such as |base64offset, can't be looked for in the "
+    "extension"
+)
 
 
 @FORMATS
@@ -425,6 +429,9 @@ SEVERAL = (
         ("cs-uri-query|windash", "-a", SEVERAL),
         ("c-uri|windash", "-a", SEVERAL),
         ("cs-uri-query|base64offset", "/a", SEVERAL),
+        ("c-uri-extension|base64offset", "exe", SEVERAL_EXTENSIONS),
+        ("c-uri-extension|base64offset|contains", "exe", SEVERAL_EXTENSIONS),
+        ("c-uri-extension", 1.5, "the number 1.5 may not be written there as it is in the rule: put it in quotes"),
     ],
     ids=repr,
 )

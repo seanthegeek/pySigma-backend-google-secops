@@ -863,6 +863,8 @@ class SecOpsBackend(TextQueryBackend):
       that isn't set from counting as equal (#118, see _FieldComparison). Both must be text fields that hold one value,
       they must be two different UDM fields, and |contains, |startswith and |endswith are refused with it (see
       _field_comparison).
+    - In a proxy or web server rule, most conditions on a part of the URL are written as a pattern for the whole URL
+      (#228, #229). The secops_udm pipeline decides what each looks for (web.py), and _url_condition writes it.
     - A correlation rule (#97) is converted to a YARA-L rule with a match: section (see convert_correlation_rule):
       every type but value_percentile (a temporal type only for the conditions _temporal_condition in
       correlation.py accepts). The backend doesn't write one as a UDM search, so the default format refuses it.
@@ -1256,7 +1258,8 @@ class SecOpsBackend(TextQueryBackend):
         """The names the pipeline gives the fields the correlation rule needs in one of its rules.
 
         See field_lookup.py for how they are found: by running the pipeline once, on a copy of the rule from before
-        its conversion.
+        its conversion. A group-by or condition field that is only a part of the URL in that rule is refused here,
+        because its UDM name, target.url, no longer says so (#228, #229).
         """
         needed = self._needed_names(asked, position)
         # Each looked-up field is a list of its own, so what it became is known. The rule's own fields are one list.
@@ -2025,9 +2028,10 @@ class SecOpsBackend(TextQueryBackend):
         """Write a comparison of two fields of one event (|fieldref, #118), or refuse it.
 
         A field that is an enum, holds a number or a bool, or is of a kind _refused_condition rejects never gets here as
-        the condition's own field: its writer in _TYPED_WRITERS has rejected the field reference. Otherwise both fields
-        go through the same checks, the condition's own field first, and each must be a UDM field that holds text and
-        stands for one value:
+        the condition's own field: its writer in _TYPED_WRITERS has rejected the field reference. A field that is only a
+        part of the URL in a proxy or web server rule never gets here on either side: the pipeline has refused it
+        (web.py). Otherwise both fields go through the same checks, the condition's own field first, and each must be a
+        UDM field that holds text and stands for one value:
 
         - nocase needs text, and how SecOps compares other kinds of fields with each other isn't known;
         - a grouped alias such as user stands for several fields. This is asked about the alias before
@@ -2168,9 +2172,9 @@ class SecOpsBackend(TextQueryBackend):
         only for an OR, never an AND such as |all gives (convert_and_as_in is false), whose parts are all conditions on
         one and the same field with a string or a number as the value. Wildcards are allowed
         (in_expressions_allow_wildcards). So a list with null, a |re pattern, a |cidr value, an expansion or any other
-        type of value is written as its separate conditions, each through _field_written. So is a list with "*" alone,
-        which is exists: true by then (StarToExistsTransformation, #187). On top of that, the same happens in these
-        cases:
+        type of value, such as a UrlPattern (web.py), is written as its separate conditions, each through
+        _field_written. So is a list with "*" alone, which is exists: true by then (StarToExistsTransformation, #187).
+        On top of that, the same happens in these cases:
 
         - a value is a timestamp part, which _field_condition rejects;
         - some values are |cased and some aren't (a number counts as not cased), as when one condition ORs a |cased
