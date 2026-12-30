@@ -162,7 +162,8 @@ SYSMON_IDS_NEW_IN_GOOGLE = {"2", "255"}
 # #31: Security event IDs that 1.0.0 gave names outside the UDM enum.
 SECURITY_IDS_WITH_CORRECTED_NAMES = {"4656", "4657", "4660", "4663", "4697", "4728", "4732", "4756"}
 # #51: names 1.0.0 had in its service table that the Sigma taxonomy has as categories. As categories they keep their
-# types and mappings; as services they lose them.
+# types and mappings, and `firewall` also gets NETWORK_FLOW (#232) and mappings of its own (#210). As services they
+# lose them, except `dns`.
 MOVED_TO_CATEGORIES = {"dns", "firewall", "proxy", "webserver"}
 # 1.0.0 matched `service: apache` and `service: nginx` in its product table (#51). They are kept as services.
 KEPT_AS_SERVICES = {"apache", "nginx"}
@@ -566,7 +567,7 @@ EXPECTED_COUNTS = {EXACT: 280, TYPES_ONLY: 285, NO_FILTER: 1045, TYPES_AND_MAPPI
 
 
 @pytest.mark.parametrize("name", sorted(MOVED_TO_CATEGORIES))
-def test_categories_moved_from_the_service_table_are_unchanged(name):
+def test_categories_moved_from_the_service_table_keep_their_1_0_0_results_and_firewall_gets_more(name):
     for product in PRODUCTS:
         combination = Combination(product=product, category=name)
         main_types, main_mapping = main_resolution(combination)
