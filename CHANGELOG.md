@@ -722,11 +722,13 @@ by AttackIQ as `pysigma-backend-secops`.
   `process_creation` got a type and field mappings
   ([#51](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/51)). Now the three are looked up
   separately. `dns`, `firewall`, `proxy` and `webserver` are categories, as in the Sigma taxonomy's "Other" table,
-  with their 1.0.0 types and mappings; `firewall`, `proxy` and `webserver` no longer give a type or mappings as
-  services, and `dns` still does (for example Zeek's `service: dns`). `service: apache` and `service: nginx`, which
-  got `NETWORK_HTTP` only through the product table, keep it as service entries. `wmi` gets no filter from its
-  service and keeps the process field mappings. Its event IDs are typed with the other Windows channels' (see the
-  Windows channels entry above).
+  with their 1.0.0 types and mappings, except that `firewall` rules also search `NETWORK_FLOW`
+  ([#232](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/232)) and have mappings of their own
+  ([#210](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/210)). `firewall`, `proxy` and
+  `webserver` no longer give a type or mappings as services, and `dns` still does (for example Zeek's `service: dns`).
+  `service: apache` and `service: nginx`, which got `NETWORK_HTTP` only through the product table, keep it as service
+  entries. `wmi` gets no filter from its service and keeps the process field mappings. Its event IDs are typed with the
+  other Windows channels' (see the Windows channels entry above).
 - Fields under `security_result.about` were rejected as unknown, for example `security_result.about.file.sha256`,
   and so were the fields under a noun's `network` and `security_result` (`principal.network.application_protocol`,
   `target.security_result.summary`)
@@ -841,6 +843,12 @@ by AttackIQ as `pysigma-backend-secops`.
   `action: deny` and `blocked: true` look for `BLOCK` or `FAIL`. An `action` that isn't a known word is searched for in
   `security_result.action_details`. `username` is an error that says why. See
   [Firewall rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md#firewall-rules).
+- Network flow logs are searched
+  ([#232](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/232)). Rules with `category: firewall` and
+  rules with `service: netflow` search `NETWORK_CONNECTION` and `NETWORK_FLOW` events. In a `service: netflow` rule,
+  `source.ip`, `source.port`, `destination.ip` and `destination.port` are mapped, unless the rule names a product with
+  mappings of its own. See
+  [Network flow logs](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md#network-flow-logs).
 - Image load, driver load, process access, remote thread and file description fields convert
   ([#108](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/108)). 1.0.0 had no mapping for them.
   With `secops_udm` alone, `ImageLoaded`, `SourceImage` and `TargetImage` are mapped, and `Description`, `Product` and

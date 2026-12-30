@@ -32,7 +32,8 @@ the other:
   others; which rules those are is under "Registry renames" in `docs/field-mappings.md`), #109 (an image load
   rule gets the `image_load` group in front of the `process` group), #108 (a process creation rule gets the
   `process_creation` group in front of the `process` group), #210 (a firewall rule that names no product in
-  `PRODUCT_SOURCES` gets the `firewall` group in front of the `network` group) and #127 (a rule whose log source is in
+  `PRODUCT_SOURCES` gets the `firewall` group in front of the `network` group), #232 (a `service: netflow` rule whose
+  log source isn't in `PRODUCT_SOURCES` gets the `netflow` group) and #127 (a rule whose log source is in
   `PRODUCT_SOURCES` gets that product's group in front of all others). The filter decision never removes field
   mappings.
   `tests/test_event_sources_1_0_0.py` checks both against a copy of 1.0.0's tables.
@@ -214,6 +215,12 @@ WINDOWS_CATEGORIES: dict[str, frozenset[str]] = {
 # (6), image loads (7), CreateRemoteThread (8), the registry (12-14), alternate data streams (15), named pipes (17,
 # 18) and DNS queries (22). On any product other than Windows, including none, they get no filter; their field mappings
 # are unchanged.
+#
+# Network flow logs (#232): firewall rules and `service: netflow` rules also search NETWORK_FLOW. Google's parser page
+# for Azure NSG Flow (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/azure-nsg-flow, last
+# updated 2026-12-21, read 2026-12-29) says of `udm.metadata.event_type`: "Set to NETWORK_FLOW if both principal and
+# target entities are identified, or for all inner flow tuple events."
+_NETWORK_TRAFFIC = _types("NETWORK_CONNECTION", "NETWORK_FLOW")
 GENERIC_CATEGORIES: dict[str, frozenset[str]] = {
     # Not from a parser table: the type the backend has always used for process creation on other products.
     "process_creation": _types("PROCESS_LAUNCH"),
@@ -240,7 +247,7 @@ GENERIC_CATEGORIES: dict[str, frozenset[str]] = {
     "create_remote_thread": NO_TYPES,
     "pipe_created": NO_TYPES,
     "dns": _types("NETWORK_DNS"),
-    "firewall": _types("NETWORK_CONNECTION"),
+    "firewall": _NETWORK_TRAFFIC,
     "proxy": _types("NETWORK_HTTP"),
     "webserver": _types("NETWORK_HTTP"),
 }
@@ -255,6 +262,7 @@ GENERIC_CATEGORIES: dict[str, frozenset[str]] = {
 # other product (#57). Its field mappings are 1.0.0's (`SERVICE_FIELD_GROUPS`).
 SERVICES: dict[str, frozenset[str]] = {
     "dns": _types("NETWORK_DNS"),
+    "netflow": _NETWORK_TRAFFIC,  # #232, see above.
     # The taxonomy's "Product Folder" table lists `service: apache` (Apache error.log). It and `nginx` used to get
     # NETWORK_HTTP only because the service name was looked up in the product table (#51); kept as they were.
     "apache": _types("NETWORK_HTTP"),
@@ -857,6 +865,14 @@ def add_firewall_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[
     return field_groups
 
 
+def add_netflow_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
+    """Put the `netflow` group in front of `field_groups` when the rule's service is `netflow` and `PRODUCT_SOURCES`
+    doesn't have its log source (#232). This is the only place that decides which rules have the group."""
+    if rule.logsource.service == "netflow" and product_source(rule) is None:
+        return ("netflow", *field_groups)
+    return field_groups
+
+
 def add_product_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
     """Put the group of the rule's product in front of `field_groups` when `PRODUCT_SOURCES` has the rule's log source
     (#127)."""
@@ -867,13 +883,14 @@ def add_product_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[s
 
 
 def add_front_groups(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
-    """Add the groups that go in front of others: `registry_rename`, `image_load`, `process_creation` and `firewall`,
-    and in front of them all the group of the product the rule names (`add_product_group`)."""
+    """Add the groups that go in front of others: `registry_rename`, `image_load`, `process_creation`, `firewall` and
+    `netflow`, and in front of them all the group of the product the rule names (`add_product_group`)."""
     for add_group in (
         add_registry_rename_group,
         add_image_load_group,
         add_process_creation_group,
         add_firewall_group,
+        add_netflow_group,
         add_product_group,
     ):
         field_groups = add_group(rule, field_groups)

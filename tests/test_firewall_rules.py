@@ -41,6 +41,9 @@ DOCS_PAGE = Path(__file__).parent.parent / "docs" / "field-mappings.md"
 ACTION = "security_result.action"
 DETAILS = "security_result.action_details"
 
+# The event type filter of a firewall rule (#232: flow logs too).
+TRAFFIC = '(metadata.event_type = "NETWORK_CONNECTION" OR metadata.event_type = "NETWORK_FLOW")'
+
 LET_THROUGH = [
     "allow",
     "allowed",
@@ -422,9 +425,7 @@ def test_sigmahqs_cleartext_rule(output_format: str):
     query = f"({{e}}target.port = 8080 OR {{e}}target.port = 21) AND (({ALLOWED} OR {_has(_quoted('2'))}) OR {ALLOWED})"
     assert _convert(rule, output_format) == _expected(query, output_format)
     if output_format == "default":
-        assert _convert(rule, prepend_metadata=True) == (
-            f'metadata.event_type = "NETWORK_CONNECTION" AND {_text(query, "default")}'
-        )
+        assert _convert(rule, prepend_metadata=True) == (f"{TRAFFIC} AND {_text(query, 'default')}")
 
 
 @FORMATS
@@ -453,7 +454,7 @@ GENERIC = [
 def test_a_firewall_rule_without_mappings_of_its_product(logsource: dict[str, str]):
     query = _convert(_rule({"src_ip": "10.0.0.1", "action": "deny"}, logsource=logsource), prepend_metadata=True)
     assert query == (
-        'metadata.event_type = "NETWORK_CONNECTION" AND principal.ip = "10.0.0.1" nocase AND '
+        f'{TRAFFIC} AND principal.ip = "10.0.0.1" nocase AND '
         '(security_result.action = "BLOCK" OR security_result.action = "FAIL")'
     )
 
@@ -493,10 +494,11 @@ def test_a_rules_own_event_types():
         'metadata.event_type = "NETWORK_HTTP" AND security_result.action = "ALLOW" AND target.port = 80'
     )
     # The example in docs/limitations.md.
-    types = ["NETWORK_CONNECTION", "NETWORK_HTTP", "NETWORK_DNS"]
+    types = ["NETWORK_CONNECTION", "NETWORK_FLOW", "NETWORK_HTTP", "NETWORK_DNS"]
     assert _convert(_rule(selection, event_types=types), prepend_metadata=True) == (
         '(metadata.event_type = "NETWORK_CONNECTION" OR metadata.event_type = "NETWORK_DNS" OR '
-        'metadata.event_type = "NETWORK_HTTP") AND security_result.action = "ALLOW" AND target.port = 80'
+        'metadata.event_type = "NETWORK_FLOW" OR metadata.event_type = "NETWORK_HTTP") AND '
+        'security_result.action = "ALLOW" AND target.port = 80'
     )
     with pytest.raises(InvalidUDMFieldError, match="Field 'action' isn't a UDM field"):
         _convert(_rule(selection, event_types=["USER_LOGIN"]))
@@ -686,7 +688,7 @@ detection:
     [converted] = CheckedBackend(secops_udm_pipeline()).convert(rules, "yara_l")
     assert converted == expected_rule(
         [
-            '$event1.metadata.event_type = "NETWORK_CONNECTION"',
+            '($event1.metadata.event_type = "NETWORK_CONNECTION" OR $event1.metadata.event_type = "NETWORK_FLOW")',
             '(any $event1.security_result.action = "BLOCK" OR any $event1.security_result.action = "FAIL")',
             "$event1.target.port != 0",
             "$group_src_ip = $event1.principal.ip",

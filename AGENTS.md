@@ -573,7 +573,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      [Image loads](docs/field-mappings.md#image-loads)). A process creation rule gets the `process_creation` group in
      front of `process` (`add_process_creation_group`, #108), which maps `Description`, `Product` and `Company`, so no
      other rule gets them. A `category: firewall` rule gets the `firewall` group in front of `network`
-     (`add_firewall_group`, #210), unless its log source is in `PRODUCT_SOURCES`. A rule whose log source is there gets
+     (`add_firewall_group`, #210), and a `service: netflow` rule gets the `netflow` group (`add_netflow_group`, #232),
+     in both cases unless its log source is in `PRODUCT_SOURCES`. `category: firewall` and `service: netflow` rules
+     search `NETWORK_CONNECTION` and `NETWORK_FLOW` (#232). A rule whose log source is in `PRODUCT_SOURCES` gets
      that product's group in front of all of these (`add_product_group`, #127). The step stores the types in the
      rule's `event_types` custom attribute as a sorted list, and removes it when there are none (#189). `to_dict()`
      saves it, and converting the saved rule reads it as the rule's own value: a filter that came from event IDs
@@ -810,8 +812,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `event_types` value replaces both; `SetRuleEventSourceTransformation` in `transformations.py` handles that value.
     A [registry rename](docs/field-mappings.md#registry-renames) rule gets `registry_rename` in front,
     an [image load](docs/field-mappings.md#image-loads) rule `image_load` (#109), a
-    [process creation](docs/field-mappings.md#process-creation) rule `process_creation` (#108), and a
-    [firewall](docs/field-mappings.md#firewall-rules) rule `firewall` (#210).
+    [process creation](docs/field-mappings.md#process-creation) rule `process_creation` (#108), a
+    [firewall](docs/field-mappings.md#firewall-rules) rule `firewall` (#210), and a
+    [`service: netflow`](docs/field-mappings.md#network-flow-logs) rule `netflow` (#232), whatever its own
+    `event_types`.
     `product_source` finds the rule's product and service in `PRODUCT_SOURCES`, the only place that says which log
     sources have a source condition (#114), and `log_types` and `add_product_group` both use it. A rule in the table,
     with its exact names, gets the log type condition and the field group in front of all others (#127), whatever its
