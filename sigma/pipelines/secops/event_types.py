@@ -387,9 +387,10 @@ PRODUCT_SOURCES: Mapping[tuple[str, str | None], ProductSource] = MappingProxyTy
         ("azure", "auditlogs"): ProductSource("entra_audit", ("AZURE_AD_AUDIT",)),
         # "Azure AD | LDAP | AZURE_AD" and "Azure AD Sign-In | Misc Windows Specific | AZURE_AD_SIGNIN"
         ("azure", "signinlogs"): ProductSource("entra_signin", ("AZURE_AD", "AZURE_AD_SIGNIN")),
-        # "Zeek JSON | DNS | BRO_JSON". Zeek's other two log types, BRO_TSV and CORELIGHT, have parsers that store most
-        # of the fields elsewhere. Google's page for BRO_JSON doesn't say that metadata.product_event_type holds the
-        # kind of log: that is checked on real events.
+        # "Zeek JSON | DNS | BRO_JSON". The list has two more default parsers for Zeek logs, "Zeek TSV | Format
+        # Specific | BRO_TSV" and "Corelight | NDR | CORELIGHT". For about half of the mapped fields, their pages give
+        # another UDM field or none. Google's page for BRO_JSON doesn't say that metadata.product_event_type holds the
+        # kind of log: that is checked on real events, but not for rdp.
         **{("zeek", log): ProductSource(f"zeek_{log}", ("BRO_JSON",), log) for log in _ZEEK_LOGS},
     }
 )
@@ -720,7 +721,10 @@ def resolve_event_types(rule: SigmaRule) -> frozenset[str]:
     give nothing, and the service and product are looked up instead.
 
     A rule that is limited to one kind of a product's logs (`product_event_types`) gets no type, because one kind can
-    have events of several types (#129).
+    have events of more than one type (#129). This is checked on real events, although Google's page for BRO_JSON
+    names one type for each kind. The parser's change log (2026-10-13) also describes DNS and HTTP events "failing
+    validation and falling back to GENERIC_EVENT"
+    (https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/bro-json-changelog).
     """
     if product_event_types(rule):
         return NO_TYPES

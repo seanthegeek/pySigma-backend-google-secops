@@ -230,8 +230,8 @@ not for `rdp`.
 
 The mappings follow Google's
 [Zeek parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/bro-json), as last updated on
-2026-12-21. The page doesn't name the keys of `additional.fields`. The keys below are Zeek's names of the fields,
-checked on real events:
+2026-12-21. For the fields below that are in `additional.fields`, the page says only `additional.fields.key/value`,
+without the key. The keys in the table are Zeek's names of the fields, checked on real events:
 
 | Service | Sigma field | UDM field |
 | --- | --- | --- |
@@ -260,19 +260,23 @@ checked on real events:
 | `smb_files` | `name` | `additional.fields["name"]` |
 | `x509` | `certificate.serial` | `network.tls.server.certificate.serial` |
 
-- **Only Zeek logs with the log type `BRO_JSON` are searched.** Google's parsers for `BRO_TSV` and `CORELIGHT` store
-  most of these fields elsewhere.
+- **Only Zeek logs with the log type `BRO_JSON` are searched.** Google has three default parsers for Zeek logs, for the
+  log types `BRO_JSON`, `BRO_TSV` and `CORELIGHT`. For about half of the fields in the table, Google's pages for the
+  other two give another UDM field or none.
 - **`uri` is searched in `target.url`**, which holds the host and the URI together, such as `example.com/a.exe`. An
   exact value or one with `|startswith` that starts with `/` is looked for after the host, as `c-uri` is in a
   [proxy rule](web-and-dns-rules.md#conditions-on-the-url). Any other text is looked for in the whole URL, so
   `uri|contains: webdav` also finds a host name with `webdav` in it.
-- **Many `smb_files` events have no `path`.** A rule that needs one, such as SigmaHQ's
-  `zeek_smb_converted_win_susp_psexec`, doesn't find those events.
+- **In a correlation rule**, `uri` as a field to group by or to count stands for the host and the URI together.
+- **Some `smb_files` events have no `target.file.full_path`** (checked on real events; the cause isn't known). A rule
+  that looks for text in `path`, such as SigmaHQ's `zeek_smb_converted_win_susp_psexec`, doesn't find them.
 - **`rejected` is stored as text.** `rejected: true` and `rejected: 'true'` give the same query.
 - **`resp_mime_types` can be a list in Zeek's log.** How a list with several types is stored hasn't been checked, so an
   exact value may not find such an event.
 - **There is no event type filter**, unless the rule sets its own `event_types`, because one kind of log can have events
-  of several types.
-- **Other Zeek fields are an error.** For `Z`, `client_header_names` and `request_body_len`, which SigmaHQ's rules use,
-  the error says why: it isn't known how they are stored
+  of more than one type. This is checked on real events, although Google's parser page names one type for each kind.
+  The parser's [change log](https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/bro-json-changelog)
+  (2026-10-13) also describes DNS and HTTP events that failed the parser's checks and became `GENERIC_EVENT`.
+- **Fields of these logs that aren't in the table are an error.** For `Z`, `client_header_names` and `request_body_len`,
+  which SigmaHQ's rules use, the error says why: it isn't known how they are stored
   ([#129](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/129)).

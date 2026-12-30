@@ -518,9 +518,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   recorded the event (for example `product: okta`), that product's mappings go in `secops_udm`, which applies them by
   itself (the maintainer's decision, 2026-12-28; so far Sysmon's, for `product: windows` with `service: sysmon`,
   GitHub's, OneLogin's, Duo's, FortiGate's, Okta's, Microsoft Entra ID's audit and sign-in logs' and Zeek's). Entra
-  ID's sign-in logs have two parsers, so only fields that both store alike are mapped. Zeek has three log types, and
-  only `BRO_JSON` is searched, because the parsers for the others store most fields elsewhere (#129). A rule that names
-  a product such as GitHub also gets a condition on the product's log type in front of its query
+  ID's sign-in logs have two parsers, so only fields that both store alike are mapped. Google has
+  three default parsers for Zeek logs (`BRO_JSON`, `BRO_TSV` and `CORELIGHT`), and only `BRO_JSON` is searched, because
+  for about half of the mapped fields Google's pages for the other two give another UDM field or none (#129). A rule
+  that names a product such as GitHub also gets a condition on the product's log type in front of its query
   ([#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)). Only products do (the maintainer's
   decision): operating systems, Windows logs (Sysmon's included), Linux services and categories don't. A Zeek rule also
   gets a condition on the kind of log (`metadata.product_event_type`), because the log type holds all kinds of Zeek log.
@@ -851,7 +852,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     with its exact names, gets the log type condition and the field group in front of all others (#127), whatever its
     own `event_types`. A row with a `product_event_type` (Zeek's) also limits the rule to that kind of log
     (`product_event_types`), and `resolve_event_types` gives such a rule no event types, because one kind can have
-    events of several types (#129). `tests/test_products.py` compares both tables with `docs/products.md`;
+    events of more than one type (checked on real events, #129). `tests/test_products.py` compares both tables with
+    `docs/products.md`;
   - `utils.py`: `get_rule_detection_fields`;
   - `field_types.py`: `udm_field_type()`, which finds a UDM field's type (string, number, enum, and so on) in the
     schema, and the `$event1.` prefix helper; `validators.py` uses it to check field names. `value_type()` and

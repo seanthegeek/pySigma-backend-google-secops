@@ -338,8 +338,9 @@ UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
 
 
 # The connection fields that Zeek's logs of network protocols share, for the field groups of those logs (#129). Google's
-# page for BRO_JSON has these rows for each of the logs: "id.orig_h | conn.log | principal.ip", "id.orig_p | conn.log |
-# principal.port", "id.resp_h | conn.log | target.ip" and "id.resp_p | conn.log | target.port".
+# page for BRO_JSON has these rows for conn.log, and the same for each of the other logs: "id.orig_h | conn.log |
+# principal.ip", "id.orig_p | conn.log | principal.port", "id.resp_h | conn.log | target.ip" and "id.resp_p | conn.log |
+# target.port". It has none for x509.log.
 _ZEEK_CONNECTION: Mapping[str, str] = MappingProxyType(
     {
         "id.orig_h": "principal.ip",
@@ -851,7 +852,6 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             "path": "target.file.full_path",  # path | smb_files.log | target.file.full_path
             "name": 'additional.fields["name"]',  # name | smb_files.log | additional.fields.key/value
         },
-        # The page has no rows for the connection fields in x509.log.
         "zeek_x509": {
             # certificate.serial | x509.log | network.tls.server.certificate.serial
             "certificate.serial": "network.tls.server.certificate.serial",

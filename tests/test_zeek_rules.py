@@ -204,8 +204,15 @@ def test_rejected_in_a_condition_that_excludes_it():
 
 
 def test_a_boolean_on_another_zeek_field_is_an_error():
-    with pytest.raises(SigmaFeatureNotSupportedByBackendError):
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
         _convert(_rule("dns", {"qtype_name": True}))
+    assert str(error.value) == "Boolean value True not supported by the backend."
+
+
+def test_an_x509_rule_has_no_connection_fields():
+    with pytest.raises(InvalidUDMFieldError) as error:
+        _convert(_rule("x509", {"id.orig_h": "192.0.2.1"}))
+    assert str(error.value) == "Field 'id.orig_h' isn't a UDM field, and the secops_udm pipeline didn't map it to one"
 
 
 HOST = r"^([a-z]+:\/\/)?[^\/?]*"
@@ -267,9 +274,9 @@ def test_a_refused_field_says_why(service: str, field: str, output_format: str):
         _convert(_rule(service, {field: 1}), output_format)
     assert str(error.value) == (
         f"Field '{field}' isn't a UDM field, and the secops_udm pipeline didn't map it to one: Google's page for Zeek "
-        "logs puts it in additional.fields without saying under which key, and it isn't known how its values are written "
-        f"there. In the rule, write the UDM field your parser fills, or map {field} to it in a processing pipeline of "
-        "your own that runs before secops_udm"
+        "logs puts it in additional.fields without saying under which key, and it isn't known how its values are "
+        f"written there. In the rule, write the UDM field your parser fills, or map {field} to it in a processing "
+        "pipeline of your own that runs before secops_udm"
     )
 
 
@@ -340,8 +347,23 @@ def test_a_correlation_of_one_zeek_rule():
     )
 
 
+def test_a_correlation_that_groups_by_the_uri():
+    http = ZEEK.replace("dce_rpc", "http").replace("operation: JobAdd", "method: PUT")
+    assert _correlated(http, correlation(rules="[zeek]", group_by="[uri]")) == expected_rule(
+        [
+            f"$event1.{LOG}",
+            f"$event1.{_kind('http')}",
+            '$event1.network.http.method = "PUT" nocase',
+            "$group_uri = $event1.target.url",
+        ],
+        "#event1 >= 10",
+        match="$group_uri over 5m",
+    )
+
+
 def test_a_correlation_of_a_zeek_rule_and_another():
-    line = f"((({ZEEK_LINES[0]}) AND ({ZEEK_LINES[1]}) AND ({ZEEK_LINES[2]})) OR (({NETWORK_TYPES}) AND ({NETWORK_QUERY})))"
+    log, kind, query = ZEEK_LINES
+    line = f"((({log}) AND ({kind}) AND ({query})) OR (({NETWORK_TYPES}) AND ({NETWORK_QUERY})))"
     assert _correlated(ZEEK, NETWORK, correlation(rules="[zeek, network]")) == expected_rule(
         [line, GROUP], "#event1 >= 10"
     )
@@ -370,7 +392,10 @@ def _read(*parts: str, service: str = "dns") -> str:
 
 def test_the_conditions_of_the_rule_are_read():
     log, kind, login = f"$event1.{LOG}", f"$event1.{_kind('dns')}", f"$event1.{LOGIN}"
-    assert f"  events:\n    {log}\n    {kind}\n    {login}\n    (a = 1)\n" in _read(log, kind, login, "a = 1")
+    assert _read(log, kind, login, "a = 1") == (
+        f'rule test_rule {{\n  meta:\n    rule_name = "Test rule"\n\n  events:\n    {log}\n    {kind}\n    {login}\n'
+        "    (a = 1)\n\n  condition:\n    $event1\n}"
+    )
     others = [
         (log, login),
         (kind, log, login),

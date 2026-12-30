@@ -181,7 +181,8 @@ The join covers the whole rule, so the backend writes it only when:
 - every event the rule finds must pass the exclusion, as in `selection and not filter`, `not (filter or other)` and
   `|neq`. In `selection or not filter` and `not (selection and filter)` it is only one of several ways to match;
 - it is the only such lookup in the rule, and the rule has one condition;
-- the rule has another condition too. The event type filter and the log type condition don't count;
+- the rule has another condition too. The event type filter and the conditions on the log type and the
+  kind of Zeek log don't count;
 - the list is a column of a data table, not a reference list;
 - the field holds text, as an address or a name does;
 - the table's name doesn't start with a digit, and isn't the name of a variable of the rule, such as `event1`,

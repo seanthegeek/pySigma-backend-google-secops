@@ -95,8 +95,8 @@ class GroupedAliasFieldNameTransformation(FieldMappingTransformation):
 
 @dataclass
 class SetPrependMetadataTransformation(Transformation):
-    """Record in the pipeline's state whether the metadata conditions, the log types and event types in front of the
-    query, are written.
+    """Record in the pipeline's state whether the metadata conditions, the log types, kind of log and event types in
+    front of the query, are written.
 
     The backend option prepend_metadata, which the backend hands to the pipeline as the variable
     backend_prepend_metadata, wins. Without it, a state an earlier step set stays, and otherwise prepend_metadata, the

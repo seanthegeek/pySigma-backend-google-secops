@@ -154,8 +154,9 @@ _LOOKUP_NAME = re.compile(r"(?P<table>[A-Za-z0-9_]+)(?:\.(?P<column>[A-Za-z0-9_]
 # - a string value with wildcards: _regex_body and _anchored;
 # - one value of a value list: SecOpsBackend.convert_value_for_in_expression, through _regex_body and
 #   _anchored, as for a single value with wildcards (#18, #28); an empty string is "^$";
-# - a value on a part of the URL in a proxy or web server rule (#228, #229): SecOpsBackend._url_condition, through
-#   _regex_body, between the fixed pattern text of a UrlPattern (sigma/pipelines/secops/web.py);
+# - a value on a part of the URL in a proxy or web server rule (#228, #229) or a rule for Zeek's HTTP log (#129):
+#   SecOpsBackend._url_condition, through _regex_body, between the fixed pattern text of a UrlPattern
+#   (sigma/pipelines/secops/web.py);
 # - a |re pattern: SecOpsBackend.convert_value_re, which keeps each backslash pair as written,
 #   puts a backslash before a / or " that isn't already escaped, and adds a (?i) style prefix
 #   for the |i, |m and |s flags;
@@ -1393,8 +1394,8 @@ class SecOpsBackend(TextQueryBackend):
         for position in slot.positions:
             base = asked.rules[position].rule
             metadata: list[str] = []
-            # The base rule's own log types and event types, written under the same condition as for the rule itself:
-            # the prepend_metadata value in the state its conversion kept.
+            # The base rule's own log types, kind of log and event types, written under the same condition as for the
+            # rule itself: the prepend_metadata value in the state its conversion kept.
             if base.get_conversion_states()[0].processing_state.get("prepend_metadata") is True:
                 metadata = PrependMetadataPostprocessingTransformation.metadata_conditions(base, slot.number)
             queries = self._slot_queries(base, slot.number)
@@ -2004,7 +2005,7 @@ class SecOpsBackend(TextQueryBackend):
 
     @staticmethod
     def _url_condition(field: _Field, value: UrlPattern, source: SigmaRuleLocation | None) -> _Comparison:
-        """Write a condition on the URL of a proxy or web server rule (#228, #229).
+        """Write a condition on the URL of a proxy or web server rule (#228, #229) or a rule for Zeek's HTTP log (#129).
 
         web.py decides what it looks for. Only the values in it are a rule's text, and they are written by _regex_body,
         like any other value with wildcards.

@@ -1,4 +1,5 @@
-"""The one field of Zeek's logs whose values need a change besides its name (#129). The mappings are in mappings.py."""
+"""The one field of Zeek's logs, apart from the URL (`uri` and `c-uri`, web.py), whose values need a change besides its
+name (#129). The mappings are in mappings.py."""
 
 from dataclasses import dataclass
 
