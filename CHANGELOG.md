@@ -890,8 +890,9 @@ by AttackIQ as `pysigma-backend-secops`.
   `Version` and the WMI fields, convert in rules about the events for which Google's parser page places them
   ([#236](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/236)). A process GUID gets the `SYSMON:`
   that the parser stores it with. Fields that the page splits or doesn't place are errors that say why. So is `UtcTime`,
-  and so are `LogonId`, `LogonGuid` and `TerminalSessionId` in other rules, except `LogonGuid` in authentication rules.
-  The fields that every Windows log has, such as `Computer`, aren't part of this
+  and so are `LogonId`, `LogonGuid` and `TerminalSessionId` in other rules, except `LogonGuid` in rules with the
+  `authentication` field mappings, such as `service: security` with `EventID: 4624`. The fields that every
+  Windows log has, such as `Computer`, aren't part of this
   ([#239](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/239)). See
   [Sysmon](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/sysmon.md).
 - Image load, driver load, process access, remote thread and file description fields convert

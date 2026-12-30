@@ -116,8 +116,8 @@ can't work around them.
   ([#236](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/236)). In rules that may be about Sysmon's
   events, the error says where Google's parser for Sysmon stores the field and, when the Sysmon mappings apply
   already, which EventIDs to limit the rule to. See [Sysmon](sysmon.md). With `secops_udm` alone, `LogonId`,
-  `LogonGuid` and `TerminalSessionId` are errors in rules that don't name Sysmon, apart from `LogonGuid` in
-  authentication rules.
+  `LogonGuid` and `TerminalSessionId` are errors in rules that don't name Sysmon, apart from `LogonGuid` in rules with
+  the `authentication` [field mappings](field-mappings.md), such as `service: security` with `EventID: 4624`.
 - **`UtcTime`, and `date` and `time` in web server rules, can't be used in a condition**, because they are the event's
   time. Choose the time range where you run the search or the rule.
 - **Some fields of [network connection rules](field-mappings.md#network-connections-and-dns-messages) are errors**

@@ -126,8 +126,8 @@ def _sysmon_reasons() -> dict[str, str]:
 
 
 # Why a field is left unmapped in a rule about events that Sysmon records (`is_sysmon_rule`), for names too common to
-# have a reason in every rule, such as Name and Type (#236). `sysmon.py` maps these fields for the events its rows name,
-# and gives reasons of its own, which come first, when its step runs on the rule.
+# have a reason in every rule, such as Name and Type (#236). `sysmon.py` maps most of them for the events its rows name.
+# When its step runs on the rule, its own reasons for those fields come first.
 SYSMON_UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(_sysmon_reasons())
 
 
@@ -506,7 +506,10 @@ UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
         "GrantedAccess": GRANTED_ACCESS_REASON,
         "UtcTime": _EVENT_TIME_REASON,
         "LogonId": _sysmon_only_reason("LogonId", "principal.network.session_id"),
-        "LogonGuid": _sysmon_only_reason("LogonGuid", 'additional.fields["LogonGuid"]'),
+        # secops_udm maps it in rules with the `authentication` field mappings.
+        "LogonGuid": _sysmon_only_reason("LogonGuid", 'additional.fields["LogonGuid"]').replace(
+            "maps it to no field", "maps it to no field in this rule"
+        ),
         "TerminalSessionId": _sysmon_only_reason("TerminalSessionId", 'additional.fields["TerminalSessionId"]'),
         # Conditions on it are changed first in the rules that can use it (`network.py`, #236).
         "dns.header.flags": (

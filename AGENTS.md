@@ -633,15 +633,15 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      `UNMAPPED_FIELD_REASONS` (`CurrentDirectory`, `PipeName`, `GrantedAccess` and others) the error says why it isn't
      mapped (#109, #108, #236), in an image load rule it says so for `Description`, `Product` and `Company` too
      (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`), in a rule about events Sysmon records for the fields in
-     `SYSMON_UNMAPPED_FIELD_REASONS` (#236), unless the step for Sysmon's fields ran on the rule, whose own reasons
-     come before all others (see `sysmon.py` below), in an `image_load` or `driver_load` category for `Signature`
-     (`LOAD_UNMAPPED_FIELD_REASONS`), in a firewall rule for `username` (`FIREWALL_UNMAPPED_FIELD_REASONS`, #210), in a
-     proxy or web server rule for `cs-cookie` and others (#228, #229, #235, #236), in a rule with `category: network`
-     and `service: connection` for `event.duration` and others (#236; `CATEGORY_UNMAPPED_FIELD_REASONS` holds the
-     reasons of each field group), and in a rule whose product and service are in `PRODUCT_UNMAPPED_FIELD_REASONS` for
-     that log source's fields (#121, #122, #123, #129). That last table has rows for `azure` `riskdetection` and `pim`
-     too, which get no log type and no mappings. A mapping in an earlier pipeline of the operator's, or step 5, renames
-     the field first, so it isn't refused;
+     `SYSMON_UNMAPPED_FIELD_REASONS` (#236; when the step for Sysmon's fields ran on the rule, its own reasons for the
+     fields in `SYSMON_FIELDS` come before all others, see `sysmon.py` below), in an `image_load` or `driver_load`
+     category for `Signature` (`LOAD_UNMAPPED_FIELD_REASONS`), in a firewall rule for `username`
+     (`FIREWALL_UNMAPPED_FIELD_REASONS`, #210), in a proxy or web server rule for `cs-cookie` and others (#228, #229,
+     #235, #236), in a rule with `category: network` and `service: connection` for `event.duration` and others (#236;
+     `CATEGORY_UNMAPPED_FIELD_REASONS` holds the reasons of each field group), and in a rule whose product and service
+     are in `PRODUCT_UNMAPPED_FIELD_REASONS` for that log source's fields (#121, #122, #123, #129). That last table has
+     rows for `azure` `riskdetection` and `pim` too, which get no log type and no mappings. A mapping in an earlier
+     pipeline of the operator's, or step 5, renames the field first, so it isn't refused;
   11. on a field whose name ends in `integrity_level_rid` (`IntegrityLevel`, or the UDM field written directly), turns
      the six integrity level names and seven `S-1-16-` SIDs into the number UDM stores, ignoring case
      (`ConvertIntegrityLevelTransformation`, using `integrity_level_rids` in `mappings.py`), and writes names, SIDs,
@@ -798,12 +798,12 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `ImageLoaded` is also refused unless the rule is about one of EventID 6 and 7 only, because the other one's field is
     where `secops_udm` maps it (#108). `GrantedAccess` is refused in every Sysmon rule, and booleans on the fields in
     `_TEXT_BOOLEAN_FIELDS` become text.
-    - `sysmon_event_ids` (`event_types.py`) finds the rule's events: those of its category, limited to the ones its
-      condition on `EventID` allows, or without such a category the ones that condition requires.
+    - `sysmon_event_ids` (`event_types.py`) finds the rule's events: those whose `EventID` its condition requires. If
+      its category has Sysmon events, only those of the category count, or all of them when it requires none of them.
     - For a field that has rows but none for the rule's events, the step leaves a reason in the pipeline's state
       (`SYSMON_STEP_REASONS`), which says which events to limit the rule to. pySigma empties the state before each rule.
-      The check of field names (step 10) uses it when `secops_udm` doesn't map the field either. The reasons in
-      `mappings.py` say to add `secops_sysmon`, which is wrong once the step ran.
+      The check of field names (step 10) uses it when `secops_udm` doesn't map the field either. The reasons for
+      these fields in `mappings.py` say to add `secops_sysmon`, which is wrong once the step ran.
     - A condition on a process GUID (`_GUID_FIELDS`) gets the `SYSMON:` that the parser stores it with
       (`_with_guid_prefix`, on the value's parts, also in what `to_dict()` saves). A value with a leading `*`, one that
       already starts with the prefix, a leading placeholder and anything that isn't text stay. It is refused in a rule

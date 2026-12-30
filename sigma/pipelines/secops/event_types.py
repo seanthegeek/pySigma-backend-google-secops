@@ -854,8 +854,8 @@ def sysmon_event_ids(rule: SigmaRule) -> frozenset[str]:
 
     They are those of its category in `CATEGORY_SYSMON_EVENT_IDS`. For a category that has none there, or no category,
     they are the IDs its condition requires (`pinned_values`). For a category that has several, such as `wmi_event`,
-    they are those of the category that the condition allows (#236), or all of them when it allows none. The condition
-    is read only when a section mentions `EventID`.
+    they are those of the category that the condition requires (#236), or all when it requires none. The condition is
+    read only when a section mentions `EventID`.
     """
     of_category = frozenset(CATEGORY_SYSMON_EVENT_IDS.get(rule.logsource.category or "", ()))
     if len(of_category) == 1 or not any(

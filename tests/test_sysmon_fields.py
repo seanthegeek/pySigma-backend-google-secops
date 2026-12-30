@@ -6,13 +6,14 @@ The rows and the lists of events are written out here from Google's WINDOWS_SYSM
 
 import random
 from collections import Counter
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
 
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
-from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
+from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaValueError
 from sigma.pipelines.secops import secops_sysmon_pipeline, secops_udm_pipeline
 from sigma.pipelines.secops.errors import InvalidUDMFieldError
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
@@ -20,7 +21,9 @@ from sigma.processing.transformations import (
     QueryExpressionPlaceholderTransformation,
     ValueListPlaceholderTransformation,
 )
-from sigma.rule import SigmaRule
+from sigma.processing.transformations.base import DetectionItemTransformation
+from sigma.rule import SigmaDetectionItem, SigmaRule
+from sigma.types import SigmaString
 from tests.query_oracle import Event, compile_query, sigma_matches
 
 FORMATS = pytest.mark.parametrize("output_format", ["default", "yara_l"])
@@ -203,7 +206,7 @@ def test_hash_outside_the_events_of_the_page_is_refused(event: int) -> None:
     assert _message(_rule({"EventID": event, "Hash": "SHA1=ab"})) == (
         f"{_plain('Hash')}: Google's parser for Sysmon stores it in the grouped field hash for EventIDs 1, 6, 7, 15, "
         "16, 23, 24 and 26 only, and this rule isn't limited to those events. To use the field, limit the rule to "
-        "them, with its category or a condition on EventID"
+        "them, with a condition on EventID or a category that has no other events"
     )
 
 
@@ -279,7 +282,8 @@ def test_event_ids_outside_the_category_do_not_limit_it(event_id: Any) -> None:
 def _one_event(field: str, udm: str, event: int) -> str:
     return (
         f"{_plain(field)}: Google's parser for Sysmon stores it in {udm} for EventID {event} only, and this rule isn't "
-        "limited to that event. To use the field, limit the rule to it, with its category or a condition on EventID"
+        "limited to that event. To use the field, limit the rule to it, with a condition on EventID or a category that "
+        "has no other events"
     )
 
 
@@ -301,14 +305,15 @@ def _one_event(field: str, udm: str, event: int) -> str:
             {"EventID": [1, 3], "TargetFilename": "a"},
             f"{_plain('TargetFilename')}: Google's parser for Sysmon stores it in target.file.full_path for EventIDs "
             "2, 11, 15, 23 and 26 only, and this rule isn't limited to those events. To use the field, limit the rule "
-            "to them, with its category or a condition on EventID",
+            "to them, with a condition on EventID or a category that has no other events",
         ),
         (
             WMI,
             {"Name": "a"},
             f"{_plain('Name')}: Google's parser for Sysmon stores it in target.application for EventID 19 and in "
             f"{_label('Name')} for EventID 20, and this rule isn't limited to the events of one of these. To use the "
-            "field, limit the rule to the events of one, with its category or a condition on EventID",
+            "field, limit the rule to the events of one, with a condition on EventID or a category that has no other "
+            "events",
         ),
     ],
 )
@@ -497,6 +502,17 @@ def test_secops_udm_maps_them_in_a_rule_that_names_sysmon() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "logsource", [{"service": "security"}, {"category": "authentication"}, {"category": "process_creation"}], ids=str
+)
+def test_a_logon_guid_in_a_rule_without_the_authentication_mappings(logsource: dict[str, str]) -> None:
+    rule = _rule({"LogonGuid": "a"}, {"product": "windows", **logsource})
+    assert _message(rule, secops_udm_pipeline(prepend_metadata=False)).startswith(
+        f"{_plain('LogonGuid')}: secops_udm maps it to no field in this rule, and Google's parser for Sysmon stores it "
+        f"in {_extra('LogonGuid')}. If Sysmon"
+    )
+
+
 def test_a_security_rule_keeps_its_logon_guid() -> None:
     rule = _rule({"EventID": 4624, "LogonGuid": "a"}, {"service": "security", "product": "windows"})
     assert _convert(rule) == (
@@ -597,7 +613,6 @@ def test_the_values_of_a_placeholder_replaced_first_get_the_prefix() -> None:
 
 
 def test_a_saved_rule_has_the_values_of_a_replaced_placeholder() -> None:
-    """pySigma's step changes the values and not the original ones, so an item then has one of these and two values."""
     replace = ProcessingPipeline(
         [ProcessingItem(ValueListPlaceholderTransformation())], vars={"guids": ["{a}", "SYSMON:{b}"]}
     )
@@ -608,6 +623,41 @@ def test_a_saved_rule_has_the_values_of_a_replaced_placeholder() -> None:
     saved = converted.to_dict()
     assert saved["detection"]["sel"] == {f"{TARGET_GUID}|expand": ["SYSMON:{a}", "SYSMON:{b}"]}
     assert _convert(saved) == query
+
+
+@dataclass
+class _AddValue(DetectionItemTransformation):
+    """A user's step that adds a value to `ProcessGuid`, and leaves what `to_dict()` saves alone or marks it as lost."""
+
+    lost: bool = False
+
+    def apply_detection_item(self, detection_item: SigmaDetectionItem) -> None:
+        if detection_item.field == "ProcessGuid":
+            detection_item.value = [*detection_item.value, SigmaString("{b}")]
+            if self.lost:
+                detection_item.original_value = None
+
+
+def _converted_after(step: _AddValue) -> tuple[str, SigmaRule]:
+    rules = SigmaCollection.from_dicts([_rule({"ProcessGuid": "{a}"}, PROCESS)])
+    [query] = SecOpsBackend(ProcessingPipeline([ProcessingItem(step)]) + _both()).convert(rules)
+    assert query == rf"{TARGET_GUID} = /^SYSMON:\{{a\}}$|^SYSMON:\{{b\}}$/ nocase"
+    [converted] = rules.rules
+    assert isinstance(converted, SigmaRule)
+    return query, converted
+
+
+def test_a_saved_rule_has_a_value_that_an_earlier_step_added() -> None:
+    query, converted = _converted_after(_AddValue())
+    saved = converted.to_dict()
+    assert saved["detection"]["sel"] == {TARGET_GUID: ["SYSMON:{a}", "SYSMON:{b}"]}
+    assert _convert(saved) == query
+
+
+def test_a_rule_that_an_earlier_step_marked_as_not_savable_stays_so() -> None:
+    _, converted = _converted_after(_AddValue(lost=True))
+    with pytest.raises(SigmaValueError):
+        converted.to_dict()
 
 
 # --- GUID conditions compared with the rule on random events --------------------------------------------------------

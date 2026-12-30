@@ -4,6 +4,7 @@
 import random
 import re
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from sigma.exceptions import (
     SigmaFeatureNotSupportedByBackendError,
     SigmaRuleLocation,
     SigmaTransformationError,
+    SigmaValueError,
 )
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.pipelines.secops.errors import InvalidUDMFieldError
@@ -30,7 +32,9 @@ from sigma.processing.transformations import (
     StrictFieldMappingFailure,
     ValueListPlaceholderTransformation,
 )
-from sigma.rule import SigmaRule
+from sigma.processing.transformations.base import DetectionItemTransformation
+from sigma.rule import SigmaDetectionItem, SigmaRule
+from sigma.types import SigmaString
 from tests.correlation_helpers import CheckedBackend, collection, correlation, expected_rule
 from tests.query_oracle import Event, compile_query
 
@@ -535,7 +539,6 @@ def test_a_placeholder() -> None:
 
 
 def test_a_saved_rule_has_the_protocols_of_a_placeholder() -> None:
-    """pySigma's step changes the values and not the original ones, so the item has one of these and two values."""
     values = ProcessingPipeline([ProcessingItem(ValueListPlaceholderTransformation())], vars={"names": ["krb", "ssh"]})
     rules = SigmaCollection.from_dicts([_rule({"network.protocol|expand": "%names%"}, CONNECTION)])
     [query] = SecOpsBackend(values + secops_udm_pipeline(prepend_metadata=False)).convert(rules)
@@ -543,6 +546,36 @@ def test_a_saved_rule_has_the_protocols_of_a_placeholder() -> None:
     [rule] = rules.rules
     saved = rule.to_dict()
     assert saved["detection"]["sel"] == {f"{PROTOCOL}|expand": ["KRB5", "ssh"]}
+    assert _convert(saved, prepend_metadata=False) == query
+
+
+@dataclass
+class _AddValue(DetectionItemTransformation):
+    """A user's step that adds a value to `network.protocol`, and leaves what `to_dict()` saves alone or marks it as
+    lost."""
+
+    lost: bool = False
+
+    def apply_detection_item(self, detection_item: SigmaDetectionItem) -> None:
+        if detection_item.field == "network.protocol":
+            detection_item.value = [*detection_item.value, SigmaString("ssh")]
+            if self.lost:
+                detection_item.original_value = None
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["left alone", "marked as lost"])
+def test_what_is_saved_after_a_step_that_added_a_protocol(lost: bool) -> None:
+    pipeline = ProcessingPipeline([ProcessingItem(_AddValue(lost))]) + secops_udm_pipeline(prepend_metadata=False)
+    rules = SigmaCollection.from_dicts([_rule({"network.protocol": "krb"}, CONNECTION)])
+    [query] = SecOpsBackend(pipeline).convert(rules)
+    assert query == f'({PROTOCOL} = "KRB5" OR {PROTOCOL} = "SSH")'
+    [rule] = rules.rules
+    if lost:
+        with pytest.raises(SigmaValueError):
+            rule.to_dict()
+        return
+    saved = rule.to_dict()
+    assert saved["detection"]["sel"] == {PROTOCOL: ["KRB5", "ssh"]}
     assert _convert(saved, prepend_metadata=False) == query
 
 

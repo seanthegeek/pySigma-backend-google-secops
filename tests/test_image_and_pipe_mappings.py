@@ -198,7 +198,12 @@ REFUSED = {
     ),
     "GrantedAccess": (ACCESS, f"{PLAIN.format(field='GrantedAccess')}: {GRANTED}"),
     "LogonId": (PROCESS, _sysmon_reason("LogonId", "principal.network.session_id")),
-    "LogonGuid": (PROCESS, _sysmon_reason("LogonGuid", 'additional.fields["LogonGuid"]')),
+    "LogonGuid": (
+        PROCESS,
+        _sysmon_reason("LogonGuid", 'additional.fields["LogonGuid"]').replace(
+            "maps it to no field", "maps it to no field in this rule"
+        ),
+    ),
     "TerminalSessionId": (PROCESS, _sysmon_reason("TerminalSessionId", 'additional.fields["TerminalSessionId"]')),
     "UtcTime": (
         PROCESS,
@@ -422,8 +427,8 @@ def _two_events(field: str, udm: str, events: str) -> str:
     """The message once the step for Sysmon's fields ran. It doesn't say to add secops_sysmon."""
     return (
         f"{PLAIN.format(field=field)}: Google's parser for Sysmon stores it in {udm} for EventIDs {events} only, and "
-        "this rule isn't limited to those events. To use the field, limit the rule to them, with its category or a "
-        "condition on EventID"
+        "this rule isn't limited to those events. To use the field, limit the rule to them, with a condition on "
+        "EventID or a category that has no other events"
     )
 
 
@@ -433,8 +438,8 @@ PARTLY = {
     "Description": (
         f"{PLAIN.format(field='Description')}: Google's parser for Sysmon stores it in {SOFTWARE}.description for "
         "EventIDs 1 and 7 and in security_result.description for EventID 255, and this rule isn't limited to the "
-        "events of one of these. To use the field, limit the rule to the events of one, with its category or a "
-        "condition on EventID"
+        "events of one of these. To use the field, limit the rule to the events of one, with a condition on "
+        "EventID or a category that has no other events"
     ),
     "Product": _two_events("Product", f"{SOFTWARE}.name", "1 and 7"),
     "Company": _two_events("Company", f"{SOFTWARE}.vendor_name", "1 and 7"),

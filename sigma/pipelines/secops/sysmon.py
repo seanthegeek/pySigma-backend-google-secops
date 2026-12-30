@@ -190,8 +190,9 @@ SYSMON_FIELDS: tuple[SysmonField, ...] = (
     # the ExecutionProcessID log field value is not empty then, ExecutionProcessID log field is mapped to the
     # principal.process.pid UDM field. Else ProcessId log field is mapped to the principal.process.pid UDM field." Only
     # the events for which `secops_udm` gives target.process.pid in some rules, by the category or the event ID, have a
-    # row. For events 1 and 5, the page has target.process.pid too. For all others, `secops_udm` gives the grouped field
-    # process_id, which covers both fields.
+    # row. For events 1 and 5, the page has target.process.pid too, and for 12 to 14 `secops_udm` gives
+    # principal.process.pid, as the page does. Events 6, 8, 10 and 19 to 21 have no ProcessId. For the others,
+    # `secops_udm` gives the grouped field process_id, which covers both fields.
     SysmonField("ProcessId", "principal.process.pid", frozenset({"7", "24", "25"})),
     # "If the EventID log field value contain one of the following values: 2 11 15 23 26 then, TargetFilename log field
     # is mapped to the target.file.full_path UDM field."
@@ -356,8 +357,8 @@ def _other_events_reason(rows: list[SysmonField]) -> str:
         where = f"{', '.join(places[:-1])} and in {places[-1]}"
         limited = "limited to the events of one of these. To use the field, limit the rule to the events of one"
     return (
-        f"Google's parser for Sysmon stores it in {where}, and this rule isn't {limited}, with its category or a "
-        "condition on EventID"
+        f"Google's parser for Sysmon stores it in {where}, and this rule isn't {limited}, with a condition on "
+        "EventID or a category that has no other events"
     )
 
 
@@ -419,6 +420,7 @@ def _prefix_guids(item: SigmaDetectionItem) -> None:
                 for original, was_changed in zip(item.original_value, changed, strict=True)
             ]
         else:
+            # An earlier step added or removed values and left `original_value` alone.
             item.original_value = list(values)
 
 

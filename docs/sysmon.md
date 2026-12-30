@@ -94,8 +94,8 @@ All other rules are left alone, such as those for Linux or macOS, for `service: 
 | `Description` | 255 | an error | `security_result.description` |
 
 - **A field with events in its row changes only in rules about those events**, except `CurrentDirectory`, `User` and
-  `QueryStatus`. A rule is about the events of its category, and if there are several, about those that its condition on
-  `EventID` allows. A `service: sysmon` rule without such a category is about the EventIDs its condition requires. All
+  `QueryStatus`. A rule is about the events of its category, and if there are several, about those whose EventID its
+  condition requires. A `service: sysmon` rule without such a category is about the EventIDs its condition requires. All
   of the rule's events must be in one row. So a `wmi_event` rule, which is about EventIDs 19, 20 and 21, can use
   `Operation` but not `Destination`: add `EventID: 20` to it. The fields marked "all", and those three, change in every
   rule the pipeline changes, also where the page gives only the event in the row. In a rule about other events, a field

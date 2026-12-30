@@ -241,8 +241,8 @@ In a `service: netflow` rule:
 Google's [NETFLOW_OTEL parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/netflow-otel)
 puts the source and destination addresses and ports in these UDM fields. It has no received bytes: it stores the total
 in `network.sent_bytes`. The page for Google Cloud VPC flow logs has only sent bytes too. So a condition on
-`destination.bytes` for a number above 0 finds none of those logs. One for 0 or `null`, or a negated one for a number,
-does, because a number that isn't set reads as 0.
+`destination.bytes` for a number above 0 finds none of those logs. One for 0 or `null`, or a negated one for a number
+above 0, does, because a number that isn't set reads as 0.
 
 **Some parsers don't count the bytes from the source's side.** For an inbound flow, the Azure NSG Flow page puts the
 bytes that the destination sent in `network.sent_bytes`. The AWS page has one count for each record, in
