@@ -60,6 +60,149 @@ LOAD_UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
     }
 )
 
+
+def _left_unmapped(why: str, *fields: str) -> dict[str, str]:
+    """A reason for each field: `why`, and how to search it anyway."""
+    return {
+        field: (
+            f"{why}. In the rule, write the UDM field your parser fills, or map {field} to it in a processing pipeline "
+            "of your own that runs before secops_udm"
+        )
+        for field in fields
+    }
+
+
+_SIGNIN_PARSERS = "Google's two parsers for Entra sign-in logs (AZURE_AD and AZURE_AD_SIGNIN)"
+
+# Fields that the Microsoft Entra ID and Okta rules in SigmaHQ's rules/ folder use and that have no one UDM field
+# (#121, #122, #123), keyed by the rule's product and service. Each reason rests on the pages and change logs named at
+# the field groups `okta`, `entra_audit` and `entra_signin` below (read 2026-12-29), and for Privileged Identity
+# Management on Google's list of parsers
+# (https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/supported-default-parsers).
+PRODUCT_UNMAPPED_FIELD_REASONS: Mapping[tuple[str | None, str | None], Mapping[str, str]] = MappingProxyType(
+    {
+        ("azure", "auditlogs"): MappingProxyType(
+            {
+                **_left_unmapped(
+                    "Google's parser for Entra audit logs stores the parts of this list or object in many different "
+                    "fields, so no one UDM field holds all of it",
+                    "Initiatedby",
+                    "TargetResources",
+                    "TargetResources.modifiedProperties",
+                    "properties.targetResources",
+                ),
+                **_left_unmapped(
+                    "Google's page for Entra audit logs has no field Target, only parts such as target.displayName and "
+                    "target.id, which it stores in different fields",
+                    "Target",
+                ),
+                **_left_unmapped(
+                    "Google's parser for Entra audit logs stores a changed property in a field that depends on the "
+                    "activity and the property's name, or in labels without saying under which key",
+                    "TargetResources.ModifiedProperties.DisplayName",
+                    "TargetResources.ModifiedProperties.NewValue",
+                    "TargetResources.modifiedProperties.newValue",
+                ),
+                **_left_unmapped(
+                    "Google's page and change log for Entra audit logs give different UDM fields for a target's type",
+                    "targetResources.type",
+                ),
+                **_left_unmapped(
+                    "Google's change log for Entra audit logs puts properties.ActivityType in additional.fields "
+                    "without saying under which key",
+                    "ActivityType",
+                    "activityType",
+                ),
+                **_left_unmapped(
+                    "Google's pages for Entra audit logs don't name additionalInfo: they put AdditionalDetails as a "
+                    "whole in additional.fields, and send single entries of additionalDetails to other fields",
+                    "additionalDetails.additionalInfo",
+                ),
+                **_left_unmapped(
+                    "Google's pages for Entra audit logs have no field of this name",
+                    "ConsentContext.IsAdminConsent",
+                    "failure_status_reason",
+                ),
+            }
+        ),
+        ("azure", "signinlogs"): MappingProxyType(
+            {
+                **_left_unmapped(
+                    f"{_SIGNIN_PARSERS} store it in different fields, so no one UDM field finds it in both",
+                    "AuthenticationRequirement",
+                ),
+                **_left_unmapped(
+                    "Google's page for AZURE_AD_SIGNIN puts it in security_result.rule_id, and AZURE_AD's page and "
+                    "change log, which name it only with a small r (resultType), put it in additional.fields",
+                    "ResultType",
+                ),
+                **_left_unmapped(
+                    "Google's change log for AZURE_AD_SIGNIN puts it in security_result.summary, and the one for "
+                    "AZURE_AD, which names it only with a small r (resultDescription), in security_result.description",
+                    "ResultDescription",
+                ),
+                **_left_unmapped(
+                    "Google's pages for Entra sign-in logs give different UDM fields for it: AZURE_AD's puts "
+                    "record_DeviceDetail_deviceId in principal.asset.asset_id, and AZURE_AD_SIGNIN's puts "
+                    "DeviceDetail.deviceId in security_result.detection_fields",
+                    "DeviceDetail.deviceId",
+                ),
+                **_left_unmapped(
+                    f"The latest change log entries about it for {_SIGNIN_PARSERS} put it in "
+                    "target.resource.attribute.labels without saying under which key",
+                    "ResourceDisplayName",
+                ),
+                **_left_unmapped(
+                    "In the sign-in log it is a group of values, such as errorCode and failureReason, which "
+                    f"{_SIGNIN_PARSERS} store in different fields, so no one UDM field holds all of it",
+                    "Status",
+                ),
+                **_left_unmapped(
+                    f"The pages of {_SIGNIN_PARSERS} put this value, in the spellings they name, among labels or "
+                    "additional fields without saying under which key",
+                    "DeviceDetail.isCompliant",
+                    "DeviceDetail.trusttype",
+                    "NetworkLocationDetails",
+                    "RiskState",
+                    "conditionalAccessStatus",
+                ),
+                **_left_unmapped(
+                    f"The pages of {_SIGNIN_PARSERS} have no field of this name",
+                    "ActivityDetails",
+                    "Username",
+                    "properties.message",
+                ),
+            }
+        ),
+        ("azure", "riskdetection"): MappingProxyType(
+            _left_unmapped(
+                "Google's pages for its Entra ID parsers don't say under which key riskEventType is stored",
+                "riskEventType",
+            )
+        ),
+        ("azure", "pim"): MappingProxyType(
+            _left_unmapped(
+                "Google's list of parsers names none for Entra Privileged Identity Management alerts, so no UDM field "
+                "is documented for riskEventType",
+                "riskEventType",
+            )
+        ),
+        ("okta", "okta"): MappingProxyType(
+            {
+                **_left_unmapped(
+                    "Google's parser for Okta stores the parts of logOnlySecurityData in different fields, so no one "
+                    "UDM field holds all of it",
+                    "debugContext.debugData.logOnlySecurityData",
+                ),
+                **_left_unmapped(
+                    "Google's parser for Okta stores a target's name in a field that depends on the target's type",
+                    "target.displayName",
+                ),
+            }
+        ),
+    }
+)
+
 # Sigma fields that are left unmapped on purpose, and why. `InvalidUDMFieldError` (`errors.py`) and the correlation
 # checks add the reason to the error. A mapping in an earlier pipeline of the operator's renames the field first, so
 # neither sees it. Nor do they see a field that the Sysmon step (`sysmon.py`) has mapped, which it does for some of
@@ -379,6 +522,81 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             # log field is mapped to the security_result.action_details UDM field. [...]
             "action": "security_result.action_details",
             "cfgpath": 'additional.fields["cfgpath"]',  # cfgpath | additional.fields[cfgpath] |
+        },
+        # For a rule with `product: okta` and `service: okta` (#123). Each comment quotes the row of the "UDM mapping
+        # table" on Google's Okta page (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/okta,
+        # last updated 2026-12-29, read 2026-12-29) as "Log Field | UDM Mapping | Logic", or of its change log
+        # (https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/okta-changelog). Three mappings, which the
+        # page gives differently or without the field or key, are checked on real events.
+        "okta": {
+            "eventType": "metadata.product_event_type",  # eventType | metadata.product_event_type |
+            "displayMessage": "security_result.summary",  # displayMessage | security_result.summary |
+            # Checked on real events. The page has "outcome.result detail.outcome.result | security_result.action |".
+            "outcome.result": "security_result.action_details",
+            # outcome.reason detail.outcome.reason | security_result.category_details |
+            "outcome.reason": "security_result.category_details",
+            # The key is checked on real events. The page has "legacyEventType | security_result.detection_fields |
+            # Mapped from changelog".
+            "legacyEventType": 'security_result.detection_fields["legacyEventType"]',
+            # msg.actor.alternateId | See the remark. | If parsing fails, this is mapped to principal.user.userid or
+            # else maps the username to principal.user.userid or username@domain to principal.user.email_addresses.
+            "actor.alternateId": "principal.user.email_addresses",
+            # Checked on real events. The change log of 2022-03-22 says "debugContext.debugData.behaviors mapped to
+            # security_result.description."
+            "debugContext.debugData.behaviors": "security_result.description",
+            # debugContext.debugData.requestUri | target.url |
+            "debugContext.debugData.requestUri": "target.url",
+            # The "UDM mapping delta" row "securityContext.isProxy | additional.fields | network.is_proxy", as "Log
+            # field | Old mapping | Current mapping". Other rows of the page put it in
+            # security_result.detection_fields.
+            "securityContext.isProxy": "network.is_proxy",
+        },
+        # For a rule with `product: azure` and `service: auditlogs`, Microsoft Entra ID's audit logs (#121). Each
+        # comment quotes the row of the "UDM mapping table" on Google's page
+        # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/azure-ad-audit, last updated
+        # 2026-12-29, read 2026-12-29) as "Log Field | UDM Mapping | Logic", or of its change log
+        # (https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/azure-ad-audit-changelog).
+        "entra_audit": {
+            # Most of SigmaHQ's rules write an activity's name, such as "Add member to role", in this field. The page
+            # stores the name in metadata.product_event_type (the rows below). The page has "record_properties_message |
+            # metadata.description | Mapped when record_properties_message != ``": that is the log's
+            # record.properties.message, which its change log of 2025-10-08 also puts there.
+            "properties.message": "metadata.product_event_type",
+            "operationName": "metadata.product_event_type",  # operationName | metadata.product_event_type |
+            "OperationName": "metadata.product_event_type",  # OperationName | metadata.product_event_type |
+            # activityDisplayName | metadata.product_event_type | Directly mapped. The page also has
+            # "ActivityDisplayName | metadata.description | Directly mapped", with the other capital letter.
+            "ActivityDisplayName": "metadata.product_event_type",
+            # Both checked on real events. The page has "Category | security_result.category_details | Mapped:
+            # (?i)Device → Category". For category with a small c, the change log of 2022-09-16 says "Mapped category
+            # and properties.category to security_result.category_details."
+            "Category": "security_result.category_details",
+            "category": "security_result.category_details",
+            # Checked on real events. The change log of 2024-05-20 names the key: "Changed key name of loggedByService
+            # field to loggedByService from log_Service."
+            "LoggedByService": 'additional.fields["loggedByService"]',
+            # Most of SigmaHQ's rules write the activity's result, such as "Success", in these two. result |
+            # security_result.summary | Directly mapped. The page also has "Result | security_result.description |
+            # Directly mapped", with the capital letter. azure_tap_added writes a text in Status that reads as the
+            # result's reason, which the page puts elsewhere: "resultReason | security_result.description".
+            "Status": "security_result.summary",
+            # The change log of 2026-01-29: "Newly mapped properties.result raw log field with
+            # event.idm.read_only_udm.security_result.summary UDM field."
+            "properties.result": "security_result.summary",
+        },
+        # For a rule with `product: azure` and `service: signinlogs`, Microsoft Entra ID's sign-in logs (#122). Google
+        # has two parsers for them, AZURE_AD and AZURE_AD_SIGNIN, so only fields that both store alike are here. They
+        # haven't been checked on real events. Each comment quotes the rows of the two pages
+        # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/azure-ad, last updated 2026-12-29,
+        # and https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/azure-ad-signin, last updated
+        # 2026-12-21, both read 2026-12-29) as "Log Field | UDM Mapping | Logic".
+        "entra_signin": {
+            # AZURE_AD: "userAgent | network.http.user_agent | Directly mapped". AZURE_AD_SIGNIN: "UserAgent |
+            # network.http.user_agent | Directly mapped", and its change log of 2026-09-02 adds userAgent.
+            "userAgent": "network.http.user_agent",
+            # AZURE_AD: "record_ClientAppUsed | principal.application | Directly mapped". AZURE_AD_SIGNIN:
+            # "clientAppUsed | event.idm.read_only_udm.principal.application | Mapped from changelog".
+            "ClientApp": "principal.application",
         },
     }
 

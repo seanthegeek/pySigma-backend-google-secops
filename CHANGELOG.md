@@ -822,6 +822,15 @@ by AttackIQ as `pysigma-backend-secops`.
   `service: onelogin.events` (`event_type_id`), `product: cisco` with `service: duo` (`event_type` and `reason`, Duo's
   authentication logs only) and `product: fortigate` with `service: event` (`action` and `cfgpath`). The mappings follow
   Google's parser pages and haven't been checked on real events.
+- Rules for Okta and Microsoft Entra ID search only that product's logs and have their fields mapped
+  ([#121](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/121),
+  [#122](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/122),
+  [#123](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/123)): `product: okta` with
+  `service: okta`, and `product: azure` with `service: auditlogs` or `signinlogs`. Sign-in rules search both of
+  Google's sign-in log types, and only `userAgent` and `ClientApp` are mapped there. The sign-in mappings haven't
+  been checked on real events. For many of the fields of these rules that can't be mapped, and for `riskEventType` in
+  `riskdetection` and `pim` rules, the error says why. See
+  [Products](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/products.md).
 - Image load, driver load, process access, remote thread and file description fields convert
   ([#108](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/108)). 1.0.0 had no mapping for them.
   With `secops_udm` alone, `ImageLoaded`, `SourceImage` and `TargetImage` are mapped, and `Description`, `Product` and
