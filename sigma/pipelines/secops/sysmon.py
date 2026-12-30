@@ -342,6 +342,13 @@ def _listed(event_ids: frozenset[str]) -> str:
     return f"EventID {ids[0]}" if len(ids) == 1 else f"EventIDs {', '.join(ids[:-1])} and {ids[-1]}"
 
 
+# How to limit a rule to errors. The WINDOWS_SYSMON page's `EventID` row, read 2026-12-30: "If the EventID log field
+# value is equal to 255 then, the metadata.product_event_type UDM field is set to Error - [255]. Else EventID log field
+# is mapped to the metadata.product_event_type UDM field".
+_ERROR_EVENT_ID = "255"
+_ERROR_EVENTS = "category: sysmon_error, not EventID: 255, because the parser stores that ID as Error - [255]"
+
+
 def _other_events_reason(rows: list[SysmonField]) -> str:
     """Why a field isn't mapped in a rule about events that none of its rows is about."""
     places = [
@@ -356,10 +363,10 @@ def _other_events_reason(rows: list[SysmonField]) -> str:
     else:
         where = f"{', '.join(places[:-1])} and in {places[-1]}"
         limited = "limited to the events of one of these. To use the field, limit the rule to the events of one"
-    return (
-        f"Google's parser for Sysmon stores it in {where}, and this rule isn't {limited}, with a condition on "
-        "EventID or a category that has no other events"
-    )
+    how = "with a condition on EventID or a category that has no other events"
+    if any(row.event_ids == {_ERROR_EVENT_ID} for row in rows):
+        how = f"with {_ERROR_EVENTS}" if len(rows) == 1 else f"{how}. For errors, use {_ERROR_EVENTS}"
+    return f"Google's parser for Sysmon stores it in {where}, and this rule isn't {limited}, {how}"
 
 
 def _unmapped_reasons(event_ids: frozenset[str]) -> dict[str, str]:

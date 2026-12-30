@@ -439,7 +439,8 @@ PARTLY = {
         f"{PLAIN.format(field='Description')}: Google's parser for Sysmon stores it in {SOFTWARE}.description for "
         "EventIDs 1 and 7 and in security_result.description for EventID 255, and this rule isn't limited to the "
         "events of one of these. To use the field, limit the rule to the events of one, with a condition on "
-        "EventID or a category that has no other events"
+        "EventID or a category that has no other events. For errors, use category: sysmon_error, not EventID: 255, "
+        "because the parser stores that ID as Error - [255]"
     ),
     "Product": _two_events("Product", f"{SOFTWARE}.name", "1 and 7"),
     "Company": _two_events("Company", f"{SOFTWARE}.vendor_name", "1 and 7"),

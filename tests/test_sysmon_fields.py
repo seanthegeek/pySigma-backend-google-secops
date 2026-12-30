@@ -315,6 +315,23 @@ def _one_event(field: str, udm: str, event: int) -> str:
             "field, limit the rule to the events of one, with a condition on EventID or a category that has no other "
             "events",
         ),
+        # The parser stores the ID of an error as text, so the advice isn't a condition on EventID.
+        (
+            SYSMON,
+            {"ID": "a"},
+            f"{_plain('ID')}: Google's parser for Sysmon stores it in security_result.summary for EventID 255 only, "
+            "and this rule isn't limited to that event. To use the field, limit the rule to it, with category: "
+            "sysmon_error, not EventID: 255, because the parser stores that ID as Error - [255]",
+        ),
+        (
+            SYSMON,
+            {"Description": "a"},
+            f"{_plain('Description')}: Google's parser for Sysmon stores it in target.asset.software.description for "
+            "EventIDs 1 and 7 and in security_result.description for EventID 255, and this rule isn't limited to the "
+            "events of one of these. To use the field, limit the rule to the events of one, with a condition on "
+            "EventID or a category that has no other events. For errors, use category: sysmon_error, not EventID: 255, "
+            "because the parser stores that ID as Error - [255]",
+        ),
     ],
 )
 def test_the_error_with_secops_sysmon_says_to_limit_the_rule(

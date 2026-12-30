@@ -100,7 +100,7 @@ All other rules are left alone, such as those for Linux or macOS, for `service: 
   `Operation` but not `Destination`: add `EventID: 20` to it. The fields marked "all", and those three, change in every
   rule the pipeline changes, also where the page gives only the event in the row. In a rule about other events, a field
   is left to `secops_udm`, except a process GUID, which is an error in a condition. If `secops_udm` doesn't map the
-  field either, the error names the EventIDs to limit the rule to.
+  field either, the error says which events to limit the rule to.
 - **For errors, use `category: sysmon_error` rather than `EventID: 255`.** The page stores the ID of these events as
   `Error - [255]`, which a condition on `EventID: 255` doesn't match. This hasn't been checked on real events.
 - **A `sysmon_status` rule can use `State`, `Version` and `ConfigurationFileHash`**, although it is about EventIDs 4 and
@@ -190,7 +190,8 @@ value of a condition at its backslash:
   page has no events 27 to 29 either.
 - **`RuleName` and `ID` can't be asked whether they are set** (`null`, an empty string, `|exists` or `*` alone), because
   the parser writes other text in the same UDM field. It writes `EventID: 1` next to the rule name, so a value of
-  `RuleName` that matches that text finds every such event.
+  `RuleName` that matches that text finds every such event. A correlation rule that groups by `RuleName`, or counts its
+  values, probably gets that text as a value too.
 - **`ProcessId` may not be found.** For many events, the page stores `ExecutionProcessID` instead of `ProcessId` when
   the event has one.
 - **`QueryResults` holds less than Sysmon writes.** The page stores the parts it reads out of it in
