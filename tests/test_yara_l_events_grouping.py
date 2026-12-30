@@ -1,10 +1,11 @@
-"""Parentheses in the YARA-L events: section and after the default format's event-type prefix (#40, #102).
+"""Parentheses in the YARA-L events: section and after the default format's metadata conditions (#40, #102).
 
 Google's expressions page says predicates on separate lines are joined with "and", and that an explicit "or" groups
 the predicates around it, but doesn't say how a line with an OR in the middle groups with the line before it (#40).
-So a line, and the query after the default format's prefix, is put in parentheses unless it can't have an OR outside
-them: the event-type line has none for a single event type, and the query has none only when the backend recorded
-that it wrote exactly that text and that the text has no OR outside parentheses (#102).
+So a line, and the query after the default format's conditions, is put in parentheses unless it can't have an OR
+outside them: the line of a metadata condition (here, the event type) has none for a single name, and the query has
+none only when the backend recorded that it wrote exactly that text and that the text has no OR outside parentheses
+(#102). tests/test_products.py has the log type line, and tests/test_zeek_rules.py the line for the kind of log.
 
 The expected text below is written out by hand for each case, parentheses included, and each case is checked again
 against has_or_outside_parentheses (tests/query_oracle.py), which reads the text without the backend's code.

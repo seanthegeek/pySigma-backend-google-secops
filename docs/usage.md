@@ -166,12 +166,13 @@ a [Zeek](products.md#zeek) rule, the event type, then the query. A line is put i
 `OR` outside them:
 
 - The log type line and the event type line have no parentheses when they have a single type. Several types are joined
-  with `OR` and kept in parentheses.
+  with `OR` and kept in parentheses. The line for the kind of Zeek log always has a single name, so it never has
+  parentheses.
 - The query line has no parentheses only when the backend has checked that the query it wrote has no `OR` outside
   parentheses. Any other query keeps them, for example when a query callback or another postprocessing step changed
   it.
-- The `default` format follows the same rule for the query after the `metadata.log_type` and
-  `metadata.event_type` conditions.
+- The `default` format follows the same rules. There, the conditions the rule has (on the log type, the kind of Zeek log
+  and the event type) and the query are joined with `AND`, in the same order.
 
 In the query, a grouped field such as `hash` or `user` is written as each of its member fields, because a YARA-L rule
 has no field for it (see [Grouped fields](grouped-fields.md)). A rule longer than 1,000,000 characters, which SecOps

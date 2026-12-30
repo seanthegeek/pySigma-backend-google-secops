@@ -1,13 +1,13 @@
 """Which UDM event types a Sigma rule's query is filtered on, which groups of field mappings it uses, and which log
-types it searches.
+types and kind of log it searches.
 
 The first two are separate decisions, made by separate code from separate tables, so that a change to one can't change
 the other:
 
-- **The filter.** The pipeline writes `metadata.event_type = ...` in front of every query and joins it to the rest
-  with AND, so the filter must name the event type that Google's parser stores for the events the rule is about.
-  Otherwise the query matches nothing. `resolve_event_types` decides it from tables that follow Google's parser
-  documentation:
+- **The filter.** The pipeline writes `metadata.event_type = ...` in front of the query of a rule that has event
+  types and joins it to the rest with AND, so the filter must name the event type that Google's parser stores for the
+  events the rule is about. Otherwise the query matches nothing. `resolve_event_types` decides it from tables that
+  follow Google's parser documentation:
 
   - Sysmon log sources (the Sigma categories that the taxonomy maps to Sysmon event IDs, and `service: sysmon`) follow
     the WINDOWS_SYSMON parser, "Field mapping reference: Event Identifier to Event Type":
@@ -349,7 +349,7 @@ def _load_winevtlog_event_types() -> dict[str, dict[str, frozenset[str]]]:
 WINEVTLOG_EVENT_TYPES: dict[str, dict[str, frozenset[str]]] = _load_winevtlog_event_types()
 
 # ---------------------------------------------------------------------------------------------------------------------
-# The log types: a rule that names a product searches only that product's logs.
+# The log types and the kind of log: a rule that names a product searches only that product's logs.
 # ---------------------------------------------------------------------------------------------------------------------
 
 

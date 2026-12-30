@@ -34,7 +34,8 @@ The field mappings are on [Field mappings](field-mappings.md), and the conversio
    4. the service;
    5. the product.
 3. **If none applies, no filter is written.** The query is then the same as with `prepend_metadata=False`, unless the
-   rule has a log type condition.
+   rule names a [product](products.md) that has a log type. Then it still has the condition on the log type and, for
+   Zeek, the one on the kind of log.
 
 EventIDs count only when the rule's condition requires them, and only when every one of them is in the table for that
 log:

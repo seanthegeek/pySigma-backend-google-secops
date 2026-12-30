@@ -468,7 +468,8 @@ by AttackIQ as `pysigma-backend-secops`.
   is now written in parentheses unless it can't have an `OR` outside them
   ([#40](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/40),
   [#102](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/102)):
-  - the event-type line has none for a single event type, and keeps them for several, which are joined with `OR`;
+  - the event-type line has none for a single event type, and keeps them for several, which are joined with `OR`. The
+    same goes for the log type line of a rule that names a product. The line for the kind of Zeek log never has them;
   - the query line has none only when the backend wrote it from the rule's condition and knows its text has no `OR`
     outside parentheses. It keeps them when the text has one (such as an `OR` of two selections, or a `|windash` or
     `|base64offset` value on its own), when the backend can't tell (a query expression that isn't part of an `and`),
@@ -479,7 +480,7 @@ by AttackIQ as `pysigma-backend-secops`.
   and `a and b` gives both lines without parentheses. The default format's prefix follows the same rule: 1.0.0 wrote
   `(metadata.event_type = "PROCESS_LAUNCH") AND (target.process.command_line = /mimikatz\.exe/ nocase)`, and the
   output is now `metadata.event_type = "PROCESS_LAUNCH" AND target.process.command_line = /mimikatz\.exe/ nocase`,
-  with parentheses around several event types and around a query that could have an `OR` outside them.
+  with parentheses around several event types or log types and around a query that could have an `OR` outside them.
   Whether SecOps accepts the new `meta:` keys, and whether an unparenthesised query line under an unparenthesised
   event-type line compiles and gives the same results, aren't confirmed on a tenant yet (#55).
 - YARA-L output used the section keyword `conditions:`; YARA-L 2.0 uses `condition:` (AttackIQ#5, by
@@ -816,9 +817,9 @@ by AttackIQ as `pysigma-backend-secops`.
   that product's log ([#127](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/127)). GitHub is the
   first product: a rule with `product: github` gets `metadata.log_type = "GITHUB"` in front of its query, and `action`,
   `actor`, `actor_ip`, `actor_location.country_code`, `user`, `org`, `repo`, `user_agent`, `oauth_application` and
-  `hashed_token` are mapped. `prepend_metadata=false` leaves out the log type condition together with the event type
-  filter. Rules for operating systems, categories and services get no log type condition. The mappings follow Google's
-  parser page. See
+  `hashed_token` are mapped. `prepend_metadata=false` leaves out the log type condition, the condition on the
+  kind of log that a Zeek rule has, and the event type filter. Rules for operating systems, categories and services get
+  no log type condition. The mappings follow Google's parser page. See
   [Products](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/products.md).
 - Rules for OneLogin, Cisco Duo and FortiGate search only that product's logs and have their fields mapped
   ([#132](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/132),

@@ -882,10 +882,11 @@ class SecOpsBackend(TextQueryBackend):
       convert_condition_not and convert_condition_field_eq_val methods, so a subclass that overrides those hooks
       doesn't change how a rule is converted.
     - The one backend option is prepend_metadata (sigma-cli's -O prepend_metadata=false): False leaves the
-      metadata.log_type and metadata.event_type conditions out, True writes them. It wins over the argument of
-      secops_udm_pipeline() and over the state an earlier pipeline step set, and does nothing without that pipeline,
-      which writes the conditions. Without it, the pipeline decides. Any other keyword argument is a TypeError, so a
-      subclass with options of its own must handle them before it calls super().__init__().
+      metadata.log_type, metadata.product_event_type (the kind of Zeek log) and metadata.event_type conditions out,
+      True writes them. It wins over the argument of secops_udm_pipeline() and over the state an earlier pipeline
+      step set, and does nothing without that pipeline, which writes the conditions. Without it, the pipeline
+      decides. Any other keyword argument is a TypeError, so a subclass with options of its own must handle them
+      before it calls super().__init__().
     """
 
     name: ClassVar[str] = "Google SecOps UDM backend"

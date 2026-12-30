@@ -4,7 +4,8 @@ When a rule names a product in the table below, with the service the table gives
 itself:
 
 - **It searches only that product's logs.** The query starts with a condition on the product's SecOps log type
-  ([#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)).
+  ([#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)). A [Zeek](#zeek) rule also searches
+  only the kind of log that its `service` names.
 - **It maps the fields of that product's log** to where Google's parser for the product stores them
   ([#127](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/127)).
 
@@ -47,8 +48,8 @@ In a YARA-L rule the condition is a line of its own in `events:`:
 - The [event type filter](event-types.md), when the rule has one, comes after these.
 - A rule's own `event_types` key changes only the event types. The other conditions and the product's field mappings
   stay.
-- In a [correlation rule](correlation-rules.md), each base rule keeps its own log type, so rules for different products
-  can be used together.
+- In a [correlation rule](correlation-rules.md), each base rule keeps its own log type and kind of Zeek log, so
+  rules for different products, or for different Zeek logs, can be used together.
 - **If your logs have another log type**, for example because you use a parser of your own, set
   [`prepend_metadata=false`](usage.md#backend-options). That leaves out the log type condition, and also the condition
   on the kind of Zeek log and the event type filter, for every rule you convert. The field mappings stay. You can add

@@ -1,4 +1,6 @@
-"""Rules that name a product: the condition on its log types (#114) and its field mappings (#127)."""
+"""Rules that name a product: the condition on its log types (#114) and its field mappings (#127).
+
+The condition on the kind of Zeek log is tested in test_zeek_rules.py."""
 
 import json
 import re

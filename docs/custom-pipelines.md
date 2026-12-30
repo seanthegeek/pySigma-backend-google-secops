@@ -23,7 +23,7 @@ You don't need one when:
   `target.process.file.full_path|endswith: '\cmd.exe'`. `secops_udm` leaves the names of UDM fields as they are.
 - **You only want to leave out the event type filter and the conditions on the log type and the kind of Zeek log.** Use
   the [`prepend_metadata` option](usage.md#backend-options).
-- **The rule names a product that this package limits to its log type**, such as GitHub (see [Products](products.md)).
+- **The rule names a product that this package limits to its own logs**, such as GitHub (see [Products](products.md)).
 
 If a mapping in `secops_udm` is wrong or missing for the parsers of several products, please
 [open an issue](https://github.com/seanthegeek/pySigma-backend-google-secops/issues) so that everyone gets the fix.

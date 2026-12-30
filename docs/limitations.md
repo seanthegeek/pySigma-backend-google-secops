@@ -18,10 +18,11 @@ can't work around them.
   require `EventID: 4104` in it. Google's
   [WINEVTLOG parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/winevtlog) names only
   Windows PowerShell, so where PowerShell 7's events are stored isn't documented.
-- **A broad rule can also find another product's events.** Only a rule that names a [product](products.md) searches one
-  log type. A rule for an operating system or a category, such as `category: process_creation`, searches the events of
-  every product, so one that tests only common values can match events it wasn't written for. To limit such rules to a
-  log type, add a condition [in a pipeline of your own](custom-pipelines.md#add-a-condition-to-every-query).
+- **A broad rule can also find another product's events.** Only a rule that names a [product](products.md) is limited
+  to that product's logs. A rule for an operating system or a category, such as `category: process_creation`,
+  searches the events of every product, so one that tests only common values can match events it wasn't written for. To
+  limit such rules to a log type, add a condition
+  [in a pipeline of your own](custom-pipelines.md#add-a-condition-to-every-query).
 - **An Okta rule that excludes IDs from `actor.alternateId` doesn't exclude all of them.** Google's
   [Okta parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/okta) stores names that
   aren't e-mail addresses in `principal.user.userid`, and the backend maps `actor.alternateId` to
