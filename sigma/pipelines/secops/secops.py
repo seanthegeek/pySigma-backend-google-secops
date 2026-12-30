@@ -7,6 +7,7 @@ from sigma.processing.conditions import (
 )
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline, QueryPostprocessingItem
 
+from .firewall import FirewallActionTransformation
 from .hashes import IMPORT_HASH_FIELD
 from .mappings import enum_mappings
 from .postprocessing import PrependMetadataPostprocessingTransformation
@@ -61,6 +62,13 @@ def _convert_sysmon_registry_event_type_proc_item() -> ProcessingItem:
     return ProcessingItem(
         identifier="secops_convert_sysmon_registry_event_type",
         transformation=ConvertSysmonRegistryEventTypeTransformation(udm_schema),
+    )
+
+
+def _firewall_action_proc_item() -> ProcessingItem:
+    return ProcessingItem(
+        identifier="secops_firewall_action",
+        transformation=FirewallActionTransformation(),
     )
 
 
@@ -144,6 +152,7 @@ def secops_udm_pipeline(prepend_metadata: bool = True) -> ProcessingPipeline:
             _set_event_source_proc_item(),
             _convert_sysmon_registry_event_type_proc_item(),
             *sysmon_items(named=True),
+            _firewall_action_proc_item(),
             _event_type_field_mapping_proc_item(),
             _grouped_alias_field_name_proc_item(),
             _udm_validation_proc_item(),

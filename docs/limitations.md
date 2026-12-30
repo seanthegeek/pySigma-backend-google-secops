@@ -112,6 +112,17 @@ can't work around them.
 - **The image load, thread, pipe and file description mappings haven't been checked on real events.** They follow
   Google's parser pages. A parser that the [field mappings page](field-mappings.md) doesn't name may store a field
   elsewhere.
+- **A [firewall rule](field-mappings.md#firewall-rules) doesn't find every firewall event**
+  ([#210](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/210)):
+  - The query asks for `NETWORK_CONNECTION` events. The parsers give some firewall events another type, for example
+    `NETWORK_HTTP` or, for the connection events of
+    [Cisco Firepower](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/cisco-firepower-firewall),
+    `NETWORK_DNS`. To find those too, list the types in the rule's own [`event_types`](event-types.md), such as
+    `event_types: [NETWORK_CONNECTION, NETWORK_HTTP, NETWORK_DNS]`.
+  - An `action` that isn't one of the [known words](field-mappings.md#action-and-blocked) is searched for in
+    `security_result.action_details`, which not every firewall event has.
+  - An `action` list with both known and other words can become two conditions. Such a rule can't always be saved with
+    `to_dict()` after it was converted: pySigma then gives an error.
 - **A condition can't use a field that holds a time, bytes or a group of fields.** The backend rejects such a
   condition with `SigmaFeatureNotSupportedByBackendError`, so sigma-cli's `-s` option skips the rule
   ([#94](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/94)):

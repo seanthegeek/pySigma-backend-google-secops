@@ -203,6 +203,27 @@ PRODUCT_UNMAPPED_FIELD_REASONS: Mapping[tuple[str | None, str | None], Mapping[s
     }
 )
 
+# username in a firewall rule, where it is left unmapped (#210). Other rules get the plain message. The rows, from the
+# pages and on the date given at the `firewall` group below:
+#   cisco-asa-firewall, message 106102: "user_name is set to target.user.userid", and 302013: "src_fwuser is set to
+#   principal.user.userid / additional.fields"
+#   cisco-firepower-firewall: "username | target.user.userid |" ("principal.user.userid" before November 6, 2025)
+#   fortinet-firewall, `user`: "If the metadata.event_type log field value starts with "USER_", the user log field value
+#   is mapped to the target.user.userid UDM field. Else, the user log field value is mapped to the
+#   principal.user.userid UDM field."
+#   checkpoint-firewall: "user | principal.user.user_display_name" and "src_user | principal.user.userid"
+#   pan-firewall, traffic logs: "Source User (srcuser) | suser | SourceUser | | principal.user.userid" and
+#   "Destination User (dstuser) | duser | DestinationUser | | target.user.userid"
+FIREWALL_UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(
+    {
+        **_left_unmapped(
+            "Google's parsers for firewalls store a user's name in different fields, some as the user who sent the "
+            "traffic (principal.user.userid) and some as the one who received it (target.user.userid)",
+            "username",
+        )
+    }
+)
+
 # Sigma fields that are left unmapped on purpose, and why. `InvalidUDMFieldError` (`errors.py`) and the correlation
 # checks add the reason to the error. A mapping in an earlier pipeline of the operator's renames the field first, so
 # neither sees it. Nor do they see a field that the Sysmon step (`sysmon.py`) has mapped, which it does for some of
@@ -397,6 +418,32 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             "record_type": "network.dns.questions.type",
             "answers": "network.dns.answers.data",
             "answer": "network.dns.answers.data",
+        },
+        # For a rule with `category: firewall` that names no product with mappings of its own, in front of `network`
+        # (#210 to #213; `add_firewall_group`). The rows, read 2026-12-28, under
+        # https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/:
+        #   pan-firewall, traffic logs: "Source Address (src) | src | src | | principal.ip",
+        #   "Source Port (sport) | spt | srcPort | | principal.port", "Destination Address (dst) | dst | dst | |
+        #   target.ip" and "Destination Port (dport) | dpt | dstPort | | target.port"
+        #   fortinet-firewall: "srcport | principal.port", "dstport | target.port" and, with conditions, "srcip |
+        #   principal.ip" and "dstip | target.ip"
+        #   checkpoint-firewall: "src_ip | principal.ip, principal.asset.ip", "src_port | principal.port",
+        #   "dst_ip | target.ip, target.asset.ip" and "dst_port | target.port"
+        #   cisco-asa-firewall: "if src_ip holds hostname then it is mapped to 'principal.hostname', else "principal.ip"
+        #   is set to "src_ip"", the same for dst_ip with target, ""src_port" is set to "principal.port"" and
+        #   ""dst_port" is set to "target.port""
+        #   cisco-firepower-firewall: "src_ip | principal.ip principal.asset.ip", "src_port | principal.port",
+        #   "tar_ip | target.ip target.asset.ip" and "tar_port | target.port"
+        "firewall": {
+            "src_ip": "principal.ip",
+            "src_port": "principal.port",
+            "dst_ip": "target.ip",
+            "dst_port": "target.port",
+            # A condition on either is translated first (`firewall.py`). This is for one that only asks whether `action`
+            # is set or compares it with another field (|fieldref), and for the names in a rule's `fields` and in
+            # correlation rules.
+            "action": "security_result.action",
+            "blocked": "security_result.action",
         },
         "file": {
             # The file of a file event is `target.file` (#109): Google's WINDOWS_SYSMON page

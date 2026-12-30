@@ -831,6 +831,16 @@ by AttackIQ as `pysigma-backend-secops`.
   been checked on real events. For many of the fields of these rules that can't be mapped, and for `riskEventType` in
   `riskdetection` and `pim` rules, the error says why. See
   [Products](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/products.md).
+- Rules with `category: firewall` convert whichever firewall recorded the events
+  ([#210](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/210),
+  [#211](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/211),
+  [#212](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/212),
+  [#213](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/213)). 1.0.0 had no mapping for their
+  fields. `src_ip`, `src_port`, `dst_ip` and `dst_port` are mapped. `action` and `blocked` become a condition on whether
+  the traffic was let through: `action: accept` and `blocked: false` are `security_result.action = "ALLOW"`, and
+  `action: deny` and `blocked: true` look for `BLOCK` or `FAIL`. An `action` that isn't a known word is searched for in
+  `security_result.action_details`. `username` is an error that says why. See
+  [Firewall rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md#firewall-rules).
 - Image load, driver load, process access, remote thread and file description fields convert
   ([#108](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/108)). 1.0.0 had no mapping for them.
   With `secops_udm` alone, `ImageLoaded`, `SourceImage` and `TargetImage` are mapped, and `Description`, `Product` and

@@ -21,6 +21,8 @@ change to a group's fields, such as `record_type`, `answers` and `answer` in `ne
 
 A registry rename rule maps `TargetObject` to `src.registry.registry_key` (#69), and `category: registry_rename` has
 the registry mappings (#68). An image load rule maps `Image` and `OriginalFileName` with the `image_load` group (#109).
+A rule with `category: firewall` maps the firewall fields with the `firewall` group (#210), unless its product has
+mappings of its own.
 A process creation rule maps `Description`, `Product` and `Company` with the `process_creation` group (#108). All are
 listed below and written out by hand.
 
@@ -394,10 +396,24 @@ GITHUB_MAPPING = {
 }
 
 
+# #210: the fields a firewall rule maps besides those of the `network` group.
+FIREWALL_MAPPING = {
+    "src_ip": "principal.ip",
+    "src_port": "principal.port",
+    "dst_ip": "target.ip",
+    "dst_port": "target.port",
+    "action": "security_result.action",
+    "blocked": "security_result.action",
+}
+
+
 def expected_mapping(combination: Combination, mapping_before: dict[str, str]) -> dict[str, str]:
-    """The field mappings the combination must get, from those it would get without #69, #108, #109 and #127."""
+    """The field mappings the combination must get, from those it would get without #69, #108, #109, #127 and
+    #210."""
     if combination.product == "github":
         mapping_before = {**mapping_before, **GITHUB_MAPPING}
+    elif combination.category == "firewall":
+        return {**mapping_before, **FIREWALL_MAPPING}
     if requires_only_event_14(combination):
         return {**mapping_before, **RENAME_MAPPING}
     if is_image_load(combination):
@@ -477,6 +493,9 @@ def _combinations() -> list[Combination]:
         Combination(product="github"),
         Combination(product="github", category="process_creation"),
         Combination(product="github", category="firewall"),
+        # #210: a product without them.
+        Combination(product="cisco", category="firewall"),
+        Combination(product="cisco", category="firewall", service="asa"),
         Combination(product="github", service="nginx"),
     ]
     return list(dict.fromkeys(combinations))
@@ -539,7 +558,7 @@ EXPECTED_RENAME_ONLY = 11
 EXPECTED_IMAGE_LOAD = 7
 
 
-EXPECTED_COUNTS = {EXACT: 285, TYPES_ONLY: 278, NO_FILTER: 1045, TYPES_AND_MAPPINGS: 251, GOOGLE_TYPES: 138}
+EXPECTED_COUNTS = {EXACT: 287, TYPES_ONLY: 278, NO_FILTER: 1045, TYPES_AND_MAPPINGS: 251, GOOGLE_TYPES: 138}
 
 
 @pytest.mark.parametrize("name", sorted(MOVED_TO_CATEGORIES))
@@ -547,7 +566,8 @@ def test_categories_moved_from_the_service_table_are_unchanged(name):
     for product in PRODUCTS:
         combination = Combination(product=product, category=name)
         assert intended_change(combination)[0] == EXACT
-        assert new_resolution(combination) == main_resolution(combination)
+        main_types, main_mapping = main_resolution(combination)
+        assert new_resolution(combination) == (main_types, expected_mapping(combination, main_mapping))
 
 
 @pytest.mark.parametrize("product", PRODUCTS)
