@@ -109,13 +109,15 @@ can't work around them.
   converted only for Sysmon's events**, and `Signature`, which antivirus rules use for something else, too. When Sysmon
   recorded the events, add the [`secops_sysmon` pipeline](sysmon.md). A `product: windows` rule with `service: sysmon`
   doesn't need it. With `secops_udm` alone, `Description`, `Product` and `Company` are converted in process creation
-  rules, and in `service: sysmon` rules about process creations or image loads (EventIDs 1 and 7).
+  rules, and in `service: sysmon` rules about process creations or image loads (EventIDs 1 and 7), `Description` also in
+  those about errors (EventID 255).
 - **Many fields are converted only for Sysmon's events**, such as `RuleName`, `LogonId`, `SourceUser`, `TargetFilename`
   outside file rules and the WMI fields
   ([#236](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/236)). In rules that may be about Sysmon's
-  events, the error says where Google's parser for Sysmon stores the field. See [Sysmon](sysmon.md). With `secops_udm`
-  alone, `LogonId`, `LogonGuid` and `TerminalSessionId` are errors in rules that don't name Sysmon, apart from
-  `LogonGuid` in authentication rules.
+  events, the error says where Google's parser for Sysmon stores the field and, when the Sysmon mappings apply
+  already, which EventIDs to limit the rule to. See [Sysmon](sysmon.md). With `secops_udm` alone, `LogonId`,
+  `LogonGuid` and `TerminalSessionId` are errors in rules that don't name Sysmon, apart from `LogonGuid` in
+  authentication rules.
 - **`UtcTime`, and `date` and `time` in web server rules, can't be used in a condition**, because they are the event's
   time. Choose the time range where you run the search or the rule.
 - **Some fields of [network connection rules](field-mappings.md#network-connections-and-dns-messages) are errors**
@@ -147,7 +149,8 @@ can't work around them.
   also asks for an `action` or `blocked` value doesn't find them. For example, the field table on Google's
   [NETFLOW_OTEL parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/netflow-otel) has no
   `security_result.action`.
-- **Some logs have no received bytes or no packet counts**, so a rule that asks for them doesn't find those events. See
+- **Some logs have no received bytes or no packet counts**, so a rule that asks for a number above 0 doesn't find those
+  events. **Some parsers count bytes from the destination's side**, so sent and received are the other way round. See
   [Network flow logs](field-mappings.md#network-flow-logs) and
   [Network connections and DNS messages](field-mappings.md#network-connections-and-dns-messages).
 - **DNS, proxy and web server rules don't find every event of such products.** Some parsers give their events another

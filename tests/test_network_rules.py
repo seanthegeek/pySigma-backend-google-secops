@@ -330,6 +330,12 @@ PROTOCOL = "network.application_protocol"
     [
         ({"network.protocol": "kerberos"}, f'{PROTOCOL} = "KRB5"'),
         ({"network.protocol": "Kerberos"}, f'{PROTOCOL} = "KRB5"'),
+        ({"network.protocol": "krb"}, f'{PROTOCOL} = "KRB5"'),
+        ({"network.protocol": "KRB_TCP"}, f'{PROTOCOL} = "KRB5"'),
+        # Two names for one.
+        ({"network.protocol": ["krb", "krb_tcp"]}, f'{PROTOCOL} = "KRB5"'),
+        ({"network.protocol": ["krb", "ssh", "krb_tcp"]}, f'({PROTOCOL} = "KRB5" OR {PROTOCOL} = "SSH")'),
+        ({"network.protocol|neq": ["krb", "krb_tcp"]}, f'{PROTOCOL} != "KRB5"'),
         ({"network.protocol": "krb5"}, f'{PROTOCOL} = "KRB5"'),
         ({"network.protocol": "DCE_RPC"}, f'{PROTOCOL} = "DCERPC"'),
         ({"network.protocol|neq": "kerberos"}, f'{PROTOCOL} != "KRB5"'),
@@ -344,7 +350,7 @@ PROTOCOL = "network.application_protocol"
     ],
     ids=str,
 )
-def test_two_names_of_protocols(selection: dict[str, Any], query: str) -> None:
+def test_other_names_of_two_protocols(selection: dict[str, Any], query: str) -> None:
     assert _convert(_rule(selection, CONNECTION), prepend_metadata=False) == query
 
 
@@ -526,6 +532,18 @@ def test_a_placeholder() -> None:
     rule = _rule({"dns.header.flags|expand": "%flags%"}, DNS)
     backend = SecOpsBackend(values + secops_udm_pipeline(prepend_metadata=False))
     assert backend.convert(SigmaCollection.from_dicts([rule])) == [f"({AA} = true OR {RD} = true)"]
+
+
+def test_a_saved_rule_has_the_protocols_of_a_placeholder() -> None:
+    """pySigma's step changes the values and not the original ones, so the item has one of these and two values."""
+    values = ProcessingPipeline([ProcessingItem(ValueListPlaceholderTransformation())], vars={"names": ["krb", "ssh"]})
+    rules = SigmaCollection.from_dicts([_rule({"network.protocol|expand": "%names%"}, CONNECTION)])
+    [query] = SecOpsBackend(values + secops_udm_pipeline(prepend_metadata=False)).convert(rules)
+    assert query == f'({PROTOCOL} = "KRB5" OR {PROTOCOL} = "SSH")'
+    [rule] = rules.rules
+    saved = rule.to_dict()
+    assert saved["detection"]["sel"] == {f"{PROTOCOL}|expand": ["KRB5", "ssh"]}
+    assert _convert(saved, prepend_metadata=False) == query
 
 
 @pytest.mark.parametrize("condition", ["sel", "not sel"])

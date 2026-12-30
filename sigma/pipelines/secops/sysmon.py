@@ -52,7 +52,14 @@ from sigma.types import (
 
 from .event_types import is_sysmon_rule, sysmon_event_ids
 from .mappings import GRANTED_ACCESS_REASON
-from .transformations import _describe_value, _is_only_stars, _shown, _string_of, _without_empty_text
+from .transformations import (
+    SYSMON_STEP_REASONS,
+    _describe_value,
+    _is_only_stars,
+    _shown,
+    _string_of,
+    _without_empty_text,
+)
 
 USER_DOMAIN_FIELD = "principal.administrative_domain"
 USER_NAME_FIELD = "principal.user.userid"
@@ -65,11 +72,21 @@ class SysmonField:
     `sigma` is the field's name in a rule and `udm` the UDM field. `event_ids` are the Sysmon events this is about, or
     `None` for every event that has the field. When it isn't `None`, the row applies only to a rule whose events are all
     among them.
+
+    `not_in` are events that don't have the field and for which the page has nothing in the UDM field, not even another
+    Sysmon field. A rule about both kinds of event can use the row too, because the field isn't set in either form.
     """
 
     sigma: str
     udm: str
     event_ids: frozenset[str] | None = None
+    not_in: frozenset[str] = frozenset()
+
+    def applies_to(self, event_ids: frozenset[str]) -> bool:
+        """Whether the row can be used in a rule about these events, of which an empty set means any."""
+        if self.event_ids is None:
+            return True
+        return bool(event_ids & self.event_ids) and event_ids <= self.event_ids | self.not_in
 
 
 # Some rows need more than a new name: a condition on `User` is split between two UDM fields (`_split_user`), one on
@@ -78,7 +95,8 @@ class SysmonField:
 # used where a rule only lists the field: in its `fields`, and in a correlation rule's `group-by`, aliases and `field`.
 #
 # The same field can have more than one row, for different events. A field with no row for a rule's events is left to
-# `secops_udm`, except a process GUID, which is refused (`_refused_fields`).
+# `secops_udm`, except a process GUID, which is refused (`_refused_fields`). If `secops_udm` doesn't map it either, the
+# error says for which events it is mapped (`_other_events_reason`).
 SYSMON_FIELDS: tuple[SysmonField, ...] = (
     # "If the EventID log field value is equal to 1 then, OriginalFileName log field is mapped to the src.file.full_path
     # UDM field." The page doesn't say where it is for an image load, so `secops_udm` maps it there.
@@ -171,8 +189,9 @@ SYSMON_FIELDS: tuple[SysmonField, ...] = (
     # "If the EventID log field value contain one of the following values: 2 3 7 9 11 12 13 14 15 22 23 24 25 26 and if
     # the ExecutionProcessID log field value is not empty then, ExecutionProcessID log field is mapped to the
     # principal.process.pid UDM field. Else ProcessId log field is mapped to the principal.process.pid UDM field." Only
-    # the events whose ProcessId `secops_udm` maps to another process have a row. For events 1, 5, 17 and 18, the page
-    # has target.process.pid, which the field mappings give.
+    # the events for which `secops_udm` gives target.process.pid in some rules, by the category or the event ID, have a
+    # row. For events 1 and 5, the page has target.process.pid too. For all others, `secops_udm` gives the grouped field
+    # process_id, which covers both fields.
     SysmonField("ProcessId", "principal.process.pid", frozenset({"7", "24", "25"})),
     # "If the EventID log field value contain one of the following values: 2 11 15 23 26 then, TargetFilename log field
     # is mapped to the target.file.full_path UDM field."
@@ -182,6 +201,9 @@ SYSMON_FIELDS: tuple[SysmonField, ...] = (
     # field.", with rows for SHA1, SHA256 and the import hash. `hash` covers those fields, and the step for hash values
     # reads the algorithm, as it does for `Hashes`.
     SysmonField("Hash", "hash", frozenset({"1", "6", "7", "15", "16", "23", "24", "26"})),
+    # The ConfigurationFileHash rows have the same words and the same events, of which only 16 has the field. Event 4,
+    # the other one in `category: sysmon_status`, isn't in the list, so its hash fields are empty.
+    SysmonField("ConfigurationFileHash", "hash", frozenset({"16"}), not_in=frozenset({"4"})),
     # "If the EventID log field value is equal to 2 then, PreviousCreationUtcTime log field is mapped to the
     # target.resource.attribute.labels UDM field.", with `target.resource.attribute.labels.key[PreviousCreationUtcTime]`
     # as the field. The CreationUtcTime rows say "... contain one of the following values: 2 15" for the label and
@@ -197,8 +219,11 @@ SYSMON_FIELDS: tuple[SysmonField, ...] = (
     SysmonField("Archived", 'target.resource.attribute.labels["Archived"]', frozenset({"23", "24"})),
     SysmonField("IsExecutable", 'target.resource.attribute.labels["IsExecutable"]', frozenset({"23", "26"})),
     # "If the EventID log field value is equal to 4 then, State log field is mapped to the target.resource.name UDM
-    # field." The Device row says the same of event 9 and target.file.full_path.
-    SysmonField("State", "target.resource.name", frozenset({"4"})),
+    # field." The Version row says the same of metadata.product_version, and the Device row of event 9 and
+    # target.file.full_path. The page has nothing in the first two UDM fields for event 16, the other one in
+    # `category: sysmon_status`.
+    SysmonField("State", "target.resource.name", frozenset({"4"}), not_in=frozenset({"16"})),
+    SysmonField("Version", "metadata.product_version", frozenset({"4"}), not_in=frozenset({"16"})),
     SysmonField("Device", "target.file.full_path", frozenset({"9"})),
     # WMI events. "If the EventID log field value is equal to 19 then, ... mapped to" target.file.full_path
     # (EventNamespace), target.application (Name) and target.resource.name (Query). For event 20: the labels Name and
@@ -308,7 +333,43 @@ _SPLIT = "Google's parser for Sysmon stores the domain and the name of DOMAIN\\n
 
 def _rows_for(event_ids: frozenset[str]) -> list[SysmonField]:
     """The rows of `SYSMON_FIELDS` that apply to a rule about these Sysmon events."""
-    return [row for row in SYSMON_FIELDS if row.event_ids is None or (event_ids and event_ids <= row.event_ids)]
+    return [row for row in SYSMON_FIELDS if row.applies_to(event_ids)]
+
+
+def _listed(event_ids: frozenset[str]) -> str:
+    ids = sorted(event_ids, key=int)
+    return f"EventID {ids[0]}" if len(ids) == 1 else f"EventIDs {', '.join(ids[:-1])} and {ids[-1]}"
+
+
+def _other_events_reason(rows: list[SysmonField]) -> str:
+    """Why a field isn't mapped in a rule about events that none of its rows is about."""
+    places = [
+        f"{'the grouped field hash' if row.udm == 'hash' else row.udm} for {_listed(row.event_ids)}"
+        for row in rows
+        if row.event_ids is not None
+    ]
+    if len(places) == 1:
+        [events] = [row.event_ids for row in rows if row.event_ids is not None]
+        those, them = ("that event", "it") if len(events) == 1 else ("those events", "them")
+        where, limited = f"{places[0]} only", f"limited to {those}. To use the field, limit the rule to {them}"
+    else:
+        where = f"{', '.join(places[:-1])} and in {places[-1]}"
+        limited = "limited to the events of one of these. To use the field, limit the rule to the events of one"
+    return (
+        f"Google's parser for Sysmon stores it in {where}, and this rule isn't {limited}, with its category or a "
+        "condition on EventID"
+    )
+
+
+def _unmapped_reasons(event_ids: frozenset[str]) -> dict[str, str]:
+    """The reason for each field of `SYSMON_FIELDS` that has no row for a rule about these Sysmon events. It is shown
+    only when `secops_udm` doesn't map the field either."""
+    mapped = {row.sigma for row in _rows_for(event_ids)}
+    rows: dict[str, list[SysmonField]] = {}
+    for row in SYSMON_FIELDS:
+        if row.sigma not in mapped:
+            rows.setdefault(row.sigma, []).append(row)
+    return {field: _other_events_reason(of_field) for field, of_field in rows.items()}
 
 
 def _with_guid_prefix(value: SigmaType) -> SigmaType:
@@ -579,6 +640,8 @@ class SysmonFieldMappingTransformation(FieldMappingTransformation):
         if "User" in self._refused:
             # The name field holds another user in these events, so a rule's `fields` don't get it either.
             del self.mapping["User"]
+        if self._pipeline is not None:
+            self._pipeline.state[SYSMON_STEP_REASONS] = _unmapped_reasons(event_ids)
         super().apply(rule)
 
     def apply_detection_item(self, detection_item: SigmaDetectionItem) -> SigmaDetection | SigmaDetectionItem | None:

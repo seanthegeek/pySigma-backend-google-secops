@@ -241,10 +241,16 @@ In a `service: netflow` rule:
 Google's [NETFLOW_OTEL parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/netflow-otel)
 puts the source and destination addresses and ports in these UDM fields. It has no received bytes: it stores the total
 in `network.sent_bytes`. The page for Google Cloud VPC flow logs has only sent bytes too. So a condition on
-`destination.bytes` finds none of those logs. The `netflow` group has these mappings. A rule that
-[Products](products.md) covers, such as one with `product: github`, doesn't have the group. The group maps no other
-names, so for other data, write the UDM field in the rule. A `service: netflow` rule that also has `category: firewall`,
-`dns`, `proxy` or `webserver` has the mappings of both.
+`destination.bytes` for a number above 0 finds none of those logs. One for 0 or `null`, or a negated one for a number,
+does, because a number that isn't set reads as 0.
+
+**Some parsers don't count the bytes from the source's side.** For an inbound flow, the Azure NSG Flow page puts the
+bytes that the destination sent in `network.sent_bytes`. The AWS page has one count for each record, in
+`network.received_bytes` for inbound traffic and in `network.sent_bytes` for outbound traffic.
+
+The `netflow` group has these mappings. A rule that [Products](products.md) covers, such as one with `product: github`,
+doesn't have the group. The group maps no other names, so for other data, write the UDM field in the rule. A
+`service: netflow` rule that also has `category: firewall`, `dns`, `proxy` or `webserver` has the mappings of both.
 
 ## Network connections and DNS messages
 
@@ -291,9 +297,12 @@ and the service, and a rule that names a [product](products.md) with mappings of
   [Zeek](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/bro-json),
   [Corelight](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/corelight) and
   [Windows DNS](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-dns). They haven't been
-  checked on real events. Some logs have no received bytes (see [Network flow logs](#network-flow-logs)), and the parser
-  for Zeek's JSON logs keeps the packet counts in `additional.fields`, so a condition on `source.packets` finds none of
-  those.
+  checked on real events.
+- Some logs have no received bytes, and some parsers count bytes from the other side (see
+  [Network flow logs](#network-flow-logs)). The parser for Zeek's JSON logs keeps the packet counts in
+  `additional.fields`, so a condition on `source.packets` for a number above 0 finds none of those.
+- Some parsers, such as Corelight's, store DNS answers in `network.dns.answers.name`, where `dns.answers.data` doesn't
+  look (see the [limits of DNS rules](web-and-dns-rules.md#limits)).
 
 ## PowerShell script and service fields
 

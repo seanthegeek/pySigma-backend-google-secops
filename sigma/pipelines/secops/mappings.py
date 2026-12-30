@@ -10,6 +10,7 @@ from .hashes import IMPORT_HASH_FIELD
 
 
 _DRIVER_AND_IMAGE_LOADS = "driver and image loads (EventIDs 6 and 7)"
+_PROCESS_CREATIONS_AND_IMAGE_LOADS = "process creations and image loads (EventIDs 1 and 7)"
 
 
 def _sysmon_only_reason(field: str, udm: str, events: str | None = None) -> str:
@@ -77,6 +78,15 @@ def _sysmon_reasons() -> dict[str, str]:
         "Archived": ('target.resource.attribute.labels["Archived"]', "events 23 and 24"),
         "IsExecutable": ('target.resource.attribute.labels["IsExecutable"]', "events 23 and 26"),
         "State": ("target.resource.name", "service state changes (EventID 4)"),
+        "Version": ("metadata.product_version", "service state changes (EventID 4)"),
+        "ConfigurationFileHash": ("target.process.file and its hash fields", "configuration changes (EventID 16)"),
+        "Description": (
+            "target.asset.software.description or security_result.description",
+            "process creations, image loads and errors (EventIDs 1, 7 and 255)",
+        ),
+        "Product": ("target.asset.software.name", _PROCESS_CREATIONS_AND_IMAGE_LOADS),
+        "Company": ("target.asset.software.vendor_name", _PROCESS_CREATIONS_AND_IMAGE_LOADS),
+        "Signature": ('target.resource.attribute.labels["Signature"]', _DRIVER_AND_IMAGE_LOADS),
         "Device": ("target.file.full_path", "raw disk reads (EventID 9)"),
         "EventNamespace": ("target.file.full_path", "WMI filters (EventID 19)"),
         "Name": ('target.application or target.resource.attribute.labels["Name"]', "WMI events 19 and 20"),
@@ -93,7 +103,7 @@ def _sysmon_reasons() -> dict[str, str]:
     }
     reasons = {field: _sysmon_only_reason(field, udm, events) for field, (udm, events) in rows.items()}
     # secops_udm maps these in rules that have other field mappings.
-    for field in ("ProcessGuid", "ParentProcessGuid", "TargetFilename"):
+    for field in ("ProcessGuid", "ParentProcessGuid", "TargetFilename", "Description", "Product", "Company"):
         reasons[field] = reasons[field].replace("maps it to no field", "maps it to no field in this rule")
     not_on_page = "Google's page for its Sysmon parser doesn't say where it stores this field"
     split = "Google's parser for Sysmon splits it between other fields, or stores it in different places"
@@ -102,7 +112,6 @@ def _sysmon_reasons() -> dict[str, str]:
         for field, why in (
             ("ClientInfo", split),
             ("Configuration", split),
-            ("ConfigurationFileHash", split),
             ("Contents", not_on_page),
             ("Session", not_on_page),
             ("SourceThreadId", not_on_page),
@@ -117,7 +126,8 @@ def _sysmon_reasons() -> dict[str, str]:
 
 
 # Why a field is left unmapped in a rule about events that Sysmon records (`is_sysmon_rule`), for names too common to
-# have a reason in every rule, such as Name and Type (#236). `sysmon.py` maps these fields for the events its rows name.
+# have a reason in every rule, such as Name and Type (#236). `sysmon.py` maps these fields for the events its rows name,
+# and gives reasons of its own, which come first, when its step runs on the rule.
 SYSMON_UNMAPPED_FIELD_REASONS: Mapping[str, str] = MappingProxyType(_sysmon_reasons())
 
 
@@ -812,7 +822,7 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
         #   additional.fields.key/value".
         #   Protocols: bro-json: "proto | conn.log | network.ip_protocol", and for `service`: "In case of exact match,
         #   service is mapped to network.application_protocol", netflow-otel: "network.transport | network.ip_protocol |
-        #   Transport protocol (tcp, udp)". `network.py` changes two names of Zeek's.
+        #   Transport protocol (tcp, udp)". `network.py` changes the names of two protocols.
         # `network.community_id` is a UDM field already.
         "network_connections": {
             **_FLOW_ADDRESSES,
@@ -854,10 +864,13 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
         #   "udm.principal.port", "destinationIP (column 3 of CSV)" to "udm.target.ip" and "destinationPort (column 5 of
         #   CSV)" to "udm.target.port"
         #   aws-vpc-flow and gcp-vpc-flow use the same four UDM fields.
-        # The bytes (#235) have the names of Sigma's taxonomy for `category: network`. azure-nsg-flow and aws-vpc-flow
-        # fill network.sent_bytes and network.received_bytes, by the direction of the flow. The others give no received
-        # bytes: netflow-otel: "flow.io.bytes | network.sent_bytes | Total bytes transferred", gcp-vpc-flow:
-        # "jsonPayload.bytes_sent | network.sent_bytes".
+        # The bytes (#235) have the names of Sigma's taxonomy for `category: network`. Not every parser counts them from
+        # the source's side: azure-nsg-flow fills network.sent_bytes for an inbound flow with
+        # "bytesSentFromDestinationToSourceV2 (column 13)" and network.received_bytes with
+        # "bytesSentSourceToDestinationV2 (column 11)", and for an outbound flow the other way round. aws-vpc-flow has
+        # one number for a record, in network.received_bytes for "ingress" and in network.sent_bytes for "egress". The
+        # others give no received bytes: netflow-otel: "flow.io.bytes | network.sent_bytes | Total bytes transferred",
+        # gcp-vpc-flow: "jsonPayload.bytes_sent | network.sent_bytes".
         "netflow": {**_FLOW_ADDRESSES, **_FLOW_BYTES},
         "file": {
             # The file of a file event is `target.file` (#109): Google's WINDOWS_SYSMON page

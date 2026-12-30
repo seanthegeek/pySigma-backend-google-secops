@@ -71,15 +71,17 @@ All other rules are left alone, such as those for Linux or macOS, for `service: 
 | `SourceProcessGUID`, `TargetProcessGUID` | process access (10) | an error | `principal` and `target` `.process.product_specific_process_id` |
 | `SourceProcessId` | remote thread (8) | an error | `principal.process.pid` |
 | `TargetProcessId` | 8, 10 | an error | `target.process.pid` |
-| `ProcessId` | 7, 24, 25 | `target.process.pid` | `principal.process.pid` |
+| `ProcessId` | image load (7) | `target.process.pid` | `principal.process.pid` |
+| `ProcessId` | 24, 25 | the grouped field `process_id` | `principal.process.pid` |
 | `TargetFilename` | 2, 11, 15, 23, 26 | `target.file.full_path` with the `file` mappings, otherwise an error | `target.file.full_path` |
 | `Hash` | 1, 6, 7, 15, 16, 23, 24, 26 | an error | the grouped field `hash`, as for `Hashes` |
+| `ConfigurationFileHash` | configuration change (16) | an error | the grouped field `hash`, as for `Hashes` |
 | `CreationUtcTime` | 2, 15 | an error | `target.resource.attribute.labels["CreationUtcTime"]` |
 | `CreationUtcTime` | file creation (11) | an error | `target.resource.name` |
 | `PreviousCreationUtcTime` | 2 | an error | `target.resource.attribute.labels["PreviousCreationUtcTime"]` |
 | `Archived` | 23, 24 | an error | `target.resource.attribute.labels["Archived"]` |
 | `IsExecutable` | 23, 26 | an error | `target.resource.attribute.labels["IsExecutable"]` |
-| `State` | service state change (4) | an error | `target.resource.name` |
+| `State`, `Version` | service state change (4) | an error | `target.resource.name`, `metadata.product_version` |
 | `Device` | raw disk read (9) | an error | `target.file.full_path` |
 | `EventNamespace`, `Query` | WMI filter (19) | an error | `target.file.full_path`, `target.resource.name` |
 | `Name` | 19 | an error | `target.application` |
@@ -92,12 +94,15 @@ All other rules are left alone, such as those for Linux or macOS, for `service: 
 | `Description` | 255 | an error | `security_result.description` |
 
 - **A field with events in its row changes only in rules about those events**, except `CurrentDirectory`, `User` and
-  `QueryStatus`. A rule is about the events of its category. A `service: sysmon` rule without such a category is about
-  the EventIDs its condition requires, and all of them must be in one row. So a `wmi_event` rule, which is about
-  EventIDs 19, 20 and 21, can use `Operation` but not `Destination`: add `EventID: 20` to it. The fields marked "all",
-  and those three, change in every rule the pipeline changes, also where the page gives only the event in the row.
-  In a rule about other events, a field is left to `secops_udm`, except a process GUID, which is an error in a
-  condition.
+  `QueryStatus`. A rule is about the events of its category, and if there are several, about those that its condition on
+  `EventID` allows. A `service: sysmon` rule without such a category is about the EventIDs its condition requires. All
+  of the rule's events must be in one row. So a `wmi_event` rule, which is about EventIDs 19, 20 and 21, can use
+  `Operation` but not `Destination`: add `EventID: 20` to it. The fields marked "all", and those three, change in every
+  rule the pipeline changes, also where the page gives only the event in the row. In a rule about other events, a field
+  is left to `secops_udm`, except a process GUID, which is an error in a condition. If `secops_udm` doesn't map the
+  field either, the error names the EventIDs to limit the rule to.
+- **A `sysmon_status` rule can use `State`, `Version` and `ConfigurationFileHash`**, although it is about EventIDs 4 and
+  16. Each belongs to only one of the two events, and the page stores nothing in its UDM field for the other.
 - **`ImageLoaded` needs a rule about one kind of load.** The page stores it in
   `principal.process.file.full_path` for a driver load and in `target.process.file.full_path` for an image load. So a
   Sysmon rule with a condition on it about anything else, such as `EventID: [6, 7]` or no EventID at all, is an error.
@@ -179,8 +184,8 @@ value of a condition at its backslash:
   the whole `DOMAIN\name` and no field holds the whole `User`. With `secops_udm` alone, a rule without
   `service: sysmon` still converts.
 - **These fields are errors in a condition**, because the page doesn't say where it stores them, or splits them:
-  `ClientInfo`, `Configuration`, `ConfigurationFileHash`, `Contents`, `Session`, `SourceThreadId`, and `EventType`
-  outside registry rules. The page has no events 27 to 29 either.
+  `ClientInfo`, `Configuration`, `Contents`, `Session`, `SourceThreadId`, and `EventType` outside registry rules. The
+  page has no events 27 to 29 either.
 - **`RuleName` and `ID` can't be asked whether they are set** (`null`, an empty string, `|exists` or `*` alone), because
   the parser writes other text in the same UDM field. It writes `EventID: 1` next to the rule name, so a value of
   `RuleName` that matches that text finds every such event.

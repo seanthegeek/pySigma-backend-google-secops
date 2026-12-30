@@ -554,6 +554,8 @@ class EnsureValidUDMFieldsTransformation(DetectionItemTransformation):
         is_load = isinstance(rule, SigmaRule) and rule.logsource.category in ("image_load", "driver_load")
         log_source = (rule.logsource.product, rule.logsource.service) if isinstance(rule, SigmaRule) else None
         is_sysmon = isinstance(rule, SigmaRule) and is_sysmon_rule(rule, named=False)
+        # When the step for Sysmon's fields ran on this rule, its reasons come first, because the others say to add it.
+        from_sysmon_step = self._pipeline.state.get(SYSMON_STEP_REASONS, {}) if self._pipeline is not None else {}
         self._reasons = {
             **(SYSMON_UNMAPPED_FIELD_REASONS if is_sysmon else {}),
             **(PRODUCT_UNMAPPED_FIELD_REASONS.get(log_source, {}) if log_source else {}),
@@ -563,6 +565,7 @@ class EnsureValidUDMFieldsTransformation(DetectionItemTransformation):
                 for field, reason in CATEGORY_UNMAPPED_FIELD_REASONS.get(group, {}).items()
             },
             **(LOAD_UNMAPPED_FIELD_REASONS if is_load else {}),
+            **from_sysmon_step,
         }
         super().apply(rule)
 
@@ -581,6 +584,9 @@ class EnsureValidUDMFieldsTransformation(DetectionItemTransformation):
 _OWN_EVENT_TYPES_ATTRIBUTE = "_secops_own_event_types"
 # Name of the plain Python attribute that holds the rule's resolved `EventSource`, for the same reason.
 _EVENT_SOURCE_ATTRIBUTE = "_secops_event_source"
+# The pipeline state in which the step for Sysmon's fields (`sysmon.py`) leaves, for the check of field names, why a
+# field of Sysmon's isn't mapped in the rule. pySigma empties the state before each rule.
+SYSMON_STEP_REASONS = "secops_sysmon_unmapped_field_reasons"
 _NOT_SEEN = object()
 
 

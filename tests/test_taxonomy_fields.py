@@ -5,8 +5,11 @@ The fields are written out here from version 2.1.0 of the taxonomy, sections "Fi
 https://github.com/SigmaHQ/sigma-specification/blob/main/specification/sigma-appendix-taxonomy.md
 When a later version adds a field, add it here, and map it or give it a reason.
 
-The fields of Sysmon's events are written out too, by event ID, from the event descriptions of Sysmon's schema and
-Google's WINDOWS_SYSMON page. The header fields that every Windows log has are left out (#239).
+The fields of Sysmon's events are written out too, by event ID. Those of events 1 to 26 and 255 are from the manifest of
+Sysmon's schema 4.90 in Microsoft's SysmonCommon repository (read 2026-12-29):
+https://github.com/Sysinternals/SysmonCommon/blob/6678ccf265e13ea7b849f3ff479e1da5b42cb6e3/manifest.xml
+Events 27 to 29 aren't in that manifest. Their fields are taken to be those of event 26, without IsExecutable in 27 and
+29. The header fields that every Windows log has, such as Computer, are left out (#239).
 """
 
 import pytest
@@ -120,7 +123,7 @@ SYSMON_EVENTS: dict[int, str] = {
         "SourceHostname SourcePort SourcePortName DestinationIsIpv6 DestinationIp DestinationHostname "
         "DestinationPort DestinationPortName"
     ),
-    4: "UtcTime State SchemaVersion",
+    4: "UtcTime State Version SchemaVersion",
     5: "RuleName UtcTime ProcessGuid ProcessId Image User",
     6: "RuleName UtcTime ImageLoaded Hashes Signed Signature SignatureStatus",
     7: (
@@ -141,7 +144,7 @@ SYSMON_EVENTS: dict[int, str] = {
     13: "RuleName EventType UtcTime ProcessGuid ProcessId Image TargetObject Details User",
     14: "RuleName EventType UtcTime ProcessGuid ProcessId Image TargetObject NewName User",
     15: "RuleName UtcTime ProcessGuid ProcessId Image TargetFilename CreationUtcTime Hash Contents User",
-    16: "UtcTime Configuration ConfigurationFileHash User",
+    16: "UtcTime Configuration ConfigurationFileHash",
     17: "RuleName EventType UtcTime ProcessGuid ProcessId PipeName Image User",
     18: "RuleName EventType UtcTime ProcessGuid ProcessId PipeName Image User",
     19: "RuleName EventType UtcTime Operation User EventNamespace Name Query",
@@ -174,7 +177,7 @@ SYSMON_REFUSED: dict[int, str] = {
     13: "UtcTime",
     14: "UtcTime",
     15: "UtcTime Contents",
-    16: "UtcTime Configuration ConfigurationFileHash",
+    16: "UtcTime Configuration",
     17: "UtcTime EventType",
     18: "UtcTime EventType",
     19: "UtcTime EventType",
@@ -193,6 +196,7 @@ SYSMON_REFUSED: dict[int, str] = {
 }
 # Values that the field's UDM type takes.
 SYSMON_VALUES = {
+    "ConfigurationFileHash": "MD5=aa",
     "EventType": "SetValue",
     "Hash": "MD5=aa",
     "Hashes": "MD5=aa",
@@ -234,7 +238,7 @@ def test_how_many_sysmon_fields() -> None:
         1: 23,
         2: 9,
         3: 18,
-        4: 3,
+        4: 4,
         5: 6,
         6: 7,
         7: 16,
@@ -246,7 +250,7 @@ def test_how_many_sysmon_fields() -> None:
         13: 9,
         14: 9,
         15: 10,
-        16: 4,
+        16: 3,
         17: 8,
         18: 8,
         19: 8,

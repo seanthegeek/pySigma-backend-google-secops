@@ -618,7 +618,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      (`UrlConditionTransformation`, see `web.py` below, #228, #229, #129). Then, for a rule with the `zeek_dns` field
      group, turns booleans on `rejected` into text (`ZeekBooleanTransformation`, see `zeek.py` below, #129). Then, for a
      rule with the `network_dns` or `network_connections` field group, turns `dns.header.flags` into conditions on the
-     flags' own fields, and two names in `network.protocol` into the names SecOps has
+     flags' own fields, and the names of two protocols in `network.protocol` into those SecOps has
      (`NetworkCategoryValueTransformation`, see `network.py` below, #236). All three must run before step 8, which
      renames the same fields, and before step 10, which refuses `dns.header.flags`;
   8. maps Sigma field names to UDM fields, both fields of a `|fieldref` condition included. One step
@@ -633,7 +633,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      `UNMAPPED_FIELD_REASONS` (`CurrentDirectory`, `PipeName`, `GrantedAccess` and others) the error says why it isn't
      mapped (#109, #108, #236), in an image load rule it says so for `Description`, `Product` and `Company` too
      (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`), in a rule about events Sysmon records for the fields in
-     `SYSMON_UNMAPPED_FIELD_REASONS` (#236), in an `image_load` or `driver_load` category for `Signature`
+     `SYSMON_UNMAPPED_FIELD_REASONS` (#236), unless the step for Sysmon's fields ran on the rule, whose own reasons
+     come before all others (see `sysmon.py` below), in an `image_load` or `driver_load` category for `Signature`
      (`LOAD_UNMAPPED_FIELD_REASONS`), in a firewall rule for `username` (`FIREWALL_UNMAPPED_FIELD_REASONS`, #210), in a
      proxy or web server rule for `cs-cookie` and others (#228, #229, #235, #236), in a rule with `category: network`
      and `service: connection` for `event.duration` and others (#236; `CATEGORY_UNMAPPED_FIELD_REASONS` holds the
@@ -792,9 +793,17 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     different events (#236). The step
     (`SysmonFieldMappingTransformation`) runs on the rules `IsSysmonRuleCondition` accepts, builds its mapping for each
     rule from that list, and changes nothing when it runs a second time. A row with Sysmon events applies only to a
-    rule whose events are all among them. `ImageLoaded` is also refused unless the rule is about one of EventID 6 and 7
-    only, because the other one's field is where `secops_udm` maps it (#108). `GrantedAccess` is refused in every
-    Sysmon rule, and booleans on the fields in `_TEXT_BOOLEAN_FIELDS` become text.
+    rule whose events are all among them, or in its `not_in`: events that don't have the field and for which the page
+    has nothing in the UDM field (`State`, `Version` and `ConfigurationFileHash` in `sysmon_status` rules).
+    `ImageLoaded` is also refused unless the rule is about one of EventID 6 and 7 only, because the other one's field is
+    where `secops_udm` maps it (#108). `GrantedAccess` is refused in every Sysmon rule, and booleans on the fields in
+    `_TEXT_BOOLEAN_FIELDS` become text.
+    - `sysmon_event_ids` (`event_types.py`) finds the rule's events: those of its category, limited to the ones its
+      condition on `EventID` allows, or without such a category the ones that condition requires.
+    - For a field that has rows but none for the rule's events, the step leaves a reason in the pipeline's state
+      (`SYSMON_STEP_REASONS`), which says which events to limit the rule to. pySigma empties the state before each rule.
+      The check of field names (step 10) uses it when `secops_udm` doesn't map the field either. The reasons in
+      `mappings.py` say to add `secops_sysmon`, which is wrong once the step ran.
     - A condition on a process GUID (`_GUID_FIELDS`) gets the `SYSMON:` that the parser stores it with
       (`_with_guid_prefix`, on the value's parts, also in what `to_dict()` saves). A value with a leading `*`, one that
       already starts with the prefix, a leading placeholder and anything that isn't text stay. It is refused in a rule
@@ -880,7 +889,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       one flag is changed in place, so the rule can be saved. pySigma can't save some rules in which there are several.
     - The field is in no field group, so in `fields`, in a correlation rule and in any other rule the field check
       (step 10) sees its Sigma name. `UNMAPPED_FIELD_REASONS` says why it is refused.
-    - `network.protocol` has only two names changed (`PROTOCOL_NAMES`). The field mapping renames the field.
+    - `network.protocol` has only the names in `PROTOCOL_NAMES` changed, for two protocols, and a list has each new name
+      once. The field mapping renames the field.
     - No text from a rule is written here. `tests/test_network_rules.py` compares random conditions on the flags with
       their queries, and `tests/test_taxonomy_fields.py` has a list of the fields in Sigma's taxonomy by log source, and
       fails when one has neither a mapping nor a reason of its own (antivirus is left out, #131);
@@ -937,8 +947,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - `errors.py`: `InvalidUDMFieldError`, a `SigmaTransformationError` that names the field, and the rule file when
     the rule was loaded from a file, and says why for a field in `UNMAPPED_FIELD_REASONS`, or with the reason the
     pipeline gives (`IMAGE_LOAD_UNMAPPED_FIELD_REASONS`, `LOAD_UNMAPPED_FIELD_REASONS`,
-    `CATEGORY_UNMAPPED_FIELD_REASONS`, `PRODUCT_UNMAPPED_FIELD_REASONS`, `SYSMON_UNMAPPED_FIELD_REASONS`). The
-    correlation checks (`_checked_udm_field`) add only the `UNMAPPED_FIELD_REASONS` reasons, not these per-rule ones.
+    `CATEGORY_UNMAPPED_FIELD_REASONS`, `PRODUCT_UNMAPPED_FIELD_REASONS`, `SYSMON_UNMAPPED_FIELD_REASONS`, or those of
+    the step for Sysmon's fields). The correlation checks (`_checked_udm_field`) add only the
+    `UNMAPPED_FIELD_REASONS` reasons, not these per-rule ones.
 - `udm_field_schema.json`: the UDM field schema. `utils/get_field_schema_from_docs.py` generates it from Google's
   UDM field list page (`--html FILE` reads a saved copy, `--output FILE` writes elsewhere). It stops without
   writing anything when the page lacks the sections or tables it expects, and when an enumerated type's first row
@@ -1431,8 +1442,8 @@ These apply to all Python code in the repository, including tests and `utils/`.
     rule file's location. These rules are parsed by then:
     - a `product: windows` rule with `service: sysmon` or a channel in `CHANNEL_PROVIDERS`, whatever fields it tests,
       unless it has a category the event-type tables know or its own `event_types`;
-    - a `product: windows` rule with `service: sysmon` that tests `EventID`, unless its category is one Sysmon records
-      (`sysmon_event_ids`), also with its own `event_types`;
+    - a rule that tests `EventID` and that the step for Sysmon's fields runs on (`is_sysmon_rule`), unless its category
+      has exactly one Sysmon event (`sysmon_event_ids`), also with its own `event_types`;
     - a rule with the `registry` field mappings that tests `EventID` or `EventType` (in the category
       `registry_rename`, only one that tests `EventType`).
 

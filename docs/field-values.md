@@ -299,8 +299,9 @@ on the flags of a DNS message becomes conditions on true/false fields, one for e
 ## network.protocol
 
 In a [`category: network`](field-mappings.md#network-connections-and-dns-messages) rule with `service: connection`,
-`network.protocol` is `network.application_protocol`, an [enum field](enum-fields.md). Zeek's names `kerberos` and
-`dce_rpc`, in any case, become its names `KRB5` and `DCERPC`. Any other value is treated as on any enum field.
+`network.protocol` is `network.application_protocol`, an [enum field](enum-fields.md). `krb`, `krb_tcp` and `kerberos`
+become its name `KRB5`, and `dce_rpc` its name `DCERPC`, in any case. All but `kerberos` are names that Zeek's
+connection log uses. Any other value is treated as on any enum field.
 
 ## Hashes
 

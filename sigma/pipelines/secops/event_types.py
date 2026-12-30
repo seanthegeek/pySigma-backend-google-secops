@@ -853,13 +853,17 @@ def sysmon_event_ids(rule: SigmaRule) -> frozenset[str]:
     """The IDs of the Sysmon events a Sysmon rule (`is_sysmon_rule`) is about, or an empty set when it doesn't say.
 
     They are those of its category in `CATEGORY_SYSMON_EVENT_IDS`. For a category that has none there, or no category,
-    they are the IDs its condition requires (`pinned_values`), which is read only when a section mentions `EventID`.
+    they are the IDs its condition requires (`pinned_values`). For a category that has several, such as `wmi_event`,
+    they are those of the category that the condition allows (#236), or all of them when it allows none. The condition
+    is read only when a section mentions `EventID`.
     """
-    if event_ids := CATEGORY_SYSMON_EVENT_IDS.get(rule.logsource.category or ""):
-        return frozenset(event_ids)
-    if not any(_mentions_field(detection, frozenset({"EventID"})) for detection in rule.detection.detections.values()):
-        return frozenset()
-    return pinned_values(rule, "EventID") or frozenset()
+    of_category = frozenset(CATEGORY_SYSMON_EVENT_IDS.get(rule.logsource.category or "", ()))
+    if len(of_category) == 1 or not any(
+        _mentions_field(detection, frozenset({"EventID"})) for detection in rule.detection.detections.values()
+    ):
+        return of_category
+    required = pinned_values(rule, "EventID") or frozenset()
+    return (of_category & required or of_category) if of_category else required
 
 
 def add_registry_rename_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:

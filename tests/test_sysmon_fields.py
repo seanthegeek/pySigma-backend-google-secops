@@ -80,6 +80,7 @@ ROWS: list[tuple[str, int, str]] = [
     ("IsExecutable", 23, _label("IsExecutable")),
     ("IsExecutable", 26, _label("IsExecutable")),
     ("State", 4, "target.resource.name"),
+    ("Version", 4, "metadata.product_version"),
     ("Device", 9, "target.file.full_path"),
     ("EventNamespace", 19, "target.file.full_path"),
     ("Name", 19, "target.application"),
@@ -110,6 +111,16 @@ def _both() -> Any:
 def _convert(rule: dict[str, Any], output_format: str = "default", pipeline: Any = None) -> str:
     [query] = SecOpsBackend(pipeline or _both()).convert(SigmaCollection.from_dicts([rule]), output_format)
     return query
+
+
+def _plain(field: str) -> str:
+    return f"Field '{field}' isn't a UDM field, and the secops_udm pipeline didn't map it to one"
+
+
+def _message(rule: dict[str, Any], pipeline: Any = None) -> str:
+    with pytest.raises(InvalidUDMFieldError) as error:
+        _convert(rule, pipeline=pipeline)
+    return str(error.value)
 
 
 def _yara_l(line: str) -> str:
@@ -154,13 +165,205 @@ def test_hash_is_read_like_hashes(output_format: str) -> None:
         assert _convert(rule) == "hash = /^ab/ nocase"
 
 
-def test_hash_outside_the_events_of_the_page_is_refused() -> None:
-    with pytest.raises(InvalidUDMFieldError) as error:
-        _convert(_rule({"EventID": 27, "Hash": "SHA1=ab"}))
-    assert error.value.field == "Hash"
+IMPORT_HASH = "target.process.file.file_metadata.pe.import_hash"
+MD5, SHA1, SHA256 = "a" * 32, "b" * 40, "c" * 64
+# The value and the whole condition in a search.
+HASH_VALUES = [
+    (f"MD5={MD5}", f'hash = "{MD5}" nocase'),
+    (f"SHA1={SHA1}", f'hash = "{SHA1}" nocase'),
+    (f"SHA256={SHA256}", f'hash = "{SHA256}" nocase'),
+    (f"IMPHASH={MD5}", f'{IMPORT_HASH} = "{MD5}" nocase'),
+    ([f"SHA1={SHA1}", f"IMPHASH={MD5}"], f'(hash = "{SHA1}" nocase OR {IMPORT_HASH} = "{MD5}" nocase)'),
+]
+HASH_EVENTS = [("Hash", event) for event in (1, 6, 7, 15, 16, 23, 24, 26)] + [("ConfigurationFileHash", 16)]
+
+
+@pytest.mark.parametrize(("value", "condition"), HASH_VALUES, ids=["md5", "sha1", "sha256", "import hash", "two"])
+@pytest.mark.parametrize(("field", "event"), HASH_EVENTS)
+def test_each_event_of_the_hash_fields(field: str, event: int, value: Any, condition: str) -> None:
+    query = _convert(_rule({"EventID": event, field: value}))
+    assert query == f'metadata.product_event_type = "{event}" nocase AND {condition}'
+
+
+@pytest.mark.parametrize(("value", "condition"), HASH_VALUES, ids=["md5", "sha1", "sha256", "import hash", "two"])
+def test_a_configuration_file_hash_in_yara_l(value: Any, condition: str) -> None:
+    """A rule has no `hash` field, so it names the fields that hold the algorithm of the prefix, as for Hashes."""
+    query = _convert(_rule({"EventID": 16, "ConfigurationFileHash": value}), "yara_l")
+    assert query == _convert(_rule({"EventID": 16, "Hashes": value}), "yara_l")
+    assert "$event1.hash" not in query and "= /" not in query
+
+
+def test_a_configuration_file_hash_with_an_unknown_prefix_is_refused() -> None:
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError):
+        _convert(_rule({"EventID": 16, "ConfigurationFileHash": "TLSH=aa"}))
+
+
+@pytest.mark.parametrize("event", [2, 3, 27, 255])
+def test_hash_outside_the_events_of_the_page_is_refused(event: int) -> None:
+    assert _message(_rule({"EventID": event, "Hash": "SHA1=ab"})) == (
+        f"{_plain('Hash')}: Google's parser for Sysmon stores it in the grouped field hash for EventIDs 1, 6, 7, 15, "
+        "16, 23, 24 and 26 only, and this rule isn't limited to those events. To use the field, limit the rule to "
+        "them, with its category or a condition on EventID"
+    )
+
+
+# --- A rule about several events ------------------------------------------------------------------------------------
+
+STATUS = {"category": "sysmon_status", "product": "windows"}
+WMI = {"category": "wmi_event", "product": "windows"}
+
+
+@FORMATS
+@pytest.mark.parametrize("logsource", [STATUS, {**SYSMON, "category": "sysmon_status"}], ids=["category", "service"])
+@pytest.mark.parametrize(("field", "udm"), [("State", "target.resource.name"), ("Version", "metadata.product_version")])
+def test_a_status_rule_can_use_the_fields_of_event_4(
+    field: str, udm: str, logsource: dict[str, str], output_format: str
+) -> None:
+    """The category is about events 4 and 16, and the UDM field is empty in event 16."""
+    for selection, condition, query in (
+        ({field: "a"}, "sel", f'{{e}}{udm} = "a" nocase'),
+        ({field: "a"}, "not sel", f'{{e}}{udm} != "a" nocase'),
+        ({field: None}, "sel", f'{{e}}{udm} = ""'),
+    ):
+        converted = _convert(_rule(selection, logsource, condition), output_format)
+        if output_format == "default":
+            assert converted == query.replace("{e}", "")
+        else:
+            assert converted == _yara_l(query.replace("{e}", "$event1."))
+
+
+@pytest.mark.parametrize("logsource", [STATUS, {**SYSMON, "category": "sysmon_status"}], ids=["category", "service"])
+def test_a_status_rule_can_use_the_configuration_file_hash(logsource: dict[str, str]) -> None:
+    for value, condition in HASH_VALUES:
+        assert _convert(_rule({"ConfigurationFileHash": value}, logsource)) == condition
+
+
+def test_event_ids_4_and_16_are_what_a_status_rule_is_about() -> None:
+    query = _convert(_rule({"EventID": [4, 16], "State": "a"}))
+    assert query == 'metadata.product_event_type = /^4$|^16$/ nocase AND target.resource.name = "a" nocase'
+    # Event 16 alone has no State.
+    assert _message(_rule({"EventID": 16, "State": "a"})) == _one_event("State", "target.resource.name", 4)
+
+
+@pytest.mark.parametrize(
+    ("selection", "udm"),
+    [
+        ({"EventID": 20, "Destination": "a"}, "target.resource.name"),
+        ({"EventID": 20, "Name": "a"}, _label("Name")),
+        ({"EventID": 19, "Name": "a"}, "target.application"),
+        # EventID 1 isn't one of the category's events, so it doesn't count.
+        ({"EventID": [1, 20], "Type": "a"}, _label("Type")),
+    ],
+)
+def test_a_condition_on_event_id_limits_a_category_with_several_events(selection: dict[str, Any], udm: str) -> None:
+    for logsource in (WMI, {**SYSMON, "category": "wmi_event"}):
+        assert _convert(_rule(selection, logsource)).endswith(f' nocase AND {udm} = "a" nocase')
+
+
+def test_the_only_event_of_a_category_counts_whatever_the_event_id() -> None:
+    logsource = {"category": "create_remote_thread", "product": "windows"}
+    query = _convert(_rule({"EventID": 10, "SourceProcessGuid": "a"}, logsource))
+    assert query == f'metadata.product_event_type = "10" nocase AND {PRINCIPAL_GUID} = "SYSMON:a" nocase'
+
+
+@pytest.mark.parametrize("event_id", [1, [1, 3]])
+def test_event_ids_outside_the_category_do_not_limit_it(event_id: Any) -> None:
+    """Such a rule finds nothing. It is read as one about the category's events."""
+    query = _convert(_rule({"EventID": event_id, "Operation": "a"}, WMI))
+    assert query.endswith(f' nocase AND {_label("Operation")} = "a" nocase')
 
 
 # --- Refusals -------------------------------------------------------------------------------------------------------
+
+
+def _one_event(field: str, udm: str, event: int) -> str:
+    return (
+        f"{_plain(field)}: Google's parser for Sysmon stores it in {udm} for EventID {event} only, and this rule isn't "
+        "limited to that event. To use the field, limit the rule to it, with its category or a condition on EventID"
+    )
+
+
+@pytest.mark.parametrize(
+    ("logsource", "selection", "message"),
+    [
+        (WMI, {"Destination": "a"}, _one_event("Destination", "target.resource.name", 20)),
+        ({**SYSMON, "category": "wmi_event"}, {"Query": "a"}, _one_event("Query", "target.resource.name", 19)),
+        (WMI, {"EventID": 21, "Destination": "a"}, _one_event("Destination", "target.resource.name", 20)),
+        (SYSMON, {"State": "a"}, _one_event("State", "target.resource.name", 4)),
+        (SYSMON, {"EventID": [4, 5], "Version": "a"}, _one_event("Version", "metadata.product_version", 4)),
+        (
+            SYSMON,
+            {"EventID": [3, 16], "ConfigurationFileHash": "MD5=aa"},
+            _one_event("ConfigurationFileHash", "the grouped field hash", 16),
+        ),
+        (
+            SYSMON,
+            {"EventID": [1, 3], "TargetFilename": "a"},
+            f"{_plain('TargetFilename')}: Google's parser for Sysmon stores it in target.file.full_path for EventIDs "
+            "2, 11, 15, 23 and 26 only, and this rule isn't limited to those events. To use the field, limit the rule "
+            "to them, with its category or a condition on EventID",
+        ),
+        (
+            WMI,
+            {"Name": "a"},
+            f"{_plain('Name')}: Google's parser for Sysmon stores it in target.application for EventID 19 and in "
+            f"{_label('Name')} for EventID 20, and this rule isn't limited to the events of one of these. To use the "
+            "field, limit the rule to the events of one, with its category or a condition on EventID",
+        ),
+    ],
+)
+def test_the_error_with_secops_sysmon_says_to_limit_the_rule(
+    logsource: dict[str, str], selection: dict[str, Any], message: str
+) -> None:
+    """The advice to add secops_sysmon would be wrong, because it runs already."""
+    rule = _rule(selection, logsource)
+    assert _message(rule) == message
+    if "service" in logsource:
+        assert _message(rule, secops_udm_pipeline(prepend_metadata=False)) == message
+
+
+@pytest.mark.parametrize(
+    ("logsource", "field", "where"),
+    [
+        (STATUS, "Version", "metadata.product_version for Sysmon's service state changes (EventID 4)"),
+        (STATUS, "State", "target.resource.name for Sysmon's service state changes (EventID 4)"),
+        (
+            STATUS,
+            "ConfigurationFileHash",
+            "target.process.file and its hash fields for Sysmon's configuration changes (EventID 16)",
+        ),
+        (WMI, "Destination", "target.resource.name for Sysmon's WMI consumers (EventID 20)"),
+    ],
+)
+def test_secops_udm_alone_says_to_add_secops_sysmon(logsource: dict[str, str], field: str, where: str) -> None:
+    assert _message(_rule({field: "a"}, logsource), secops_udm_pipeline(prepend_metadata=False)) == (
+        f"{_plain(field)}: secops_udm maps it to no field, and Google's parser for Sysmon stores it in {where}. If "
+        "Sysmon for Windows recorded the events, add the secops_sysmon pipeline (-p secops_sysmon), which maps it in "
+        f"rules about those events. Otherwise write the UDM field your parser fills in the rule, or map {field} to it "
+        "in a processing pipeline of your own that runs before secops_udm"
+    )
+
+
+def test_the_reasons_of_one_rule_are_not_kept_for_the_next() -> None:
+    backend = SecOpsBackend(_both(), collect_errors=True)
+    rules = [_rule({"Name": "a"}, WMI), _rule({"Name": "a"}, {"service": "system", "product": "windows"})]
+    backend.convert(SigmaCollection.from_dicts(rules))
+    assert [str(error) for _, error in backend.errors][1] == _plain("Name")
+
+
+@pytest.mark.parametrize(
+    ("category", "udm"),
+    [
+        ("image_load", "target.process.pid"),
+        ("clipboard_capture", "process_id"),
+        ("process_tampering", "process_id"),
+    ],
+)
+def test_where_secops_udm_alone_looks_for_a_process_id(category: str, udm: str) -> None:
+    rule = _rule({"ProcessId": 4}, {"category": category, "product": "windows"})
+    assert _convert(rule, pipeline=secops_udm_pipeline(prepend_metadata=False)) == f'{udm} = "4" nocase'
+    assert _convert(rule) == 'principal.process.pid = "4" nocase'
+
 
 SPANNING_GUID = (
     "ProcessGuid can't be used in a condition: Google's parser for Sysmon stores it in "
@@ -256,9 +459,7 @@ def test_two_guids_can_be_compared(other: str, output_format: str) -> None:
         assert query == _yara_l(f"{event}({body})".replace("{e}", "$event1."))
 
 
-@pytest.mark.parametrize(
-    "field", ["ClientInfo", "Configuration", "ConfigurationFileHash", "Contents", "Session", "SourceThreadId"]
-)
+@pytest.mark.parametrize("field", ["ClientInfo", "Configuration", "Contents", "Session", "SourceThreadId"])
 def test_a_field_the_page_does_not_place(field: str) -> None:
     with pytest.raises(InvalidUDMFieldError) as error:
         _convert(_rule({field: "a"}))
@@ -393,6 +594,20 @@ def test_the_values_of_a_placeholder_replaced_first_get_the_prefix() -> None:
     assert _convert(rule, pipeline=replace + _both()) == (
         rf"{TARGET_GUID} = /^SYSMON:\{{a\}}$|^SYSMON:\{{b\}}$/ nocase"
     )
+
+
+def test_a_saved_rule_has_the_values_of_a_replaced_placeholder() -> None:
+    """pySigma's step changes the values and not the original ones, so an item then has one of these and two values."""
+    replace = ProcessingPipeline(
+        [ProcessingItem(ValueListPlaceholderTransformation())], vars={"guids": ["{a}", "SYSMON:{b}"]}
+    )
+    rules = SigmaCollection.from_dicts([_rule({"ProcessGuid|expand": "%guids%"}, PROCESS)])
+    [query] = SecOpsBackend(replace + _both()).convert(rules)
+    [converted] = rules.rules
+    assert isinstance(converted, SigmaRule)
+    saved = converted.to_dict()
+    assert saved["detection"]["sel"] == {f"{TARGET_GUID}|expand": ["SYSMON:{a}", "SYSMON:{b}"]}
+    assert _convert(saved) == query
 
 
 # --- GUID conditions compared with the rule on random events --------------------------------------------------------

@@ -10,7 +10,7 @@ from types import MappingProxyType
 from sigma.conditions import ConditionAND, ConditionOR
 from sigma.correlations import SigmaCorrelationRule
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
-from sigma.modifiers import SigmaAllModifier, SigmaExpandModifier, SigmaModifier, SigmaNegateModifier
+from sigma.modifiers import SigmaModifier, SigmaNegateModifier
 from sigma.processing.transformations.base import DetectionItemTransformation
 from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaRule
 from sigma.types import SigmaBool, SigmaString, SigmaType
@@ -31,9 +31,14 @@ DNS_FLAGS: Mapping[str, str] = MappingProxyType(
 )
 """The UDM field that is true when a flag is set, by the flag in lower case."""
 
-# The names Zeek's logs have for two protocols that `network.application_protocol` has under other names (its names are
-# in udm_field_schema.json). A rule can write any name of the field's as it is, such as http.
-PROTOCOL_NAMES: Mapping[str, str] = MappingProxyType({"kerberos": "KRB5", "dce_rpc": "DCERPC"})
+# Names for two protocols that `network.application_protocol` has under other names (its names are in
+# udm_field_schema.json). A rule can write any name of the field's as it is, such as http. `service` in Zeek's
+# conn.log is the name of Zeek's analyzer in lower case (scripts/base/protocols/conn/main.zeek in zeek/zeek, read
+# 2026-12-29). The analyzers are "KRB" and "KRB_TCP" (src/analyzer/protocol/krb/Plugin.cc) and "DCE_RPC"
+# (src/analyzer/protocol/dce-rpc/Plugin.cc). `kerberos` is the protocol's own name.
+PROTOCOL_NAMES: Mapping[str, str] = MappingProxyType(
+    {"krb": "KRB5", "krb_tcp": "KRB5", "kerberos": "KRB5", "dce_rpc": "DCERPC"}
+)
 """The name of `network.application_protocol` that a value of `network.protocol` stands for, by the value in lower
 case."""
 
@@ -52,8 +57,8 @@ def _named(value: SigmaType, names: Mapping[str, str]) -> str | None:
 
 @dataclass
 class NetworkCategoryValueTransformation(DetectionItemTransformation):
-    """Changes the conditions on `dns.header.flags` in a rule with the `network_dns` field group, and two names in
-    `network.protocol` in a rule with the `network_connections` group.
+    """Changes the conditions on `dns.header.flags` in a rule with the `network_dns` field group, and the names in
+    `PROTOCOL_NAMES` on `network.protocol` in a rule with the `network_connections` group.
 
     `add_network_category_group` (event_types.py) decides which rules have the groups. This runs before the field
     mapping, which renames `network.protocol`. Running it again changes nothing, because no field has its old name then.
@@ -114,20 +119,17 @@ class NetworkCategoryValueTransformation(DetectionItemTransformation):
         return None
 
     def _protocol(self, item: SigmaDetectionItem) -> None:
-        # Another modifier, such as |base64, can also leave plain text, which isn't a protocol's name.
-        if not {*item.modifiers} <= {SigmaAllModifier, SigmaNegateModifier, SigmaExpandModifier}:
-            return
         names = [_named(value, PROTOCOL_NAMES) for value in item.value]
         if not any(names):
             return
-        originals = item.original_value or []
-        same_length = len(originals) == len(names)
-        item.value = [SigmaString(name) if name else value for name, value in zip(names, item.value, strict=True)]
-        # What to_dict() saves. A step of the user's that added or removed values without changing original_value leaves
-        # no way to tell which value each came from, and then the rule can't be saved.
-        item.original_value = (
-            [SigmaString(name) if name else value for name, value in zip(names, originals, strict=True)]
-            if same_length
-            else None
-        )
+        values: list[SigmaType] = []
+        for name, value in zip(names, item.value, strict=True):
+            new = SigmaString(name) if name else value
+            # krb and krb_tcp stand for one name, which is written once.
+            if name is None or new not in values:
+                values.append(new)
+        item.value = values
+        # What to_dict() saves. An item that an earlier step marked as not convertible (None) stays that way.
+        if item.original_value is not None:
+            item.original_value = list(item.value)
         self.processing_item_applied(item)

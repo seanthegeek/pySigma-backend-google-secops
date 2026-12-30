@@ -129,7 +129,7 @@ def test_a_rule_without_the_process_mappings_has_no_process_creation_mappings():
     # The rule's own event type gives it the file mappings only.
     rule = _rule(PROCESS, {"Company": "c"})
     rule["event_types"] = "FILE_CREATION"
-    assert _error(rule) == PLAIN.format(field="Company")
+    assert _error(rule) == _in_this_rule("Company")
 
 
 # --- What secops_udm refuses ----------------------------------------------------------------------------------------
@@ -149,6 +149,20 @@ def _sysmon_reason(field: str, udm: str, events: str | None = None) -> str:
         f"{udm}{where}. If Sysmon for Windows recorded the events, add the secops_sysmon pipeline (-p secops_sysmon)"
         f"{only}. {OWN_PIPELINE.format(field=field)}"
     )
+
+
+def _in_this_rule(field: str) -> str:
+    """The reason of a field that secops_udm maps in some rules, for a rule about events that Sysmon records."""
+    creations = "process creations and image loads (EventIDs 1 and 7)"
+    udm, events = {
+        "Description": (
+            f"{SOFTWARE}.description or security_result.description",
+            "process creations, image loads and errors (EventIDs 1, 7 and 255)",
+        ),
+        "Product": (f"{SOFTWARE}.name", creations),
+        "Company": (f"{SOFTWARE}.vendor_name", creations),
+    }[field]
+    return _sysmon_reason(field, udm, events).replace("maps it to no field", "maps it to no field in this rule")
 
 
 LOADS = "driver and image loads (EventIDs 6 and 7)"
@@ -218,15 +232,19 @@ def test_an_image_load_rule_says_why_the_file_description_is_refused(field: str,
     "logsource",
     [
         {"service": "system", "product": "windows"},
-        {"category": "sysmon_error", "product": "windows"},
-        DRIVER_LOAD,
         {"category": "antivirus"},
-        {**PROCESS, "category": "file_event"},
+        {"category": "file_event", "product": "linux"},
     ],
     ids=lambda logsource: "-".join(logsource.values()),
 )
 def test_other_rules_keep_the_plain_message(logsource: dict[str, str], field: str):
     assert _error(_rule(logsource, {field: "a"})) == PLAIN.format(field=field)
+
+
+@pytest.mark.parametrize("field", ["Description", "Product", "Company"])
+@pytest.mark.parametrize("category", ["sysmon_error", "driver_load", "file_event"])
+def test_rules_about_other_events_of_sysmon_say_where_it_is_stored(category: str, field: str):
+    assert _error(_rule({"category": category, "product": "windows"}, {field: "a"})) == _in_this_rule(field)
 
 
 @FORMATS
@@ -240,13 +258,17 @@ def test_signature_in_a_driver_load_rule_says_why(output_format: str):
     [
         {"category": "antivirus"},
         {"service": "system", "product": "windows"},
-        ACCESS,
-        PROCESS,
+        {"category": "process_creation", "product": "linux"},
     ],
     ids=lambda logsource: "-".join(logsource.values()),
 )
 def test_signature_keeps_the_plain_message_elsewhere(logsource: dict[str, str]):
     assert _error(_rule(logsource, {"Signature": "a"})) == PLAIN.format(field="Signature")
+
+
+@pytest.mark.parametrize("logsource", [ACCESS, PROCESS], ids=lambda logsource: logsource["category"])
+def test_signature_in_rules_about_other_events_of_sysmon(logsource: dict[str, str]):
+    assert _error(_rule(logsource, {"Signature": "a"})) == REFUSED["Signature"][1]
 
 
 @pytest.mark.parametrize("field", ["Product", "Signature"])
@@ -396,17 +418,31 @@ def test_the_rows_without_an_event_apply_to_every_sysmon_rule(field: str, event_
     assert output == f'{prefix}additional.fields["{field}"] = "a" nocase'
 
 
+def _two_events(field: str, udm: str, events: str) -> str:
+    """The message once the step for Sysmon's fields ran. It doesn't say to add secops_sysmon."""
+    return (
+        f"{PLAIN.format(field=field)}: Google's parser for Sysmon stores it in {udm} for EventIDs {events} only, and "
+        "this rule isn't limited to those events. To use the field, limit the rule to them, with its category or a "
+        "condition on EventID"
+    )
+
+
 # What a rule about one of the row's events and about another event gets.
 PARTLY = {
     "ImageLoaded": IMAGE_LOADED_REFUSED,
-    "Description": PLAIN.format(field="Description"),
-    "Product": PLAIN.format(field="Product"),
-    "Company": PLAIN.format(field="Company"),
-    "FileVersion": REFUSED["FileVersion"][1],
-    "PipeName": PIPE_NAME,
-    "Signed": REFUSED["Signed"][1],
-    "Signature": PLAIN.format(field="Signature"),
-    "SignatureStatus": REFUSED["SignatureStatus"][1],
+    "Description": (
+        f"{PLAIN.format(field='Description')}: Google's parser for Sysmon stores it in {SOFTWARE}.description for "
+        "EventIDs 1 and 7 and in security_result.description for EventID 255, and this rule isn't limited to the "
+        "events of one of these. To use the field, limit the rule to the events of one, with its category or a "
+        "condition on EventID"
+    ),
+    "Product": _two_events("Product", f"{SOFTWARE}.name", "1 and 7"),
+    "Company": _two_events("Company", f"{SOFTWARE}.vendor_name", "1 and 7"),
+    "FileVersion": _two_events("FileVersion", f"{SOFTWARE}.version", "1 and 7"),
+    "PipeName": _two_events("PipeName", "target.resource.name", "17 and 18"),
+    "Signed": _two_events("Signed", SIGNED, "6 and 7"),
+    "Signature": _two_events("Signature", 'target.resource.attribute.labels["Signature"]', "6 and 7"),
+    "SignatureStatus": _two_events("SignatureStatus", 'target.resource.attribute.labels["SignatureStatus"]', "6 and 7"),
 }
 
 
@@ -456,17 +492,14 @@ def test_image_loaded_is_refused_when_the_rule_is_not_about_one_kind_of_load(
 
 
 @pytest.mark.parametrize(
-    ("event_ids", "field", "message"),
-    [
-        ([1, 10], "Description", PLAIN.format(field="Description")),
-        ([1, 6], "Signed", REFUSED["Signed"][1]),
-        ([11, 17], "PipeName", PIPE_NAME),
-        ([1, 6], "FileVersion", REFUSED["FileVersion"][1]),
-        (1, "Signature", PLAIN.format(field="Signature")),
-    ],
+    ("event_ids", "field"),
+    [([1, 10], "Description"), ([1, 6], "Signed"), ([11, 17], "PipeName"), ([1, 6], "FileVersion"), (1, "Signature")],
 )
-def test_a_rule_only_partly_about_a_rows_events_is_refused(event_ids: Any, field: str, message: str):
-    assert _error(_rule(SYSMON, {"EventID": event_ids, field: "a"}), _both()) == message
+def test_a_rule_only_partly_about_a_rows_events_is_refused(event_ids: Any, field: str):
+    rule = _rule(SYSMON, {"EventID": event_ids, field: "a"})
+    assert _error(rule, _both()) == PARTLY[field]
+    # secops_udm runs the same step on a rule that names Sysmon.
+    assert _error(rule) == PARTLY[field]
 
 
 @pytest.mark.parametrize("field", ["Signature", "PipeName", "ImageLoaded", "Signed"])
