@@ -468,7 +468,8 @@ by AttackIQ as `pysigma-backend-secops`.
   is now written in parentheses unless it can't have an `OR` outside them
   ([#40](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/40),
   [#102](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/102)):
-  - the event-type line has none for a single event type, and keeps them for several, which are joined with `OR`;
+  - the event-type line has none for a single event type, and keeps them for several, which are joined with `OR`. The
+    same goes for the log type line of a rule that names a product. The line for the kind of Zeek log never has them;
   - the query line has none only when the backend wrote it from the rule's condition and knows its text has no `OR`
     outside parentheses. It keeps them when the text has one (such as an `OR` of two selections, or a `|windash` or
     `|base64offset` value on its own), when the backend can't tell (a query expression that isn't part of an `and`),
@@ -479,7 +480,7 @@ by AttackIQ as `pysigma-backend-secops`.
   and `a and b` gives both lines without parentheses. The default format's prefix follows the same rule: 1.0.0 wrote
   `(metadata.event_type = "PROCESS_LAUNCH") AND (target.process.command_line = /mimikatz\.exe/ nocase)`, and the
   output is now `metadata.event_type = "PROCESS_LAUNCH" AND target.process.command_line = /mimikatz\.exe/ nocase`,
-  with parentheses around several event types and around a query that could have an `OR` outside them.
+  with parentheses around several event types or log types and around a query that could have an `OR` outside them.
   Whether SecOps accepts the new `meta:` keys, and whether an unparenthesised query line under an unparenthesised
   event-type line compiles and gives the same results, aren't confirmed on a tenant yet (#55).
 - YARA-L output used the section keyword `conditions:`; YARA-L 2.0 uses `condition:` (AttackIQ#5, by
@@ -727,10 +728,11 @@ by AttackIQ as `pysigma-backend-secops`.
   [#228](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/228),
   [#229](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/229) and
   [#232](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/232) describe their types and mappings.
-  `firewall`, `proxy` and `webserver` no longer give a type or mappings as services, and `dns` still does (for example
-  Zeek's `service: dns`). `service: apache` and `service: nginx`, which got `NETWORK_HTTP` only through the product
-  table, keep it as service entries. `wmi` gets no filter from its service and keeps the process field mappings. Its
-  event IDs are typed with the other Windows channels' (see the Windows channels entry above).
+  `firewall`, `proxy` and `webserver` no longer give a type or mappings as services, and `dns` still does. In a Zeek
+  rule, `service: dns` gives mappings but no event type (see the Zeek entry under Added). `service: apache` and
+  `service: nginx`, which got `NETWORK_HTTP` only through the product table, keep it as service entries. `wmi` gets no
+  filter from its service and keeps the process field mappings. Its event IDs are typed with the other Windows channels'
+  (see the Windows channels entry above).
 - Fields under `security_result.about` were rejected as unknown, for example `security_result.about.file.sha256`,
   and so were the fields under a noun's `network` and `security_result` (`principal.network.application_protocol`,
   `target.security_result.summary`)
@@ -816,9 +818,9 @@ by AttackIQ as `pysigma-backend-secops`.
   that product's log ([#127](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/127)). GitHub is the
   first product: a rule with `product: github` gets `metadata.log_type = "GITHUB"` in front of its query, and `action`,
   `actor`, `actor_ip`, `actor_location.country_code`, `user`, `org`, `repo`, `user_agent`, `oauth_application` and
-  `hashed_token` are mapped. `prepend_metadata=false` leaves out the log type condition together with the event type
-  filter. Rules for operating systems, categories and services get no log type condition. The mappings follow Google's
-  parser page. See
+  `hashed_token` are mapped. `prepend_metadata=false` leaves out the log type condition, the condition on the
+  kind of log that a Zeek rule has, and the event type filter. Rules for operating systems, categories and services get
+  no log type condition. The mappings follow Google's parser page. See
   [Products](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/products.md).
 - Rules for OneLogin, Cisco Duo and FortiGate search only that product's logs and have their fields mapped
   ([#132](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/132),
@@ -855,6 +857,14 @@ by AttackIQ as `pysigma-backend-secops`.
   `NETWORK_CONNECTION` events as well as `NETWORK_HTTP`. `cs-cookie`, `cs-version` and `cs-content-type`, and `cs-host`
   in web server rules, are errors that say why. See
   [DNS, proxy and web server rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/web-and-dns-rules.md).
+- Rules for Zeek search only Zeek's logs with the log type `BRO_JSON`, and only the kind of log that the rule names, and
+  the fields that the Products page lists are mapped
+  ([#129](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/129)): `product: zeek` with
+  `service: conn`, `dce_rpc`, `dns`, `http`, `kerberos`, `rdp`, `smb_files` or `x509`. For example, a rule with
+  `service: dns` gets `metadata.log_type = "BRO_JSON" AND metadata.product_event_type = "dns"` in front of its query.
+  These rules get no event type filter, unless they set their own `event_types`. For the fields `Z`,
+  `client_header_names` and `request_body_len`, the error says why they aren't mapped. See
+  [Products](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/products.md#zeek).
 - Network flow logs are searched
   ([#232](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/232)). Rules with `category: firewall` and
   rules with `service: netflow` search `NETWORK_CONNECTION` and `NETWORK_FLOW` events. In a `service: netflow` rule,
@@ -900,10 +910,12 @@ by AttackIQ as `pysigma-backend-secops`.
   ([#195](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/195)). Anywhere else on such a field, and
   with any other text, `not` in front of a lookup is an error. See
   [Data table and reference list lookups](docs/data-tables.md).
-- The backend option `prepend_metadata`, so sigma-cli can leave out the `metadata.event_type` filter and the
-  `metadata.log_type` condition with `-O prepend_metadata=false`. It wins over the argument of `secops_udm_pipeline()`
+- The backend option `prepend_metadata`, so sigma-cli can leave out the `metadata.event_type` filter, the
+  `metadata.log_type` condition and the condition on the kind of Zeek log with `-O prepend_metadata=false`. It wins over
+  the argument of `secops_udm_pipeline()`
   ([#117](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/117),
-  [#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)).
+  [#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114),
+  [#129](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/129)).
 - Sigma correlation rules convert to YARA-L rules with a `match:` section
   ([#97](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/97)): `event_count`, `value_count`,
   `value_sum`, `value_avg`, `value_median`, `temporal` and `temporal_ordered`. A temporal condition can need every
@@ -918,7 +930,8 @@ by AttackIQ as `pysigma-backend-secops`.
 - Map fields with a key, such as `additional.fields["key"]` and `target.labels["key"]`, can be used in rules,
   correlation rules and your own pipelines, in both formats
   ([#111](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/111)). They are written as text fields
-  that hold one value. Of the package's own mappings, only those for Sysmon use them. See
+  that hold one value. Of the package's own mappings, those for Sysmon and for some
+  [products](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/products.md) use them. See
   [Map fields](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/map-fields.md).
 - `|fieldref`, which compares two fields of one event, converts in both formats
   ([#118](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/118)). `User|fieldref: ParentUser`

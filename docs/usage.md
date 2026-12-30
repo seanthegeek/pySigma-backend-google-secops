@@ -33,9 +33,9 @@ sigma convert -t secops -p secops_udm -O prepend_metadata=false rule.yml
 In Python, pass it to the backend: `SecOpsBackend(secops_udm_pipeline(), prepend_metadata=False)`.
 
 - `false` or `0` leaves the metadata conditions out of the queries: the `metadata.event_type` filter (see
-  [Event types](event-types.md)) and the `metadata.log_type` condition of a rule that names a
-  [product](products.md). `true` or `1` writes them, as happens without the option. `true` and `false` can be in any
-  letter case.
+  [Event types](event-types.md)), and the `metadata.log_type` condition of a rule that names a
+  [product](products.md), with the one on the kind of log that a [Zeek](products.md#zeek) rule has. `true` or `1` writes
+  them, as happens without the option. `true` and `false` can be in any letter case.
 - The option wins over the [pipeline argument](#pipeline-args) and over an earlier pipeline step that sets the
   `prepend_metadata` state.
 - It does nothing without the `secops_udm` pipeline, because that pipeline writes the conditions.
@@ -161,16 +161,18 @@ writes them in one line, joined with a comma and a space.
 A value of a type its key can't write, such as a number for `description` or a list inside `tags`, is rejected with an
 error that names the field.
 
-The lines of `events:` are the log type, when the rule names a [product](products.md) that has one, the event type,
-then the query. A line is put in parentheses unless it can't have an `OR` outside them:
+The lines of `events:` are the log type, when the rule names a [product](products.md) that has one, the kind of log in
+a [Zeek](products.md#zeek) rule, the event type, then the query. A line is put in parentheses unless it can't have an
+`OR` outside them:
 
 - The log type line and the event type line have no parentheses when they have a single type. Several types are joined
-  with `OR` and kept in parentheses.
+  with `OR` and kept in parentheses. The line for the kind of Zeek log always has a single name, so it never has
+  parentheses.
 - The query line has no parentheses only when the backend has checked that the query it wrote has no `OR` outside
   parentheses. Any other query keeps them, for example when a query callback or another postprocessing step changed
   it.
-- The `default` format follows the same rule for the query after the `metadata.log_type` and
-  `metadata.event_type` conditions.
+- The `default` format follows the same rules. There, the conditions the rule has (on the log type, the kind of Zeek log
+  and the event type) and the query are joined with `AND`, in the same order.
 
 In the query, a grouped field such as `hash` or `user` is written as each of its member fields, because a YARA-L rule
 has no field for it (see [Grouped fields](grouped-fields.md)). A rule longer than 1,000,000 characters, which SecOps
@@ -389,7 +391,8 @@ The backend provides the following processing pipelines in `sigma.pipelines.seco
    (see [Field values](field-values.md#hashes)), or turning a condition on a path into a pattern for the whole URL (see
    [Conditions on the URL](web-and-dns-rules.md#conditions-on-the-url))
 6. If `prepend_metadata` is `True`, prepends `metadata.log_type = <log_type> AND` to the query of a rule that names a
-   [product](products.md) with a log type, and `metadata.event_type = <event_type> AND` when an event type applies
+   [product](products.md) with a log type, `metadata.product_event_type = <kind of log> AND` to that of a
+   [Zeek](products.md#zeek) rule, and `metadata.event_type = <event_type> AND` when an event type applies
    (several types are joined with `OR` in parentheses, and the query keeps its parentheses unless the
    backend has checked that it has no `OR` outside parentheses; a query expression that isn't negated or part of an
    `and`, or text that a conversion callback, a query template or another postprocessing step changed, keeps them)
@@ -402,7 +405,8 @@ The backend provides the following processing pipelines in `sigma.pipelines.seco
 - `prepend_metadata`: whether the metadata conditions are written in front of the query
   - Defaults to `True`
   - When `True`, a rule that names a [product](products.md) with a log type gets `metadata.log_type = <log_type> AND`,
-    and a rule to which an event type applies gets `metadata.event_type = <event_type> AND`
-  - When `True` and neither applies to a rule (for example, its log source isn't mapped), no prefix is written and the
+    a [Zeek](products.md#zeek) rule also gets `metadata.product_event_type = <kind of log> AND`, and a rule to which an
+    event type applies gets `metadata.event_type = <event_type> AND`
+  - When `True` and none applies to a rule (for example, its log source isn't mapped), no prefix is written and the
     query is the same as with `False`
-  - When `False`, neither condition is written
+  - When `False`, no such condition is written

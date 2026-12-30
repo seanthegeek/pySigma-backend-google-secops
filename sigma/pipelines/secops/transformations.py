@@ -95,8 +95,8 @@ class GroupedAliasFieldNameTransformation(FieldMappingTransformation):
 
 @dataclass
 class SetPrependMetadataTransformation(Transformation):
-    """Record in the pipeline's state whether the metadata conditions, the log types and event types in front of the
-    query, are written.
+    """Record in the pipeline's state whether the metadata conditions, the log types, kind of log and event types in
+    front of the query, are written.
 
     The backend option prepend_metadata, which the backend hands to the pipeline as the variable
     backend_prepend_metadata, wins. Without it, a state an earlier step set stays, and otherwise prepend_metadata, the
@@ -543,7 +543,7 @@ class EnsureValidUDMFieldsTransformation(DetectionItemTransformation):
     def apply(self, rule: SigmaRule | SigmaCorrelationRule) -> None:
         # Image load and driver load rules say more about some of the fields they can't use (#108), and so do firewall
         # rules (#210), proxy and web server rules (#228, #229) and rules for the log sources in
-        # `PRODUCT_UNMAPPED_FIELD_REASONS` (#121, #122, #123).
+        # `PRODUCT_UNMAPPED_FIELD_REASONS` (#121, #122, #123, #129).
         source = getattr(rule, _EVENT_SOURCE_ATTRIBUTE, None)
         field_groups = source.field_groups if isinstance(source, EventSource) else ()
         is_load = isinstance(rule, SigmaRule) and rule.logsource.category in ("image_load", "driver_load")

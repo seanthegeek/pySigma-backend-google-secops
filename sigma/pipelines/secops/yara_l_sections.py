@@ -71,9 +71,19 @@ _FIELD_PREFIX = "field_"
 # The prefix of the placeholder that holds the value of a correlation rule's group-by field.
 _GROUP_PREFIX = "group_"
 
-METADATA_FIELDS = ("metadata.log_type", "metadata.event_type")
-"""The fields of the metadata conditions, which are written in front of a rule's query, in the order they are written.
-The first names the log types of the rule's product (#114), and the second its event types."""
+METADATA_NAMES: Mapping[str, re.Pattern[str]] = MappingProxyType(
+    {
+        "metadata.log_type": re.compile(r"[A-Z0-9_]+"),
+        "metadata.product_event_type": re.compile(r"[a-z0-9_]+"),
+        "metadata.event_type": re.compile(r"[A-Z0-9_]+"),
+    }
+)
+"""The names that a metadata condition on each field may have. postprocessing.py checks each name against it before it
+writes one, and are_metadata_conditions() reads the written text with it."""
+
+METADATA_FIELDS = tuple(METADATA_NAMES)
+"""The fields of the metadata conditions, which are written in front of a rule's query, in the order they are written:
+the log types of the rule's product (#114), the kind of that product's log (#129), and the rule's event types."""
 
 MAX_RULE_CHARACTERS = 1_000_000
 """The longest YARA-L rule SecOps accepts, in characters. A tenant rejected a longer one with "compilation error
@@ -177,7 +187,7 @@ def event_variable(n: int) -> str:
 
 def _is_condition_on(variable: str, field: str, text: str) -> bool:
     """Whether text is exactly '<variable>.<field> = "NAME"', or several of these joined by " OR "."""
-    one = re.escape(f"{variable}.{field}") + r' = "[A-Z0-9_]+"'
+    one = re.escape(f"{variable}.{field}") + f' = "{METADATA_NAMES[field].pattern}"'
     return re.fullmatch(f"{one}(?: OR {one})*", text) is not None
 
 
@@ -204,8 +214,8 @@ def event_lines(variable: str, conditions: Sequence[str], query: str, no_bare_or
     query.
 
     conditions are the metadata conditions for variable (see are_metadata_conditions), which may be none
-    (prepend_metadata=False, or no log type and no event type applies). no_bare_or says whether the backend recorded
-    that the query's exact text has no OR outside parentheses (grouping.py).
+    (prepend_metadata=False, or none applies). no_bare_or says whether the backend recorded that the query's exact text
+    has no OR outside parentheses (grouping.py).
 
     Google documents that predicates on separate lines are joined with "and", and that a predicate on either side of
     an explicit "or" is grouped with it (https://docs.cloud.google.com/chronicle/docs/yara-l/expressions, "Logical

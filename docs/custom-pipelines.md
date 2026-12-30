@@ -21,9 +21,9 @@ You don't need one when:
   for Endpoint. Write your own steps only for what it doesn't cover.
 - **Only one rule needs the change.** Write the UDM field in the rule itself, for example
   `target.process.file.full_path|endswith: '\cmd.exe'`. `secops_udm` leaves the names of UDM fields as they are.
-- **You only want to leave out the event type filter and the log type condition.** Use the
-  [`prepend_metadata` option](usage.md#backend-options).
-- **The rule names a product that this package limits to its log type**, such as GitHub (see [Products](products.md)).
+- **You only want to leave out the event type filter and the conditions on the log type and the kind of Zeek log.** Use
+  the [`prepend_metadata` option](usage.md#backend-options).
+- **The rule names a product that this package limits to its own logs**, such as GitHub (see [Products](products.md)).
 
 If a mapping in `secops_udm` is wrong or missing for the parsers of several products, please
 [open an issue](https://github.com/seanthegeek/pySigma-backend-google-secops/issues) so that everyone gets the fix.
@@ -92,7 +92,8 @@ the values of these fields, so a mapping of your own can give a query that finds
 `Hashes` already searches the import hash field and the MD5, SHA-1 and SHA-256 fields of the
 [grouped field](grouped-fields.md) `hash`. The same goes for the
 [URL fields](web-and-dns-rules.md#conditions-on-the-url) of proxy and web server rules, such as `cs-uri-stem`: map one
-only to a field that holds just that part of the URL.
+only to a field that holds just that part of the URL. In a rule for [Zeek's HTTP log](products.md#zeek), map `uri` or
+`c-uri` only to a field that holds the URI without the host.
 
 ## Add a condition to every query
 

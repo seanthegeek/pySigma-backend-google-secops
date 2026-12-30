@@ -10,7 +10,7 @@ class InvalidUDMFieldError(SigmaTransformationError):
     For a field in `UNMAPPED_FIELD_REASONS` (`mappings.py`), which is left unmapped on purpose, the message says why.
     The caller can give a `reason` instead, which it does for some fields that an image load or driver load rule can't
     use (#108), for `username` in a firewall rule (#210), for some fields of proxy and web server rules (#228, #229),
-    and for some fields of Microsoft Entra ID and Okta rules (#121, #122, #123).
+    and for some fields of Microsoft Entra ID, Okta and Zeek rules (#121, #122, #123, #129).
 
     It is a pySigma error, so sigma-cli prints it as one line, and `collect_errors` (`sigma convert -s`) skips the
     rule instead of stopping. `field` is the field name, and `message` is the text without the rule file.

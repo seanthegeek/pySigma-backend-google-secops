@@ -576,7 +576,7 @@ def test_a_product_with_mappings_of_its_own(category: str, product: dict[str, st
         {"category": "network_connection", "product": "windows"},
         {"service": "proxy"},
         {"product": "apache"},
-        {"product": "zeek", "service": "dns"},
+        {"product": "zeek", "service": "ssl"},
     ],
     ids=str,
 )

@@ -1,13 +1,14 @@
 r"""What a condition on a URL means in a proxy or web server rule that names no product with mappings of its own (#228,
-#229).
+#229), and in a rule for Zeek's HTTP log (#129).
 
 Google's parsers store the URL of a request in one field, `target.url`, and it has one of three forms: a full URL
 (`https://example.com/a.php?x=1`), a URL without the scheme (`example.com/a.php?x=1`) or only what the client asked the
 server for (`/a.php?x=1`). Sigma rules have fields for the whole URL and for its parts. This module is the only place
 that says what a condition on one of them looks for in `target.url`:
 
-- the whole URL (`c-uri`, `cs-uri`) and the query string (`c-uri-query`, `cs-uri-query`): a value that starts with "/"
-  is what follows the host, the query string included. Web server rules often write a path in `cs-uri-query`;
+- the whole URL (`c-uri`, `cs-uri`, and Zeek's `uri`) and the query string (`c-uri-query`, `cs-uri-query`): a value
+  that starts with "/" is what follows the host, the query string included. Web server rules often write a path in
+  `cs-uri-query`;
 - the query string: any other value is what follows the "?";
 - the path (`c-uri-stem`, `cs-uri-stem`): what stands between the host and the "?";
 - the extension (`c-uri-extension`): what follows a "." at the end of the path.
@@ -70,6 +71,7 @@ _PARTS = MappingProxyType(
     {
         "c-uri": _Part.WHOLE,
         "cs-uri": _Part.WHOLE,
+        "uri": _Part.WHOLE,
         "c-uri-stem": _Part.STEM,
         "cs-uri-stem": _Part.STEM,
         "c-uri-query": _Part.QUERY,
@@ -113,11 +115,12 @@ class UrlPattern(NoPlainConversionMixin, SigmaType):
 
 
 def _group_of(rule: SigmaRule | SigmaCorrelationRule) -> str | None:
-    """The field group of a proxy or web server rule that `add_web_group` (event_types.py) gave one, or None."""
+    """The field group with URL fields that a rule has, or None: `proxy` or `webserver`, which `add_web_group`
+    (event_types.py) gives, or `zeek_http`, which `add_product_group` gives."""
     source = getattr(rule, _EVENT_SOURCE_ATTRIBUTE, None)
     if not isinstance(rule, SigmaRule) or not isinstance(source, EventSource):
         return None
-    return next((group for group in ("proxy", "webserver") if group in source.field_groups), None)
+    return next((group for group in ("proxy", "webserver", "zeek_http") if group in source.field_groups), None)
 
 
 def _part_of(group: str | None, name: str | None) -> _Part | None:
@@ -283,11 +286,11 @@ def _as_one_pattern(values: list[SigmaType]) -> list[SigmaType]:
 
 @dataclass
 class UrlConditionTransformation(DetectionItemTransformation):
-    """Replaces the values of the conditions on the URL fields of a rule with the `proxy` or `webserver` field group by
-    what to look for in `target.url`, as the top of this module says.
+    """Replaces the values of the conditions on the URL fields of a rule with the `proxy`, `webserver` or `zeek_http`
+    field group by what to look for in `target.url`, as the top of this module says.
 
-    `add_web_group` (event_types.py) decides which rules have the groups. This runs before the field mapping, which
-    renames the fields, also in the rule's `fields`. Running it again changes nothing.
+    `add_web_group` and `add_product_group` (event_types.py) decide which rules have the groups. This runs before the
+    field mapping, which renames the fields, also in the rule's `fields`. Running it again changes nothing.
     """
 
     def apply(self, rule: SigmaRule | SigmaCorrelationRule) -> None:

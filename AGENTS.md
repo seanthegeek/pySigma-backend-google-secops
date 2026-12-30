@@ -523,12 +523,15 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   exactly one UDM field, and holds the mappings Google's parsers agree on. When a rule itself names the product that
   recorded the event (for example `product: okta`), that product's mappings go in `secops_udm`, which applies them by
   itself (the maintainer's decision, 2026-12-28; so far Sysmon's, for `product: windows` with `service: sysmon`,
-  GitHub's, OneLogin's, Duo's, FortiGate's, Okta's and Microsoft Entra ID's audit and sign-in logs'). Entra ID's
-  sign-in logs have two parsers, so only fields that both store alike are mapped. A rule that names a product such as
-  GitHub also gets a condition on the product's log type in front of its query
+  GitHub's, OneLogin's, Duo's, FortiGate's, Okta's, Microsoft Entra ID's audit and sign-in logs' and Zeek's). Entra
+  ID's sign-in logs have two parsers, so only fields that both store alike are mapped. Google has
+  three default parsers for Zeek logs (`BRO_JSON`, `BRO_TSV` and `CORELIGHT`), and only `BRO_JSON` is searched, because
+  for about half of the mapped fields Google's pages for the other two give another UDM field or none (#129). A rule
+  that names a product such as GitHub also gets a condition on the product's log type in front of its query
   ([#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114)). Only products do (the maintainer's
-  decision): operating systems, Windows logs (Sysmon's included), Linux services and categories don't. A
-  product is added with a row in `PRODUCT_SOURCES` (`event_types.py`), keyed by product and service, the field group
+  decision): operating systems, Windows logs (Sysmon's included), Linux services and categories don't. A Zeek rule also
+  gets a condition on the kind of log (`metadata.product_event_type`), because the log type holds all kinds of Zeek log.
+  A product is added with a row in `PRODUCT_SOURCES` (`event_types.py`), keyed by product and service, the field group
   the row names in `mappings.py`, and a table on `docs/products.md`. A separate pipeline is for products that differ
   where the rule doesn't name them, such as Sysmon or an EDR behind `category: process_creation`. An operating system
   (`product: windows`) doesn't name the recording product. So mappings that belong to one parser (fields that live in a
@@ -570,7 +573,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      that a step of the backend's or the caller's pipelines left after `secops_udm` (one left by a step added after it
      in an output format pipeline isn't covered). That is too late for the values `secops_udm` converts itself, such as
      integrity levels and hash prefixes: a step that empties part of one must come before `secops_udm`;
-  2. records whether the metadata conditions (log types and event types) are written
+  2. records whether the metadata conditions (log types, kind of log and event types) are written
      (`SetPrependMetadataTransformation`): the backend option `prepend_metadata` if given, else a state an earlier step
      set, else the pipeline's argument. It is the only place that decides this; the postprocessing step and the
      correlation code read the state it sets;
@@ -589,7 +592,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      (`add_firewall_group`, #210), `category: dns`, `proxy` and `webserver` rules get the group with that name in the
      same way (`add_web_group`, #227, #228, #229), and a `service: netflow` rule gets the `netflow` group
      (`add_netflow_group`, #232), in all these cases unless its log source is in `PRODUCT_SOURCES`. `category: firewall`
-     and `service: netflow` rules search `NETWORK_CONNECTION` and `NETWORK_FLOW` (#232). A rule whose log source is in
+     and `service: netflow` rules search `NETWORK_CONNECTION` and `NETWORK_FLOW` (#232), but a rule for a kind of Zeek
+     log in `PRODUCT_SOURCES` gets no types, whatever its category (#129). A rule whose log source is in
      `PRODUCT_SOURCES` gets that product's group in front of all of these (`add_product_group`, #127). The step stores
      the types in the rule's `event_types` custom attribute as a sorted list, and removes it when there are none (#189).
      `to_dict()` saves it, and converting the saved rule reads it as the rule's own value: a filter that came from event
@@ -605,10 +609,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   6. for a rule with the `firewall` field group, turns conditions on `action` and `blocked` into conditions on
      `security_result.action` and `security_result.action_details` (`FirewallActionTransformation`, see `firewall.py`
      below, #210);
-  7. for a rule with the `proxy` or `webserver` field group, turns the values of conditions on the URL and its parts
-     into patterns to look for in `target.url`, except those that are searched for as they are written
-     (`UrlConditionTransformation`, see `web.py` below, #228, #229). It must run before step 8, which renames the same
-     fields;
+  7. for a rule with the `proxy`, `webserver` or `zeek_http` field group, turns the values of conditions on the URL and
+     its parts into patterns to look for in `target.url`, except those that are searched for as they are written
+     (`UrlConditionTransformation`, see `web.py` below, #228, #229, #129). Then, for a rule with the `zeek_dns` field
+     group, turns booleans on `rejected` into text (`ZeekBooleanTransformation`, see `zeek.py` below, #129). Both must
+     run before step 8, which renames the same fields;
   8. maps Sigma field names to UDM fields, both fields of a `|fieldref` condition included. One step
      (`EventTypeFieldMappingTransformation`) maps every field, with the rule's field groups over the common mappings.
      Keep it one step: pySigma counts a `|fieldref` condition as mapped once a mapping step has looked at the field it
@@ -624,9 +629,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      (`LOAD_UNMAPPED_FIELD_REASONS`), in a firewall rule for `username` (`FIREWALL_UNMAPPED_FIELD_REASONS`, #210), in a
      proxy or web server rule for `cs-cookie` and others (#228, #229; `CATEGORY_UNMAPPED_FIELD_REASONS` holds the
      reasons of each field group), and in a rule whose product and service are in `PRODUCT_UNMAPPED_FIELD_REASONS` for
-     that log source's fields (#121, #122, #123). That last table has rows for `azure` `riskdetection` and `pim` too,
-     which get no log type and no mappings. A mapping in an earlier pipeline of the operator's, or step 5, renames the
-     field first, so it isn't refused;
+     that log source's fields (#121, #122, #123, #129). That last table has rows for `azure` `riskdetection` and `pim`
+     too, which get no log type and no mappings. A mapping in an earlier pipeline of the operator's, or step 5, renames
+     the field first, so it isn't refused;
   11. on a field whose name ends in `integrity_level_rid` (`IntegrityLevel`, or the UDM field written directly), turns
      the six integrity level names and seven `S-1-16-` SIDs into the number UDM stores, ignoring case
      (`ConvertIntegrityLevelTransformation`, using `integrity_level_rids` in `mappings.py`), and writes names, SIDs,
@@ -672,10 +677,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
 
   When `prepend_metadata` is true (the default), a postprocessing step adds the metadata conditions in front of each
   query, joined to it with AND: first `metadata.log_type = ...` when the rule's log source is in `PRODUCT_SOURCES`
-  (#114), then `metadata.event_type = ...` when it has event types, as in
+  (#114), then `metadata.product_event_type = ...` when that row names a kind of log (Zeek's do, #129), then
+  `metadata.event_type = ...` when it has event types, as in
   `metadata.event_type = "PROCESS_LAUNCH" AND <query>`. Several names in one condition are joined with OR in
   parentheses, and the query is put in parentheses unless the backend recorded that its text has no OR outside them
-  (#102). When a rule has neither (for example, an unmapped log source), it adds nothing, so the output equals the
+  (#102). When a rule has none of them (for example, an unmapped log source), it adds nothing, so the output equals the
   `prepend_metadata=False` output.
 - `sigma/pipelines/secops/yara_l.py`: the YARA-L output pipeline. It prefixes fields with `$event1.`, and
   `YaraLPostprocessingTransformation` wraps the query in the rule template.
@@ -684,12 +690,12 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     empty text parts from string values (also inside `|windash` and `|base64offset` expansions) and keeps the value's
     type and recorded hash algorithm, and `StarToExistsTransformation`, which replaces `*` alone with `|exists: true`;
   - `postprocessing.py`: the metadata conditions in front of the query, which only `metadata_conditions` writes, for
-    ordinary rules in both formats and for the base rules of a correlation rule. It reads the log types from the rule's
-    log source each time and stores nothing on the rule. Also the YARA-L rule: the rule name built by `_rule_name`,
-    the `meta:` block, each line written by `_meta_line`, and the sections after it, laid out by `yara_l_sections.py`.
-    `_grouped_predicates` splits the metadata conditions from the query, rejecting any text in front of the query that
-    isn't exactly what `metadata_conditions` writes for this rule, and hands both to `event_lines`. The query after the
-    default format's prefix is put
+    ordinary rules in both formats and for the base rules of a correlation rule. It reads the log types and the kind
+    of log from the rule's log source each time and stores nothing on the rule. Also the YARA-L rule: the rule name
+    built by `_rule_name`, the `meta:` block, each line written by `_meta_line`, and the sections after it, laid out by
+    `yara_l_sections.py`. `_grouped_predicates` splits the metadata conditions from the query, rejecting any text in
+    front of the query that isn't exactly what `metadata_conditions` writes for this rule, and hands both to
+    `event_lines`. The query after the default format's prefix is put
     in parentheses unless its exact text is recorded by the backend (`grouping.py`), as in `events:`. The `meta:` keys
     are, in this order (the Sigma specification's section order, except that `tags`, `severity`, `tactic` and
     `technique` stay together):
@@ -748,7 +754,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     (`grouping.py`), so a query that a callback, a query template or another postprocessing step changed keeps them,
     and so does every query when the steps run without this backend. `event_lines` and
     `alternatives_line` reject an empty query, one with a line break, and conditions that `are_metadata_conditions`
-    doesn't accept: at most one on each field of `METADATA_FIELDS`, in that order. The `$event1.` prefix inside the
+    doesn't accept: at most one on each field of `METADATA_FIELDS`, in that order, with names that fit the field's
+    pattern in `METADATA_NAMES`. The `$event1.` prefix inside the
     query isn't written here: it comes from the yara_l pipeline (`PrependEventVariableTransformation`, and
     `PrependMetadataPostprocessingTransformation` for the metadata conditions), and `EVENT_VARIABLE_PREFIX` in
     `field_types.py` holds the same text. `MAX_RULE_CHARACTERS` is the longest rule SecOps accepts, which the backend
@@ -820,10 +827,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     - `tests/test_firewall_rules.py` has its own list of the words, so change both, compares the page's lists with the
       code, and compares random rules with their queries.
   - `web.py`: what a condition on the URL means in a `category: proxy` or `webserver` rule that names no product with
-    mappings of its own (#228, #229), because `target.url` holds the whole URL, with or without the scheme and the host.
+    mappings of its own (#228, #229), and what one on `uri` or `c-uri` means in a rule for Zeek's HTTP log (#129),
+    because `target.url` holds the whole URL, with or without the scheme and the host.
     `_PARTS` lists the fields and the part of the URL each stands for. `UrlConditionTransformation` runs on the rules
-    with the `proxy` or `webserver` field group, which only `add_web_group` (`event_types.py`) gives. `_Reader` decides
-    what one value looks for, or refuses it.
+    with the `proxy` or `webserver` field group, which only `add_web_group` (`event_types.py`) gives, or with
+    `zeek_http`, which only `add_product_group` gives. `_Reader` decides what one value looks for, or refuses it.
     - A condition that isn't searched for as it is written gets a `UrlPattern` as its value: fixed pattern text from
       this module and the rule's own values. No text from a rule becomes pattern text here.
       `SecOpsBackend._url_condition` writes the values with `_regex_body` and the whole with `_regex_literal`.
@@ -837,10 +845,13 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     - A correlation rule can't group by or count a field that is only a part of the URL (`is_url_part`, in
       `SecOpsBackend._names_from_pipeline`).
     - Such a field can't be compared with another one either, on either side of `|fieldref`: `_Reader.read` refuses it
-      as the condition's own field, and `UrlConditionTransformation.apply_detection_item` as the other. `c-uri` and
-      `cs-uri` can be compared.
+      as the condition's own field, and `UrlConditionTransformation.apply_detection_item` as the other. `c-uri`,
+      `cs-uri` and Zeek's `uri` can be compared.
     - `tests/test_web_rules.py` compares random rules with their queries on URLs in all three forms, and the tables and
       queries on `docs/web-and-dns-rules.md` with the code.
+  - `zeek.py`: `ZeekBooleanTransformation`, which turns a boolean on `rejected` in a rule for Zeek's DNS log into the
+    text `true` or `false`, because `additional.fields` holds text (#129). `tests/test_zeek_rules.py` has the queries of
+    every Zeek field;
   - `mappings.py`: field mappings, `sysmon_registry_event_types`, `integrity_level_rids` (the integrity level
     names and SIDs, with the numbers they stand for) and `dns_record_types` (DNS record type names and numbers, read
     from `dns_record_types.json`);
@@ -862,7 +873,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `product_source` finds the rule's product and service in `PRODUCT_SOURCES`, the only place that says which log
     sources have a source condition (#114), and `log_types` and `add_product_group` both use it. A rule in the table,
     with its exact names, gets the log type condition and the field group in front of all others (#127), whatever its
-    own `event_types`. `tests/test_products.py` compares both tables with `docs/products.md`;
+    own `event_types`. A row with a `product_event_type` (Zeek's) also limits the rule to that kind of log
+    (`product_event_types`), and `resolve_event_types` gives such a rule no event types, because one kind can have
+    events of more than one type (checked on real events, #129). `tests/test_products.py` compares both tables with
+    `docs/products.md`;
   - `utils.py`: `get_rule_detection_fields`;
   - `field_types.py`: `udm_field_type()`, which finds a UDM field's type (string, number, enum, and so on) in the
     schema, and the `$event1.` prefix helper; `validators.py` uses it to check field names. `value_type()` and
@@ -1242,7 +1256,8 @@ third. Read the detail page, not only an overview, because overviews leave out e
 - **Each `docs/` page covers one subject.** Conversions by field type go in the type pages
   (`docs/enum-fields.md`, `docs/numeric-and-boolean-fields.md`). Conversions of one named Sigma field's values go in
   `docs/field-values.md`, one `##` section per field; a section over about 100 lines moves to its own page under
-  `docs/field-values/`. Those of the URL fields are on `docs/web-and-dns-rules.md`.
+  `docs/field-values/`. Those of the URL fields are on `docs/web-and-dns-rules.md`, with what differs for Zeek's `uri`
+  on `docs/products.md`.
 - **Tests that read the pages:** `tests/test_event_types_pages.py` compares the tables in `docs/event-types.md` and
   `docs/field-mappings.md` with the tables in `event_types.py`; `test_page_tables_match_the_code` reads every table
   on those two pages, so any other table added to them fails it. `tests/test_products.py` does the same for
@@ -1571,11 +1586,11 @@ These rules come from bugs that reviews found in this package.
   Python's `re`. A pattern that engine can't compile, or that can't be encoded as UTF-8 (a lone surrogate), raises
   `SigmaFeatureNotSupportedByBackendError`. Elsewhere the package's own regexes have fixed patterns:
   `_LEADING_VARIABLE`, `_VARIABLE`, `_LOOKUP_EXPRESSION` and `_LOOKUP_NAME` in `sigma/backends/secops/secops.py`,
-  `_PLAIN_FIELD_NAME` and `_ESCAPED_CHAR` in `sigma/pipelines/secops/field_types.py`, `_METADATA_NAME`,
-  `_RULE_NAME_OTHER_CHARS`, `_ATTACK_TECHNIQUE`, `_NAMED_FIELD` and `_NAMED_LIST` in
+  `_PLAIN_FIELD_NAME` and `_ESCAPED_CHAR` in `sigma/pipelines/secops/field_types.py`, `_RULE_NAME_OTHER_CHARS`,
+  `_ATTACK_TECHNIQUE`, `_NAMED_FIELD` and `_NAMED_LIST` in
   `sigma/pipelines/secops/postprocessing.py`, `_EVENT_VARIABLE`, `_VARIABLE_NAME`, `_VARIABLE_NAME_OTHER_CHARS`,
-  `_TIMESPAN`, `_TABLE_NAME`, `_COLUMN_NAME`, `_LITERAL`, `_ANY_VARIABLE`, the match window that `match_line`
-  checks and the metadata conditions that `_is_condition_on` builds from an event variable in
+  `_TIMESPAN`, `_TABLE_NAME`, `_COLUMN_NAME`, `_LITERAL`, `_ANY_VARIABLE`, the patterns in `METADATA_NAMES`, the match
+  window that `match_line` checks and the metadata conditions that `_is_condition_on` builds from an event variable in
   `sigma/pipelines/secops/yara_l_sections.py`, `_PLAIN_NUMBER`, `_HEX_NUMBER`, `_HASH_PREFIX` and `_SHA512_DIGITS` in
   `sigma/pipelines/secops/transformations.py`, and `_INTEGER_TEXT` and `_DECIMAL_TEXT` in
   `sigma/backends/secops/secops.py`.
@@ -1588,7 +1603,8 @@ These rules come from bugs that reviews found in this package.
   - one value of a value list: `SecOpsBackend.convert_value_for_in_expression`, through `_regex_body` and `_anchored`
     as for a single value with wildcards (an empty string is `^$`). A list written value by value (see "Value lists"
     under Architecture) doesn't get here: each value is written as a single value;
-  - a value on a URL field of a proxy or web server rule that isn't searched for as it is written (#228, #229):
+  - a value on a URL field of a proxy or web server rule (#228, #229) or a rule for Zeek's HTTP log (#129) that isn't
+    searched for as it is written:
     `SecOpsBackend._url_condition`, through `_regex_body`, between the fixed pattern text of a `UrlPattern`
     (`sigma/pipelines/secops/web.py`), which also says what a wildcard becomes;
   - a `|re` pattern: `SecOpsBackend.convert_value_re`, which keeps each existing backslash pair as written and puts a
@@ -1700,7 +1716,8 @@ These rules come from bugs that reviews found in this package.
   tables, must be a name from the UDM `metadata.event_type` enum (`SetRuleEventSourceTransformation`), and
   `PrependMetadataPostprocessingTransformation` checks each name against `[A-Z0-9_]+` again before writing it.
 - **Log types:** a rule's `product` and `service` only choose a row of `PRODUCT_SOURCES`, and never reach the query. The
-  names in the row get the same `[A-Z0-9_]+` check.
+  names in the row get the same `[A-Z0-9_]+` check, and the kind of log in a Zeek row is checked against `[a-z0-9_]+`
+  (`METADATA_NAMES`).
 - **Reading the metadata conditions again:** the YARA-L step gets the conditions and the query as one text, with a blank
   line after each condition. It compares the text in front of the query with the conditions `metadata_conditions` writes
   for the rule, so text of a rule can't pass as a condition, and a value can't hold a blank line (`LINE_BREAK_CHARS`).

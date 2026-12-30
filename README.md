@@ -87,7 +87,7 @@ Details are in these pages:
 - [Writing your own pipeline](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/custom-pipelines.md): how and when to add field mappings, conditions and other steps of your own.
 - [Event types](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/event-types.md): how the `metadata.event_type` filter is chosen.
 - [Field mappings](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md): how the field mapping groups are chosen.
-- [Products](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/products.md): rules that name a product, such as GitHub: the log type they search and their field mappings.
+- [Products](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/products.md): rules that name a product, such as GitHub: which logs they search and their field mappings.
 - [DNS, proxy and web server rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/web-and-dns-rules.md): their field mappings, how a condition on a URL is written, and which events the rules miss.
 - [Sysmon](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/sysmon.md): the `secops_sysmon` pipeline, for events recorded by Sysmon for Windows.
 - [EDR pipelines](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/edr-pipelines.md): the `secops_defender` pipeline, for events recorded by Microsoft Defender for Endpoint.

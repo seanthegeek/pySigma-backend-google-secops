@@ -1,4 +1,6 @@
-"""Rules that name a product: the condition on its log types (#114) and its field mappings (#127)."""
+"""Rules that name a product: the condition on its log types (#114) and its field mappings (#127).
+
+The condition on the kind of Zeek log is tested in test_zeek_rules.py."""
 
 import json
 import re
@@ -353,8 +355,9 @@ def test_a_correlation_of_two_products(monkeypatch: pytest.MonkeyPatch):
 
 
 CONDITIONS_MESSAGE = (
-    "The text before the last blank line of the YARA-L query isn't exactly the log type and event type conditions that "
-    "the backend writes for this rule, so the query can't be put in the events: section"
+    "The text before the last blank line of the YARA-L query isn't exactly the conditions on the log type, the "
+    "kind of log and the event type that the backend writes for this rule, so the query can't be put in the events: "
+    "section"
 )
 
 
@@ -461,8 +464,10 @@ def _page_tables() -> list[tuple[str, list[tuple[str, ...]]]]:
 
 def test_the_tables_of_the_page_match_the_code():
     names = ["GitHub", "OneLogin", "Duo", "FortiGate", "Okta", "Entra ID audit logs", "Entra ID sign-in logs"]
+    sources = dict(event_types.PRODUCT_SOURCES)
+    zeek = {key: sources.pop(key) for key in list(sources) if key[0] == "zeek"}
     products, sections = [], []
-    for ((product, service), source), name in zip(event_types.PRODUCT_SOURCES.items(), names, strict=True):
+    for ((product, service), source), name in zip(sources.items(), names, strict=True):
         log_source = f"`product: {product}`" + (f", `service: {service}`" if service else "")
         products.append(
             (
@@ -473,7 +478,17 @@ def test_the_tables_of_the_page_match_the_code():
         )
         mappings = get_field_mappings()[source.field_group].items()
         sections.append((name, [(f"`{sigma}`", f"`{udm}`") for sigma, udm in mappings]))
-    assert _page_tables() == [("Which products", products), *sections]
+    # Zeek's kinds of log have one row and one table together. The connection fields have a row for all kinds with them.
+    services = [f"`{service}`" for _, service in zeek]
+    log_source = f"`product: zeek`, `service: {', '.join(services[:-1])[1:]} or {services[-1]}"
+    products.append(("[Zeek](#zeek)", log_source, "`BRO_JSON`"))
+    mappings = {service: get_field_mappings()[source.field_group] for (_, service), source in zeek.items()}
+    connection = mappings["conn"]
+    assert [service for service in mappings if not connection.items() <= mappings[service].items()] == ["x509"]
+    rows = [("all but `x509`", f"`{sigma}`", f"`{udm}`") for sigma, udm in connection.items()]
+    for service, fields in mappings.items():
+        rows += [(f"`{service}`", f"`{sigma}`", f"`{udm}`") for sigma, udm in fields.items() if sigma not in connection]
+    assert _page_tables() == [("Which products", products), *sections, ("Zeek", rows)]
 
 
 def test_the_queries_of_the_page():
@@ -482,6 +497,7 @@ def test_the_queries_of_the_page():
     assert f"```text\n{_search(yaml)}\n```" in text
     events = _yara_l(yaml).split("  events:\n")[1].split("\n\n")[0]
     assert f"```text\n{events}\n```" in text
+    assert f"```text\n{_search(_yaml('{operation: JobAdd}', 'product: zeek, service: dce_rpc'))}\n```" in text
 
 
 # OneLogin, Duo and FortiGate

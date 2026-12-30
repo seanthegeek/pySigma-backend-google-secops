@@ -582,7 +582,8 @@ def test_mappings_read_event_ids_as_1_0_0_did():
         ("{category: proxy}", _source({"NETWORK_HTTP"}, "proxy", "network")),
         ("{category: webserver}", _source({"NETWORK_HTTP", "NETWORK_CONNECTION"}, "webserver", "network")),
         ("{product: x, service: proxy}", _source(set(), "network")),
-        ("{product: zeek, service: dns}", _source({"NETWORK_DNS"}, "network")),
+        ("{product: zeek, service: dns}", _source(set(), "zeek_dns", "network")),
+        ("{product: x, service: dns}", _source({"NETWORK_DNS"}, "network")),
         ("{product: mysql}", _source({"RESOURCE_READ"})),
         ("{product: apache, category: unknown}", _source({"NETWORK_HTTP"}, "network")),
         # wmi (#51) and powershell (#57) keep the process mappings but not PROCESS_LAUNCH, on any product. On Windows

@@ -75,6 +75,8 @@ The list below the table says which conditions are looked for as they are writte
 - **In a correlation rule**, `c-uri` and `cs-uri` can be used to group by or to count, as `target.url`. The fields for a
   part of the URL are an error there. They are also an error on either side of
   [`|fieldref`](usage.md#comparing-two-fields).
+- **In a rule for [Zeek's HTTP log](products.md#zeek)**, `uri` and `c-uri` are read as `c-uri` is here, also in a
+  correlation rule and with `|fieldref`. The other URL fields are an error there.
 
 ## Limits
 

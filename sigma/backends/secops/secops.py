@@ -154,7 +154,8 @@ _LOOKUP_NAME = re.compile(r"(?P<table>[A-Za-z0-9_]+)(?:\.(?P<column>[A-Za-z0-9_]
 # - a string value with wildcards: _regex_body and _anchored;
 # - one value of a value list: SecOpsBackend.convert_value_for_in_expression, through _regex_body and
 #   _anchored, as for a single value with wildcards (#18, #28); an empty string is "^$";
-# - a value on a URL field of a proxy or web server rule that isn't searched for as it is written (#228, #229):
+# - a value on a URL field of a proxy or web server rule (#228, #229) or a rule for Zeek's HTTP log (#129) that isn't
+#   searched for as it is written:
 #   SecOpsBackend._url_condition, through _regex_body, between the fixed pattern text of a UrlPattern
 #   (sigma/pipelines/secops/web.py);
 # - a |re pattern: SecOpsBackend.convert_value_re, which keeps each backslash pair as written,
@@ -864,7 +865,8 @@ class SecOpsBackend(TextQueryBackend):
       they must be two different UDM fields, and |contains, |startswith and |endswith are refused with it (see
       _field_comparison).
     - In a proxy or web server rule, most conditions on a part of the URL are written as a pattern for the whole URL
-      (#228, #229). The secops_udm pipeline decides what each looks for (web.py), and _url_condition writes it.
+      (#228, #229). So is a uri or c-uri that follows the host in a rule for Zeek's HTTP log (#129). The secops_udm
+      pipeline decides what each looks for (web.py), and _url_condition writes it.
     - A correlation rule (#97) is converted to a YARA-L rule with a match: section (see convert_correlation_rule):
       every type but value_percentile (a temporal type only for the conditions _temporal_condition in
       correlation.py accepts). The backend doesn't write one as a UDM search, so the default format refuses it.
@@ -880,10 +882,11 @@ class SecOpsBackend(TextQueryBackend):
       convert_condition_not and convert_condition_field_eq_val methods, so a subclass that overrides those hooks
       doesn't change how a rule is converted.
     - The one backend option is prepend_metadata (sigma-cli's -O prepend_metadata=false): False leaves the
-      metadata.log_type and metadata.event_type conditions out, True writes them. It wins over the argument of
-      secops_udm_pipeline() and over the state an earlier pipeline step set, and does nothing without that pipeline,
-      which writes the conditions. Without it, the pipeline decides. Any other keyword argument is a TypeError, so a
-      subclass with options of its own must handle them before it calls super().__init__().
+      metadata.log_type, metadata.product_event_type (the kind of Zeek log) and metadata.event_type conditions out,
+      True writes them. It wins over the argument of secops_udm_pipeline() and over the state an earlier pipeline
+      step set, and does nothing without that pipeline, which writes the conditions. Without it, the pipeline
+      decides. Any other keyword argument is a TypeError, so a subclass with options of its own must handle them
+      before it calls super().__init__().
     """
 
     name: ClassVar[str] = "Google SecOps UDM backend"
@@ -1397,8 +1400,8 @@ class SecOpsBackend(TextQueryBackend):
         for position in slot.positions:
             base = asked.rules[position].rule
             metadata: list[str] = []
-            # The base rule's own log types and event types, written under the same condition as for the rule itself:
-            # the prepend_metadata value in the state its conversion kept.
+            # The base rule's own log types, kind of log and event types, written under the same condition as for the
+            # rule itself: the prepend_metadata value in the state its conversion kept.
             if base.get_conversion_states()[0].processing_state.get("prepend_metadata") is True:
                 metadata = PrependMetadataPostprocessingTransformation.metadata_conditions(base, slot.number)
             queries = self._slot_queries(base, slot.number)
@@ -2009,7 +2012,7 @@ class SecOpsBackend(TextQueryBackend):
     @staticmethod
     def _url_condition(field: _Field, value: UrlPattern, source: SigmaRuleLocation | None) -> _Comparison:
         """Write a condition on the URL that isn't searched for as it is written, in a proxy or web server rule (#228,
-        #229).
+        #229) or a rule for Zeek's HTTP log (#129).
 
         web.py decides what it looks for. Only the values in it are a rule's text, and they are written by _regex_body,
         like any other value with wildcards.

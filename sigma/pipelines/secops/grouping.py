@@ -1,9 +1,9 @@
 """Remember which query texts the backend proved have no OR outside parentheses (#102).
 
 The YARA-L events: section and the default format's prefix of metadata conditions put the rule's query in parentheses,
-so that an OR in it can't group with a metadata condition (a log type or event type condition). They leave the
-parentheses out only for a query whose exact text the backend recorded here, after it wrote that text from the condition
-tree and knew it had no OR outside parentheses (SecOpsBackend.finish_query).
+so that an OR in it can't group with a metadata condition (on the log type, the kind of log or the event type). They
+leave the parentheses out only for a query whose exact text the backend recorded here, after it wrote that text from the
+condition tree and knew it had no OR outside parentheses (SecOpsBackend.finish_query).
 
 The record is a plain Python attribute of the rule object, never a custom attribute: pySigma puts every unknown
 top-level key of a rule file into custom_attributes, so a rule could set a custom attribute of this name itself. It

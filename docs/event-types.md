@@ -5,7 +5,8 @@ events the rule is about. For example, a `process_creation` rule gets
 `metadata.event_type = "PROCESS_LAUNCH" AND ...`. Several event types are joined with `OR` in parentheses, and the
 query is in parentheses when it could have an `OR` outside them, so that the `OR` can't group with the event types:
 `metadata.event_type = "PROCESS_LAUNCH" AND (... OR ...)`. For a rule that names a [product](products.md) with a log
-type of its own, a `metadata.log_type` condition comes before the event types.
+type of its own, a `metadata.log_type` condition comes before the event types, and for a [Zeek](products.md#zeek) rule
+also one on the kind of log.
 
 The rule's field mappings (which UDM field each Sigma field becomes) are chosen separately, so a rule that gets no
 filter keeps its field mappings. `resolve_event_types` and
@@ -23,10 +24,11 @@ The field mappings are on [Field mappings](field-mappings.md), and the conversio
    names, with those of a [product](products.md) in front. A [`service: netflow`](field-mappings.md#network-flow-logs)
    rule also keeps its `netflow` mappings, whatever the types are. A [firewall](field-mappings.md#firewall-rules) rule
    and a [DNS, proxy or web server](web-and-dns-rules.md) rule keep the mappings of their category only when at least
-   one of the types is a network type, such as `NETWORK_HTTP`. The log type condition stays. A name that isn't a UDM
-   event type is an error. For example, `event_types: SERVICE_CREATION` gives most rules only the common field mappings,
-   because no field group belongs to that type.
-2. **Otherwise, the first of these that applies**, looked up in the tables below:
+   one of the types is a network type, such as `NETWORK_HTTP`. The conditions on the log type and the kind of Zeek log
+   stay. A name that isn't a UDM event type is an error. For example, `event_types: SERVICE_CREATION` gives most rules
+   only the common field mappings, because no field group belongs to that type.
+2. **Otherwise, the first of these that applies**, looked up in the tables below. A rule for one of the
+   [Zeek logs](products.md#zeek) with mappings of its own gets none of them:
    1. the Windows category, for `product: windows`;
    2. the category, for any product;
    3. for `product: windows` with `service: sysmon` or one of the Windows channels in
@@ -35,7 +37,8 @@ The field mappings are on [Field mappings](field-mappings.md), and the conversio
    4. the service;
    5. the product.
 3. **If none applies, no filter is written.** The query is then the same as with `prepend_metadata=False`, unless the
-   rule has a log type condition.
+   rule names a [product](products.md) that has a log type. Then it still has the condition on the log type and, for
+   Zeek, the one on the kind of log.
 
 EventIDs count only when the rule's condition requires them, and only when every one of them is in the table for that
 log:
@@ -243,4 +246,4 @@ other products. Sysmon for Linux exists, but the Sigma taxonomy lists it only fo
   tracked in [#55](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/55).
 - Set `prepend_metadata=False` (see [Pipeline Args](usage.md#pipeline-args)), or with sigma-cli the
   [backend option](usage.md#backend-options) `-O prepend_metadata=false`, to write no filter at all. That also leaves
-  out the [log type condition](products.md).
+  out the conditions on the [log type and the kind of Zeek log](products.md).

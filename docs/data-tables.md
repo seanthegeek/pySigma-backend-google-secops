@@ -70,10 +70,11 @@ describes these forms:
 The first two can end in `nocase`, which ignores letter case; the page documents it for string and regular expression
 lists. Sigma compares text without regard to letter case, so the example above has it.
 
-In a proxy or web server rule, a lookup on `c-uri` or `cs-uri` compares the whole URL with the list. The pipeline that
-fills in the placeholder must then run before `secops_udm`, so give it a `priority` below 20. After it, the placeholder
-is an error. A lookup on a field for a [part of the URL](web-and-dns-rules.md#conditions-on-the-url), such as
-`cs-uri-stem`, is always an error.
+In a proxy or web server rule, a lookup on `c-uri` or `cs-uri` compares the whole URL with the list. So does one on
+`uri` or `c-uri` in a rule for [Zeek's HTTP log](products.md#zeek), where the URL is the host and the URI together. The
+pipeline that fills in the placeholder must then run before `secops_udm`, so give it a `priority` below 20. After it,
+the placeholder is an error. In proxy and web server rules, a lookup on a field for a
+[part of the URL](web-and-dns-rules.md#conditions-on-the-url), such as `cs-uri-stem`, is always an error.
 
 ## Lookups under `not`
 
@@ -186,7 +187,8 @@ The join covers the whole rule, so the backend writes it only when:
 - every event the rule finds must pass the exclusion, as in `selection and not filter`, `not (filter or other)` and
   `|neq`. In `selection or not filter` and `not (selection and filter)` it is only one of several ways to match;
 - it is the only such lookup in the rule, and the rule has one condition;
-- the rule has another condition too. The event type filter and the log type condition don't count;
+- the rule has another condition too. The event type filter and the conditions on the log type and the
+  kind of Zeek log don't count;
 - the list is a column of a data table, not a reference list;
 - the field holds text, as an address or a name does;
 - the table's name doesn't start with a digit, and isn't the name of a variable of the rule, such as `event1`,

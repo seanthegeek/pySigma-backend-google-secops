@@ -27,6 +27,7 @@ from .transformations import (
     SetRuleEventSourceTransformation,
 )
 from .web import UrlConditionTransformation
+from .zeek import ZeekBooleanTransformation
 
 # LOAD UDM SCHEMA
 udm_schema = json.loads(
@@ -77,6 +78,13 @@ def _url_condition_proc_item() -> ProcessingItem:
     return ProcessingItem(
         identifier="secops_url_condition",
         transformation=UrlConditionTransformation(),
+    )
+
+
+def _zeek_boolean_proc_item() -> ProcessingItem:
+    return ProcessingItem(
+        identifier="secops_zeek_boolean",
+        transformation=ZeekBooleanTransformation(),
     )
 
 
@@ -162,6 +170,7 @@ def secops_udm_pipeline(prepend_metadata: bool = True) -> ProcessingPipeline:
             *sysmon_items(named=True),
             _firewall_action_proc_item(),
             _url_condition_proc_item(),
+            _zeek_boolean_proc_item(),
             _event_type_field_mapping_proc_item(),
             _grouped_alias_field_name_proc_item(),
             _udm_validation_proc_item(),
