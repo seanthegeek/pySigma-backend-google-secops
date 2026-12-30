@@ -841,6 +841,12 @@ by AttackIQ as `pysigma-backend-secops`.
   `action: deny` and `blocked: true` look for `BLOCK` or `FAIL`. An `action` that isn't a known word is searched for in
   `security_result.action_details`. `username` is an error that says why. See
   [Firewall rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md#firewall-rules).
+- Network flow logs are searched
+  ([#232](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/232)). Rules with `category: firewall` and
+  rules with `service: netflow` search `NETWORK_CONNECTION` and `NETWORK_FLOW` events. In a `service: netflow` rule,
+  `source.ip`, `source.port`, `destination.ip` and `destination.port` are mapped, unless the rule names a product with
+  mappings of its own. See
+  [Network flow logs](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-mappings.md#network-flow-logs).
 - Image load, driver load, process access, remote thread and file description fields convert
   ([#108](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/108)). 1.0.0 had no mapping for them.
   With `secops_udm` alone, `ImageLoaded`, `SourceImage` and `TargetImage` are mapped, and `Description`, `Product` and

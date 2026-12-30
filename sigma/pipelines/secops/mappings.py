@@ -445,6 +445,23 @@ def get_field_mappings() -> dict[str, dict[str, str]]:
             "action": "security_result.action",
             "blocked": "security_result.action",
         },
+        # For a `service: netflow` rule whose log source isn't in `PRODUCT_SOURCES` (#232; `add_netflow_group`). The
+        # names are those of SigmaHQ's rules-compliance/other/netflow_cleartext_protocols.yml (`destination.port`) and
+        # their `source` counterparts. The rows, under
+        # https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/ (each last updated 2026-12-21, read
+        # 2026-12-29):
+        #   netflow-otel: "source.address | principal.ip", "source.port | principal.port",
+        #   "destination.address | target.ip" and "destination.port | target.port"
+        #   azure-nsg-flow: "sourceIP (column 2 of CSV)" goes to "udm.principal.ip", "sourcePort (column 4 of CSV)" to
+        #   "udm.principal.port", "destinationIP (column 3 of CSV)" to "udm.target.ip" and "destinationPort (column 5 of
+        #   CSV)" to "udm.target.port"
+        #   aws-vpc-flow and gcp-vpc-flow use the same four UDM fields.
+        "netflow": {
+            "source.ip": "principal.ip",
+            "source.port": "principal.port",
+            "destination.ip": "target.ip",
+            "destination.port": "target.port",
+        },
         "file": {
             # The file of a file event is `target.file` (#109): Google's WINDOWS_SYSMON page
             # (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon) maps

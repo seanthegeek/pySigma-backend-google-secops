@@ -215,10 +215,11 @@ other products. Sysmon for Linux exists, but the Sigma taxonomy lists it only fo
 | `category: create_remote_thread` | none |
 | `category: pipe_created` | none |
 | `category: dns` | `NETWORK_DNS` |
-| `category: firewall` | `NETWORK_CONNECTION` |
+| `category: firewall` | `NETWORK_CONNECTION`, `NETWORK_FLOW` |
 | `category: proxy` | `NETWORK_HTTP` |
 | `category: webserver` | `NETWORK_HTTP` |
 | `service: dns` | `NETWORK_DNS` |
+| `service: netflow` | `NETWORK_CONNECTION`, `NETWORK_FLOW` |
 | `service: apache` | `NETWORK_HTTP` |
 | `service: nginx` | `NETWORK_HTTP` |
 | `service: wmi` | none |

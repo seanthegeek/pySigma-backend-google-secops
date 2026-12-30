@@ -114,15 +114,19 @@ can't work around them.
   elsewhere.
 - **A [firewall rule](field-mappings.md#firewall-rules) doesn't find every firewall event**
   ([#210](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/210)):
-  - The query asks for `NETWORK_CONNECTION` events. The parsers give some firewall events another type, for example
-    `NETWORK_HTTP` or, for the connection events of
+  - The query asks for `NETWORK_CONNECTION` and `NETWORK_FLOW` events. The parsers give some firewall events another
+    type, for example `NETWORK_HTTP` or, for the connection events of
     [Cisco Firepower](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/cisco-firepower-firewall),
     `NETWORK_DNS`. To find those too, list the types in the rule's own [`event_types`](event-types.md), such as
-    `event_types: [NETWORK_CONNECTION, NETWORK_HTTP, NETWORK_DNS]`.
+    `event_types: [NETWORK_CONNECTION, NETWORK_FLOW, NETWORK_HTTP, NETWORK_DNS]`.
   - An `action` that isn't one of the [known words](field-mappings.md#action-and-blocked) is searched for in
     `security_result.action_details`, which not every firewall event has.
   - An `action` list with both known and other words can become two conditions. Such a rule can't always be saved with
     `to_dict()` after it was converted: pySigma then gives an error.
+- **Some [flow logs](field-mappings.md#network-flow-logs) don't record whether traffic was allowed**, so a rule that
+  also asks for an `action` or `blocked` value doesn't find them. For example, the field table on Google's
+  [NETFLOW_OTEL parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/netflow-otel) has no
+  `security_result.action`.
 - **A condition can't use a field that holds a time, bytes or a group of fields.** The backend rejects such a
   condition with `SigmaFeatureNotSupportedByBackendError`, so sigma-cli's `-s` option skips the rule
   ([#94](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/94)):

@@ -295,6 +295,8 @@ def intended_change(combination: Combination) -> tuple[str, str]:
             return NO_FILTER, "decision on #63: Windows-only categories get no type on other products"
         if category in SYSMON_CATEGORIES_WITH_NEW_TYPES:
             return TYPES_ONLY, "#48: Sysmon categories get Google's WINDOWS_SYSMON types"
+        if category == "firewall":
+            return TYPES_ONLY, "#232: firewall rules search NETWORK_FLOW too"
         return EXACT, ""
     if service == "wmi" and category is None:
         return NO_FILTER, "#51: wmi no longer gets PROCESS_LAUNCH"
@@ -514,6 +516,8 @@ def test_resolution_matches_main_except_intended_changes(combination):
     elif allowed == TYPES_ONLY:
         assert new_mapping == expected_mapping(combination, main_mapping)
         assert new_types != main_types
+        if reason.startswith("#232"):
+            assert new_types == {"NETWORK_CONNECTION", "NETWORK_FLOW"}
     elif allowed == NO_FILTER:
         # #73: exactly no types, where main gave some, so a wrong type fails here.
         assert new_types == frozenset()
@@ -558,15 +562,20 @@ EXPECTED_RENAME_ONLY = 11
 EXPECTED_IMAGE_LOAD = 7
 
 
-EXPECTED_COUNTS = {EXACT: 287, TYPES_ONLY: 278, NO_FILTER: 1045, TYPES_AND_MAPPINGS: 251, GOOGLE_TYPES: 138}
+EXPECTED_COUNTS = {EXACT: 280, TYPES_ONLY: 285, NO_FILTER: 1045, TYPES_AND_MAPPINGS: 251, GOOGLE_TYPES: 138}
 
 
 @pytest.mark.parametrize("name", sorted(MOVED_TO_CATEGORIES))
 def test_categories_moved_from_the_service_table_are_unchanged(name):
     for product in PRODUCTS:
         combination = Combination(product=product, category=name)
-        assert intended_change(combination)[0] == EXACT
         main_types, main_mapping = main_resolution(combination)
+        # #232: firewall rules also search NETWORK_FLOW.
+        if name == "firewall":
+            assert intended_change(combination)[0] == TYPES_ONLY
+            main_types = main_types | {"NETWORK_FLOW"}
+        else:
+            assert intended_change(combination)[0] == EXACT
         assert new_resolution(combination) == (main_types, expected_mapping(combination, main_mapping))
 
 
