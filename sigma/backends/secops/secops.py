@@ -1407,8 +1407,8 @@ class SecOpsBackend(TextQueryBackend):
         for position in slot.positions:
             base = asked.rules[position].rule
             metadata: list[str] = []
-            # The base rule's own log types, kind of log and event types, written under the same condition as for the
-            # rule itself: the prepend_metadata value in the state its conversion kept.
+            # The base rule's own metadata conditions, written under the same condition as for the rule itself: the
+            # prepend_metadata value in the state its conversion kept.
             if base.get_conversion_states()[0].processing_state.get("prepend_metadata") is True:
                 metadata = PrependMetadataPostprocessingTransformation.metadata_conditions(base, slot.number)
             queries = self._slot_queries(base, slot.number)
@@ -2064,7 +2064,7 @@ class SecOpsBackend(TextQueryBackend):
         if isinstance(piece, FixedPattern):
             return piece.text
         pattern, leading, trailing = _regex_body(piece)
-        return (".*" if leading else "") + pattern + (".*" if trailing and pattern else "")
+        return (".*" if leading else "") + pattern + (".*" if trailing else "")
 
     def _field_comparison(
         self, cond: ConditionFieldEqualsValueExpression, reference: SigmaFieldReference

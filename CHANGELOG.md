@@ -471,7 +471,8 @@ by AttackIQ as `pysigma-backend-secops`.
   ([#40](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/40),
   [#102](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/102)):
   - the event-type line has none for a single event type, and keeps them for several, which are joined with `OR`. The
-    same goes for the log type line of a rule that names a product. The line for the kind of Zeek log never has them;
+    same goes for the log type line of a rule that names a product. The lines for the kind of Zeek log and for an EDR
+    product's name for the event never have them;
   - the query line has none only when the backend wrote it from the rule's condition and knows its text has no `OR`
     outside parentheses. It keeps them when the text has one (such as an `OR` of two selections, or a `|windash` or
     `|base64offset` value on its own), when the backend can't tell (a query expression that isn't part of an `and`),
@@ -822,9 +823,9 @@ by AttackIQ as `pysigma-backend-secops`.
   first product: a rule with `product: github` gets `metadata.log_type = "GITHUB"` in front of its query, and `action`,
   `actor`, `actor_ip`, `actor_location.country_code`, `user`, `org`, `repo`, `user_agent`, `oauth_application` and
   `hashed_token` are mapped. `prepend_metadata=false` leaves out the log type condition, the condition on the
-  kind of log that a Zeek rule has, and the event type filter. Rules for operating systems, categories and services get
-  no log type condition. The mappings follow Google's parser page. See
-  [Products](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/products.md).
+  kind of log that a Zeek rule has, the one on the name an EDR product gives the event, and the event type filter. Rules
+  for operating systems, categories and services get no log type condition. The mappings follow Google's parser page.
+  See [Products](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/products.md).
 - Rules for OneLogin, Cisco Duo and FortiGate search only that product's logs and have their fields mapped
   ([#132](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/132),
   [#130](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/130)): `product: onelogin` with

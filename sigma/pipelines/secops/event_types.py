@@ -1,5 +1,5 @@
 """Which UDM event types a Sigma rule's query is filtered on, which groups of field mappings it uses, and which log
-types and kind of log it searches.
+types, kind of log and names of events it searches.
 
 The first two are separate decisions, made by separate code from separate tables, so that a change to one can't change
 the other:
@@ -48,9 +48,9 @@ from `PRODUCT_SOURCES` for the `metadata.log_type = ...` condition (#114). For Z
 log for the `metadata.product_event_type = ...` condition (`product_event_types`, #129).
 
 Google's parser for an endpoint detection and response (EDR) product gives some events other types than these tables.
-The pipeline of such a product (`edr.py`) records the types for a rule with `record_events_of_recorder`, and
-`SetRuleEventSourceTransformation` uses them in place of the ones `resolve_event_types` gives (#215). The field groups
-stay.
+The pipeline of such a product (`edr.py`) records the types for a rule, and the product's own names for the events when
+the types cover many others too, with `record_events_of_recorder`. `SetRuleEventSourceTransformation` uses them in place
+of the ones `resolve_event_types` gives (#215). The field groups stay.
 """
 
 import json
@@ -117,8 +117,7 @@ _RECORDED_EVENTS_ATTRIBUTE = "_secops_recorded_events"
 
 def event_source_of(rule: SigmaRule | SigmaCorrelationRule) -> EventSource | None:
     """The `EventSource` that `SetRuleEventSourceTransformation` recorded for a rule, or `None`."""
-    source: object = getattr(rule, _EVENT_SOURCE_ATTRIBUTE, None)
-    return source if isinstance(source, EventSource) else None
+    return getattr(rule, _EVENT_SOURCE_ATTRIBUTE, None)
 
 
 def record_events_of_recorder(rule: SigmaRule, events: RecordedEvents) -> None:
@@ -128,8 +127,7 @@ def record_events_of_recorder(rule: SigmaRule, events: RecordedEvents) -> None:
 
 def events_of_recorder(rule: SigmaRule | SigmaCorrelationRule) -> RecordedEvents | None:
     """What `record_events_of_recorder` recorded for a rule, or `None`."""
-    events: object = getattr(rule, _RECORDED_EVENTS_ATTRIBUTE, None)
-    return events if isinstance(events, RecordedEvents) else None
+    return getattr(rule, _RECORDED_EVENTS_ATTRIBUTE, None)
 
 
 def _types(*event_types: str) -> frozenset[str]:

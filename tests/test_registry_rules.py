@@ -23,10 +23,13 @@ from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaValueError
 from sigma.pipelines.secops import secops_defender_pipeline, secops_sysmon_pipeline, secops_udm_pipeline
 from sigma.pipelines.secops.edr import DEFENDER, EdrProduct, RegistryFields, _edr_pipeline
+from sigma.pipelines.secops.errors import InvalidUDMFieldError
 from sigma.pipelines.secops.field_types import is_repeated
 from sigma.pipelines.secops.validators import is_valid_udm_field
+from sigma.processing.conditions import DetectionItemProcessingItemAppliedCondition
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import (
+    FieldMappingTransformation,
     QueryExpressionPlaceholderTransformation,
     ReplaceStringTransformation,
     StrictFieldMappingFailure,
@@ -119,6 +122,8 @@ SHAPES: dict[str, tuple[dict[str, Any], str]] = {
     "neq list": ({"TargetObject|contains|neq": ["a", "b"]}, "{p} != /a|b/ nocase"),
     "neq all": ({"TargetObject|contains|all|neq": ["a", "b"]}, "({p} != /a/ nocase) OR ({p} != /b/ nocase)"),
     "null": ({"TargetObject": None}, '{k} = ""'),
+    "empty list": ({"TargetObject": []}, '{k} = ""'),
+    "empty list all": ({"TargetObject|all": []}, '{k} = ""'),
     "empty": ({"TargetObject": ""}, '{k} = "" nocase'),
     "star": ({"TargetObject": "*"}, '{k} != ""'),
     "contains empty": ({"TargetObject|contains": ""}, '{k} != ""'),
@@ -229,6 +234,8 @@ HKCR = "(HKCR|HKEY_CLASSES_ROOT|" + "|".join(
         (r"HKLM\SOFTWARE\Classes\a*", rf"^{HKLM}\\SOFTWARE\\Classes\\a"),
         # CurrentControlSet as a whole part.
         (r"HKLM\System\CurrentControlSet\a", rf"^{HKLM}\\System\\{CONTROL_SET}\\a\\?$"),
+        (r"*HKLM\CurrentControlSet\Services*", rf"{ANY_HKLM}\\{CONTROL_SET}\\Services"),
+        ("*HKLM*CurrentControlSet", rf"{ANY_HKLM}.*(CurrentControlSet|\\ControlSet[0-9]+)\\?$"),
         (r"*\currentcontrolset*", rf"\\{CONTROL_SET}"),
         (r"CurrentControlSet\a*", rf"^{CONTROL_SET}\\a"),
         (r"*CurrentControlSet\a*", r"(CurrentControlSet|\\ControlSet[0-9]+)\\a"),
@@ -401,6 +408,14 @@ def test_a_path_cannot_be_compared(
     )
 
 
+@FORMATS
+@pytest.mark.parametrize("field", ["TargetObject", "NewName", "Details"])
+def test_registry_fields_in_a_rule_that_is_not_about_the_registry(field: str, output_format: str):
+    with pytest.raises(InvalidUDMFieldError) as error:
+        _convert(_rule({field: "a"}, "process_creation"), output_format)
+    assert str(error.value) == f"Field '{field}' isn't a UDM field, and the secops_udm pipeline didn't map it to one"
+
+
 def _expand(*values: SigmaType) -> ProcessingPipeline:
     """A step of a user's that gives every condition these values. No modifier of pySigma's makes such an expansion."""
 
@@ -468,6 +483,17 @@ def test_pysigmas_strict_mapping_step_accepts_the_fields():
     strict = ProcessingPipeline([ProcessingItem(StrictFieldMappingFailure())])
     rule = _rule({"TargetObject": "a", "Details": "b"})
     assert _convert(rule, pipeline=_pipeline() + strict) == _convert(rule)
+
+
+def test_a_later_step_can_ask_whether_this_one_ran_on_a_condition():
+    applied = DetectionItemProcessingItemAppliedCondition("edr")
+    move = FieldMappingTransformation({KEY: OLD_KEY, DATA: "src.registry.registry_value_data"})
+    later = ProcessingPipeline([ProcessingItem(move, detection_item_conditions=[applied])])
+    rule = _rule({"TargetObject|contains": "a", "Details": "b", KEY: "c"})
+    assert _convert(rule, pipeline=_edr_pipeline(DEFENDER, "edr") + later + secops_udm_pipeline(False)) == (
+        rf'strings.concat({OLD_KEY}, "\\", {NAME}) = /a/ nocase AND src.registry.registry_value_data = "b" nocase '
+        f'AND {KEY} = "c" nocase'
+    )
 
 
 # --- What a path means ----------------------------------------------------------------------------------------------
@@ -716,8 +742,8 @@ IN_A_RE = (
 
 def _part_of_a_number(shown: str) -> str:
     return (
-        f"{shown} isn't a whole number in Sysmon's form. Sysmon writes DWORD (0x00000004) where the product's log has 4, "
-        "so only a whole number can be looked for: write it as Sysmon does, with the word and all eight digits"
+        f"{shown} isn't a whole number in Sysmon's form. Sysmon writes DWORD (0x00000004) where the product's log has "
+        "4, so only a whole number can be looked for: write it as Sysmon does, with the word and all eight digits"
     )
 
 
@@ -737,7 +763,10 @@ DETAILS: list[tuple[dict[str, Any], str]] = [
     ({"Details|cased": "DWORD (0x0000000a)"}, '{d} = "10"'),
     ({"Details": ["DWORD (0x00000001)", "DWORD (0x00000002)", "a"]}, "{d} = /^1$|^2$|^a$/ nocase"),
     # The same number twice, in Sysmon's form and in the product's.
-    ({"Details": ["DWORD (0x00000001)", 1, "1", "QWORD (0x00000000-0x00000001)"]}, "{d} = /^1$|^1$/ nocase"),
+    ({"Details": ["DWORD (0x00000001)", 1, "1", "QWORD (0x00000000-0x00000001)"]}, '{d} = "1" nocase'),
+    ({"Details": [0, "DWORD (0x00000000)"]}, '{d} = "0" nocase'),
+    ({"Details": ["0", "DWORD (0x00000000)"]}, '{d} = "0" nocase'),
+    ({"Details": [1.5, "DWORD (0x00000001)", 2]}, "{d} = /^1\\.5$|^1$|^2$/ nocase"),
     ({"Details|contains|all": ["0x00000001", "a"]}, '{d} = "1" nocase AND {d} = /a/ nocase'),
     ({"Details|neq": "DWORD (0x00000001)"}, '{d} != "1" nocase'),
     ({"Details|neq": ["DWORD (0x00000001)", "a"]}, "({d} != /^1$/ nocase AND {d} != /^a$/ nocase)"),
@@ -764,6 +793,12 @@ DETAILS: list[tuple[dict[str, Any], str]] = [
     ({"Details|contains": "dwords"}, "{d} = /dwords/ nocase"),
     ({"Details|contains": "word"}, "{d} = /word/ nocase"),
     ({"Details": "0b)"}, '{d} = "0b)" nocase'),
+    ({"Details|endswith": "1)"}, r"{d} = /1\)$/ nocase"),
+    ({"Details|contains": "yyyx00000001"}, "{d} = /yyyx00000001/ nocase"),
+    # A wildcard inside.
+    ({"Details": "a*b?c"}, "{d} = /^a.*b.c$/ nocase"),
+    ({"Details": "(Em*ty)"}, r"{d} = /^\(Em.*ty\)$/ nocase"),
+    ({"Details|contains": "Binary*Data"}, "{d} = /Binary.*Data/ nocase"),
     ({"Details|contains": "is (Empty)"}, r"{d} = /is \(Empty\)/ nocase"),
     ({"Details|re": r"-1[0-9]{3}\\Software"}, r"{d} = /-1[0-9]{3}\\Software/"),
     ({"Details|re": "0x[0-9]"}, "{d} = /0x[0-9]/"),
@@ -791,6 +826,7 @@ def test_details(selection: dict[str, Any], query: str, output_format: str):
                 ("|contains", "0x00000000-0x", "*0x00000000-0x*"),
                 ("|contains", "0x0", "*0x0*"),
                 ("|endswith", "01)", "*01)"),
+                ("|endswith", "0000001)", "*0000001)"),
                 ("", "DWORD (0x0000000?)", "DWORD (0x0000000?)"),
                 ("", "DWORD*1)", "DWORD*1)"),
                 ("", "DWORD (0x1)", "DWORD (0x1)"),
@@ -853,7 +889,10 @@ OTHER = dataclasses.replace(
         ({"Details|contains": ["0x00000001", "0x00000002", "a"]}, "{n} = /^1$|^2$/ nocase OR {d} = /a/ nocase"),
         ({"Details|contains|all": ["0x00000001", "a"]}, '{n} = "1" nocase AND {d} = /a/ nocase'),
         ({"Details|neq": ["DWORD (0x00000001)", "a"]}, '{n} != "1" nocase AND {d} != "a" nocase'),
+        # The same number in two fields is two conditions.
+        ({"Details": ["1", 1, "DWORD (0x00000001)"]}, '{n} = "1" nocase OR {d} = "1" nocase'),
         ({"Details": "(Empty)"}, '{d} = "" AND {n} = ""'),
+        ({"Details": []}, '{d} = "" AND {n} = ""'),
         ({"Details|exists": True}, '({d} != "" OR {n} != "")'),
         ({"Details": ["(Empty)", "a"]}, '{d} = "a" nocase OR ({d} = "" AND {n} = "")'),
     ],
@@ -870,6 +909,7 @@ def test_a_product_with_a_field_for_numbers(selection: dict[str, Any], query: st
 
 DEFAULTS = {
     r"*\a\(Default)": (r"\\a\\(\(Default\))?$", [("a", ""), ("a", "(default)")], [("a", "b"), (r"a\b", "")]),
+    r"*\a\(default)": (r"\\a\\(\(Default\))?$", [("a", ""), ("a", "(Default)")], [("a", "b")]),
     r"*\a\(Default)*": (r"\\a\\(\(Default\)|$)", [("a", ""), ("a", "(Default)x")], [("a", "b")]),
     "*(Default)": (r"(\(Default\)|\\)$", [("a", ""), ("a", "(Default)")], [("a", "b")]),
     "*(Default)*": (r"(\(Default\)|\\$)", [("a", ""), ("a", "(Default)x")], [("a", "b")]),
@@ -930,6 +970,18 @@ def test_the_fields_of_a_rule():
         f"    $field_target_registry_registry_key = array_distinct($event1.{KEY})\n"
         f"    $field_target_registry_registry_value_name = array_distinct($event1.{NAME})\n"
         f"    $field_target_registry_registry_value_data = array_distinct($event1.{DATA})\n\n"
+        "  condition:\n    $event1\n}"
+    )
+
+
+def test_the_data_in_the_fields_of_a_rule_for_a_product_with_a_field_for_numbers():
+    rule = _rule({KEY: "a"}) | {"fields": ["Details"]}
+    assert _convert(rule, "yara_l", _pipeline(product=OTHER)) == (
+        'rule sigma_case {\n  meta:\n    rule_name = "Case"\n'
+        rf'    fields = "$event1.{DATA}, $event1.additional.fields[\"Number\"]"'
+        f'\n\n  events:\n    $event1.{KEY} = "a" nocase\n\n  outcome:\n'
+        f"    $field_target_registry_registry_value_data = array_distinct($event1.{DATA})\n"
+        f"    $field_additional_fields_number_ = array_distinct($event1.{NUMBERS})\n\n"
         "  condition:\n    $event1\n}"
     )
 

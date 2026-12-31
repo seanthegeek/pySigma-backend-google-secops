@@ -28,8 +28,9 @@ The field mappings are on [Field mappings](field-mappings.md), and the conversio
    `service: dns` its own. A [firewall](field-mappings.md#firewall-rules) rule
    and a [DNS, proxy or web server](web-and-dns-rules.md) rule keep the mappings of their category only when at least
    one of the types is a network type, such as `NETWORK_HTTP`. The conditions on the log type and the kind of Zeek log
-   stay. A name that isn't a UDM event type is an error. For example, `event_types: SERVICE_CREATION` gives most rules
-   only the common field mappings, because no field group belongs to that type.
+   stay, but the one that an [EDR pipeline](edr-pipelines.md) adds on the product's name for the event doesn't. A name
+   that isn't a UDM event type is an error. For example, `event_types: SERVICE_CREATION` gives most rules only the
+   common field mappings, because no field group belongs to that type.
 2. **Otherwise, the types that an [EDR pipeline](edr-pipelines.md) gives the rule's category**, if you use one and it
    applies to the rule. The field mappings are chosen as below.
 3. **Otherwise, the first of these that applies**, looked up in the tables below. A rule for one of the

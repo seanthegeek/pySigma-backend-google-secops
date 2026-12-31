@@ -147,9 +147,8 @@ class PathReader:
 
     def read(self, values: Sequence[SigmaType], any_value: bool) -> list[SigmaType]:
         """The values to use on the field of the key. With any_value one of them is enough, and all plain values become
-        one pattern, and all |cased ones another. Without it (|all), each value stays a condition of its own."""
-        # pySigma reads an empty list as null.
-        values = values or [SigmaNull()]
+        one pattern, and all |cased ones another. Without it (|all), each value stays a condition of its own. An empty
+        list stays empty, and pySigma reads it as null."""
         if any_value:
             return self._any_of(_flat(values))
         read: list[SigmaType] = []
@@ -211,9 +210,10 @@ class PathReader:
         elif not open_start:
             pieces.append(FixedPattern("^"))
         end = None if open_end else FixedPattern(r"\\?$")
+        # After a root, the first text starts with a backslash, so for the next two it isn't right after the "*".
         if self.default_is_unnamed:
-            parts, end = self._default(value, parts, open_start and root is None, open_end, end)
-        pieces += self._control_sets(value, parts, after_star=open_start and root is None)
+            parts, end = self._default(value, parts, open_start, open_end, end)
+        pieces += self._control_sets(value, parts, after_star=open_start)
         if end is not None:
             pieces.append(end)
         return tuple(pieces)
@@ -371,22 +371,22 @@ def read_data(value: SigmaType, subject: str, source: SigmaRuleLocation | None) 
             )
         return value, False
     value_read = _without_empty_text(value)
-    if not isinstance(value_read, SigmaString) or _asks_if_set(value_read):
+    if not isinstance(value_read, SigmaString):
         return value, False
     parts, open_start, open_end = _core(value_read.s)
     text = _wildcard_text(parts)
-    if len(parts) == 1 and isinstance(parts[0], str):
-        number = _number(text, open_start, open_end)
-        if number is not None:
-            return _string_of(value_read, [str(number)]), True
-        if text == "(empty)":
-            return SigmaNull(), False
-        if text == "binary data":
-            _refuse(
-                subject,
-                "Sysmon writes Binary Data in place of the data, and the product's log has something else there",
-                source,
-            )
+    # None of the next three can be true of a text with a wildcard inside, because it has a "*" or a "?" there.
+    number = _number(text, open_start, open_end)
+    if number is not None:
+        return _string_of(value_read, [str(number)]), True
+    if text == "(empty)":
+        return SigmaNull(), False
+    if text == "binary data":
+        _refuse(
+            subject,
+            "Sysmon writes Binary Data in place of the data, and the product's log has something else there",
+            source,
+        )
     if _PART_OF_A_NUMBER.fullmatch(text) or (open_start and _END_OF_A_NUMBER.fullmatch(text)):
         _refuse(
             subject, f"{_shown(str(value))} isn't a whole number in Sysmon's form. {_WRITE_THE_WHOLE_NUMBER}", source

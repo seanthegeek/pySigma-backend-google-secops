@@ -36,7 +36,15 @@ from sigma.processing.conditions import RuleProcessingCondition
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import FieldMappingTransformation
 from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaRule
-from sigma.types import SigmaExists, SigmaExpansion, SigmaFieldReference, SigmaNull, SigmaString, SigmaType
+from sigma.types import (
+    SigmaExists,
+    SigmaExpansion,
+    SigmaFieldReference,
+    SigmaNull,
+    SigmaNumber,
+    SigmaString,
+    SigmaType,
+)
 
 from .event_types import (
     EventNameField,
@@ -568,15 +576,18 @@ def _in_either_field(item: SigmaDetectionItem, fields: Iterable[str]) -> SigmaDe
     return joined([*(SigmaDetection([part]) for part in parts), *groups], any_value)
 
 
-def _without_repeated_numbers(read: list[tuple[SigmaType, bool]]) -> list[tuple[SigmaType, bool]]:
-    """What `read_data` gave, without a number that another number in the list already has."""
-    seen: set[str] = set()
+def _without_repeated_numbers(read: list[tuple[SigmaType, bool]], numbers_apart: bool) -> list[tuple[SigmaType, bool]]:
+    """What `read_data` gave, without a number that is already in the list, whether the rule has it in Sysmon's form, as
+    a number or as text. With `numbers_apart` the product stores numbers in a field of their own. Then one that was in
+    Sysmon's form is looked for in another field than the others, so it isn't the same condition."""
+    seen: set[tuple[str, bool]] = set()
     kept: list[tuple[SigmaType, bool]] = []
     for value, is_number in read:
-        if is_number or (isinstance(value, SigmaString) and str(value).isdecimal()):
-            if str(value) in seen:
+        if is_number or (isinstance(value, SigmaString | SigmaNumber) and str(value).isdecimal()):
+            condition = (str(value), is_number and numbers_apart)
+            if condition in seen:
                 continue
-            seen.add(str(value))
+            seen.add(condition)
         kept.append((value, is_number))
     return kept
 
@@ -726,12 +737,13 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
 
     def _read_details(self, item: SigmaDetectionItem, registry: RegistryFields) -> SigmaDetection | None:
         """Change a condition on the data of a registry value into one on what the product stores."""
+        # pySigma reads an empty list as null, but not once its values are split between two fields.
         old = item.value or [SigmaNull()]
         read = [read_data(value, self._subject("Details"), item.source) for value in old]
         values = [value for value, _ in read]
         if any(new is not before for new, before in zip(values, old, strict=True)):
             # A list may have a number in Sysmon's form and also as the product writes it.
-            read = _without_repeated_numbers(read)
+            read = _without_repeated_numbers(read, numbers_apart=registry.numbers != registry.data)
             values = [value for value, _ in read]
             # What to_dict() saves. The new values already have the item's wildcards, and a number must not get them
             # when the saved rule is read.

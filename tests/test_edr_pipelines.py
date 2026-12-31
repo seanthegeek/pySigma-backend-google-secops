@@ -5,6 +5,7 @@ The expected fields and reasons are written out here from Google's MICROSOFT_DEF
 the code.
 """
 
+import dataclasses
 import json
 import random
 import re
@@ -425,6 +426,15 @@ def test_a_name_of_an_event_that_isnt_a_plain_name_is_refused(name: str, output_
     with pytest.raises(SigmaTransformationError) as error:
         _convert(_rule("process_creation", {"CommandLine": "a"}), output_format, _other_product(name))
     assert str(error.value) == f"Invalid kind of product log: {name!r}"
+
+
+@FORMATS
+def test_the_error_about_a_name_in_defenders_field(output_format: str):
+    events = LoggedEvents(frozenset({"process_creation"}), frozenset({"PROCESS_LAUNCH"}), ("a b",))
+    other = dataclasses.replace(DEFENDER, stored=(), refused=(), events=(events,), registry=None)
+    with pytest.raises(SigmaTransformationError) as error:
+        _convert(_rule("process_creation", {"CommandLine": "a"}), output_format, _edr_pipeline(other, "o") + _udm(True))
+    assert str(error.value) == "Invalid name of a product's event: 'a b'"
 
 
 @pytest.mark.parametrize("category", LOGGED)
