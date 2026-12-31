@@ -19,21 +19,34 @@ import pytest
 
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
-from sigma.exceptions import SigmaError, SigmaFeatureNotSupportedByBackendError, SigmaValueError
+from sigma.exceptions import (
+    SigmaError,
+    SigmaFeatureNotSupportedByBackendError,
+    SigmaTransformationError,
+    SigmaValueError,
+)
 from sigma.pipelines.secops import secops_defender_pipeline, secops_udm_pipeline
-from sigma.pipelines.secops.edr import DEFENDER, EdrFieldMappingTransformation, IsEndpointRuleCondition
+from sigma.pipelines.secops.edr import (
+    DEFENDER,
+    EdrFieldMappingTransformation,
+    EdrProduct,
+    IsEndpointRuleCondition,
+    LoggedEvents,
+    _edr_pipeline,
+)
 from sigma.pipelines.secops.validators import is_valid_udm_field
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.resolver import ProcessingPipelineResolver
 from sigma.processing.transformations import (
     FieldMappingTransformation,
+    QueryExpressionPlaceholderTransformation,
     ReplaceStringTransformation,
     StrictFieldMappingFailure,
 )
 from sigma.processing.transformations.base import DetectionItemTransformation, PreprocessingTransformation
 from sigma.rule import SigmaDetectionItem, SigmaRule
 from sigma.types import SigmaString
-from tests.correlation_helpers import CheckedBackend, collection, correlation, expected_rule
+from tests.correlation_helpers import CheckedBackend, collection, correlation, expected_rule, for_event
 from tests.query_oracle import Event, compile_query, sigma_matches
 
 FORMATS = pytest.mark.parametrize("output_format", ["default", "yara_l"])
@@ -70,6 +83,7 @@ NOT_A_NEW_PROCESS = [
 ]
 LOGGED = ["process_creation", *NOT_A_NEW_PROCESS]
 NOT_LOGGED = ["raw_access_thread", "process_tampering", "file_executable_detected"]
+CATEGORIES = [*LOGGED, *NOT_LOGGED]
 
 
 def _rule(category: str, selection: Any, condition: str = "sel", **extra: Any) -> dict[str, Any]:
@@ -78,6 +92,11 @@ def _rule(category: str, selection: Any, condition: str = "sel", **extra: Any) -
         "logsource": {"category": category, "product": "windows"},
         "detection": {"sel": selection, "condition": condition, **extra},
     }
+
+
+def _not_refused(rule: dict[str, Any]) -> dict[str, Any]:
+    """The rule, with event types of its own in a category whose rules are otherwise refused as a whole."""
+    return rule | {"event_types": "FILE_CREATION"} if rule["logsource"]["category"] in NOT_LOGGED else rule
 
 
 def _udm(prepend_metadata: bool = False) -> ProcessingPipeline:
@@ -116,13 +135,15 @@ def _image_is(text: str) -> str:
     return _image(f'{{f}} = "{text}" nocase')
 
 
-def _expected(query: str, output_format: str) -> str:
-    """The whole output for a query written with {e} in front of each field name."""
+def _expected(query: str, output_format: str, *metadata: str) -> str:
+    """The whole output for a query written with {e} in front of each field name, and {any} in front of that where a
+    YARA-L rule needs "any". metadata has the conditions in front of the query, written the same way."""
+    lines = [*metadata, query]
     if output_format == "default":
-        return query.replace("{e}", "")
-    line = query.replace("{e}", "$event1.")
+        return " AND ".join(lines).replace("{any}", "").replace("{e}", "")
+    text = "\n    ".join(lines).replace("{any}", "any ").replace("{e}", "$event1.")
     return (
-        f'rule sigma_case {{\n  meta:\n    rule_name = "Case"\n\n  events:\n    {line}\n\n  condition:\n    $event1\n}}'
+        f'rule sigma_case {{\n  meta:\n    rule_name = "Case"\n\n  events:\n    {text}\n\n  condition:\n    $event1\n}}'
     )
 
 
@@ -216,49 +237,94 @@ def test_integrity_levels_stay_text(output_format: str):
     )
 
 
-# An example of a query for each category whose events Defender logs, with the event type filter: the selection, the
-# filter, and the query.
-FILTERED: dict[str, tuple[dict[str, str], list[str], str]] = {
-    "process_creation": ({"Image": "a"}, ["PROCESS_LAUNCH"], _image_is("a").replace("{e}", "")),
+# An example of a query for each category whose events Defender logs, with the conditions in front of it: the selection,
+# the event types, Defender's name for the event where the types aren't enough, and the query.
+FILTERED: dict[str, tuple[dict[str, str], list[str], str | None, str]] = {
+    "process_creation": ({"Image": "a"}, ["PROCESS_LAUNCH"], None, _image_is("a")),
     "file_event": (
         {"TargetFilename": "f", "CommandLine": "c"},
         ["FILE_CREATION"],
-        f'{STARTED} = "f" nocase AND {ACTING_COMMAND} = "c" nocase',
+        None,
+        f'{{e}}{STARTED} = "f" nocase AND {{e}}{ACTING_COMMAND} = "c" nocase',
     ),
-    "file_change": ({"Image": "a"}, ["FILE_MODIFICATION"], f'{ACTING} = "a" nocase'),
-    "file_rename": ({"SourceFilename": "a"}, ["FILE_MOVE"], 'src.file.full_path = "a" nocase'),
-    "file_delete": ({"TargetFilename": "a"}, ["FILE_DELETION"], f'{STARTED} = "a" nocase'),
-    "file_access": ({"FileName": "a"}, ["FILE_READ"], f'{STARTED} = "a" nocase'),
-    "create_stream_hash": ({"Image": "a"}, ["FILE_CREATION"], f'{ACTING} = "a" nocase'),
+    "file_change": ({"Image": "a"}, ["FILE_MODIFICATION"], None, f'{{e}}{ACTING} = "a" nocase'),
+    "file_rename": ({"SourceFilename": "a"}, ["FILE_MOVE"], None, '{e}src.file.full_path = "a" nocase'),
+    "file_delete": ({"TargetFilename": "a"}, ["FILE_DELETION"], None, f'{{e}}{STARTED} = "a" nocase'),
+    "file_access": ({"FileName": "a"}, ["FILE_READ"], None, f'{{e}}{STARTED} = "a" nocase'),
+    "create_stream_hash": ({"Image": "a"}, ["FILE_CREATION"], None, f'{{e}}{ACTING} = "a" nocase'),
     "registry_event": (
         {"Image": "a"},
         ["REGISTRY_CREATION", "REGISTRY_DELETION", "REGISTRY_MODIFICATION"],
-        f'{ACTING} = "a" nocase',
+        None,
+        f'{{e}}{ACTING} = "a" nocase',
     ),
-    "registry_add": ({"Image": "a"}, ["REGISTRY_CREATION"], f'{ACTING} = "a" nocase'),
-    "registry_set": ({"Image": "a"}, ["REGISTRY_MODIFICATION"], f'{ACTING} = "a" nocase'),
-    "registry_delete": ({"Image": "a"}, ["REGISTRY_DELETION"], f'{ACTING} = "a" nocase'),
-    "network_connection": ({"DestinationHostname": "a"}, ["NETWORK_CONNECTION"], 'target.url = "a" nocase'),
-    "dns_query": ({"QueryResults": "a"}, ["NETWORK_DNS"], 'network.dns.answers.data = "a" nocase'),
-    "image_load": ({"Image": "a"}, ["PROCESS_MODULE_LOAD"], f'{ACTING} = "a" nocase'),
-    "driver_load": ({"ImageLoaded": "a"}, ["PROCESS_MODULE_LOAD"], 'target.process.file.full_path = "a" nocase'),
-    "pipe_created": ({"Image": "a"}, ["PROCESS_UNCATEGORIZED"], f'{ACTING} = "a" nocase'),
+    "registry_add": ({"Image": "a"}, ["REGISTRY_CREATION"], None, f'{{e}}{ACTING} = "a" nocase'),
+    "registry_set": ({"Image": "a"}, ["REGISTRY_MODIFICATION"], None, f'{{e}}{ACTING} = "a" nocase'),
+    "registry_delete": ({"Image": "a"}, ["REGISTRY_DELETION"], None, f'{{e}}{ACTING} = "a" nocase'),
+    "network_connection": ({"DestinationHostname": "a"}, ["NETWORK_CONNECTION"], None, '{e}target.url = "a" nocase'),
+    "dns_query": ({"record_type": "A"}, ["NETWORK_DNS"], None, "{any}{e}network.dns.questions.type = 1"),
+    "image_load": ({"Image": "a"}, ["PROCESS_MODULE_LOAD"], None, f'{{e}}{ACTING} = "a" nocase'),
+    "driver_load": ({"ImageLoaded": "a"}, ["PROCESS_MODULE_LOAD"], None, f'{{e}}{STARTED_BY_WMI} = "a" nocase'),
+    "pipe_created": ({"Image": "a"}, ["PROCESS_UNCATEGORIZED"], "NamedPipeEvent", f'{{e}}{ACTING} = "a" nocase'),
     "create_remote_thread": (
         {"SourceCommandLine": "a"},
-        ["PROCESS_INJECTION", "PROCESS_MODULE_LOAD"],
-        f'{ACTING_COMMAND} = "a" nocase',
+        ["PROCESS_UNCATEGORIZED"],
+        "CreateRemoteThreadApiCall",
+        f'{{e}}{ACTING_COMMAND} = "a" nocase',
     ),
-    "process_access": ({"SourceImage": "a"}, ["PROCESS_OPEN"], f'{ACTING} = "a" nocase'),
-    "wmi_event": ({"ComputerName": "a"}, ["USER_RESOURCE_ACCESS"], 'hostname = "a" nocase'),
+    "process_access": ({"SourceImage": "a"}, ["PROCESS_OPEN"], None, f'{{e}}{ACTING} = "a" nocase'),
+    "wmi_event": (
+        {"principal.hostname": "a"},
+        ["PROCESS_UNCATEGORIZED"],
+        "WmiBindEventFilterToConsumer",
+        '{e}principal.hostname = "a" nocase',
+    ),
 }
+WITH_NAMES = [category for category, (_, _, name, _) in FILTERED.items() if name]
 
 
+def _types(*event_types: str) -> str:
+    text = " OR ".join(f'{{e}}metadata.event_type = "{name}"' for name in event_types)
+    return f"({text})" if len(event_types) > 1 else text
+
+
+def _event_name(name: str) -> str:
+    return f'{{any}}{{e}}security_result.summary = "{name}"'
+
+
+def _metadata(category: str) -> list[str]:
+    _, event_types, name, _ = FILTERED[category]
+    return [*([_event_name(name)] if name else []), _types(*event_types)]
+
+
+@FORMATS
+@pytest.mark.parametrize("product_name", ["windows", "linux", "macos", None])
 @pytest.mark.parametrize("category", LOGGED)
-def test_the_event_type_filter_stays(category: str):
-    selection, types, query = FILTERED[category]
-    filters = " OR ".join(f'metadata.event_type = "{name}"' for name in types)
-    filters = f"({filters})" if len(types) > 1 else filters
-    assert _convert(_rule(category, selection), pipeline=_both(prepend_metadata=True)) == f"{filters} AND {query}"
+def test_the_events_of_each_category(category: str, product_name: str | None, output_format: str):
+    """The rule searches Defender's event types, on every operating system, and not those secops_udm gives it."""
+    selection, _, _, query = FILTERED[category]
+    rule = _rule(category, selection)
+    rule["logsource"] = {"category": category} | ({"product": product_name} if product_name else {})
+    expected = _expected(query, output_format, *_metadata(category))
+    assert _convert(rule, output_format, _both(prepend_metadata=True)) == expected
+    assert _convert(rule, output_format) == _expected(query, output_format)
+
+
+@FORMATS
+@pytest.mark.parametrize("category", CATEGORIES)
+def test_a_rules_own_event_types_win(category: str, output_format: str):
+    """It gets those types alone, without Defender's name for the event, and no category is refused."""
+    rule = _rule(category, {"principal.hostname|re": "a+"}) | {"event_types": ["PROCESS_OPEN", "GENERIC_EVENT"]}
+    expected = _expected("{e}principal.hostname = /a+/", output_format, _types("GENERIC_EVENT", "PROCESS_OPEN"))
+    assert _convert(rule, output_format, _both(prepend_metadata=True)) == expected
+
+
+def test_an_event_types_key_without_a_value_is_no_choice():
+    rule = _rule("pipe_created", {"Image": "a"}) | {"event_types": None}
+    expected = _expected(f'{{e}}{ACTING} = "a" nocase', "default", *_metadata("pipe_created"))
+    assert _convert(rule, pipeline=_both(prepend_metadata=True)) == expected
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError):
+        _convert(_rule("process_tampering", {"Image": "a"}) | {"event_types": None})
 
 
 # Fields that Sysmon logs for a remote thread, and others that rules might have.
@@ -267,18 +333,164 @@ def test_the_event_type_filter_stays(category: str):
     ["SourceImage", "TargetImage", "SourceCommandLine", "Image", "CommandLine", "ComputerName", "SourceProcessId"]
     + ["User", "SourceUser", "TargetUser", "ProcessId", "ProcessGuid", "StartModule", "EventID", "Hashes"],
 )
-def test_a_remote_thread_rule_can_choose_the_event_type_of_defenders_events(field: str):
-    """The page recommends it, so it must not change the rest of the query: a rule's own event types also choose its
-    field mappings."""
+def test_defenders_event_type_as_a_rules_own_changes_no_field(field: str):
+    """A rule's own event types also choose its field mappings."""
     rule = _rule("create_remote_thread", {field: "1"})
     own = rule | {"event_types": "PROCESS_UNCATEGORIZED"}
     assert _outcome(own, "default", _both()) == _outcome(rule, "default", _both())
 
 
-def test_the_filter_of_a_remote_thread_rule_with_its_own_event_type():
-    rule = _rule("create_remote_thread", {"SourceImage": "a"}) | {"event_types": "PROCESS_UNCATEGORIZED"}
-    expected = f'metadata.event_type = "PROCESS_UNCATEGORIZED" AND {ACTING} = "a" nocase'
-    assert _convert(rule, pipeline=_both(prepend_metadata=True)) == expected
+@FORMATS
+def test_a_rule_file_cannot_choose_the_events_by_the_names_of_the_attributes(output_format: str):
+    """pySigma puts every unknown key of a rule file into custom_attributes."""
+    rule = _rule("pipe_created", {"Image": "a"})
+    fake = {"event_types": ["PROCESS_OPEN"], "names": {"field": "metadata.log_type", "names": ["X"]}}
+    keys = ["_secops_recorded_events", "_secops_event_source", "_secops_own_event_types"]
+    for pipeline in (_both, _udm):
+        assert _convert(rule | dict.fromkeys(keys, fake), output_format, pipeline(True)) == _convert(
+            rule, output_format, pipeline(True)
+        )
+
+
+NOT_LOGGED_REASONS = {
+    "raw_access_thread": "Defender logs no such event",
+    "process_tampering": "Defender logs no such event",
+    "file_executable_detected": (
+        "Defender has no separate event for a new program file. It logs a FileCreated event, and Google's parser sets "
+        "target.file.file_type to FILE_TYPE_PE_EXE, which a file_event rule can search for"
+    ),
+}
+
+
+def _refused_rule(category: str) -> str:
+    return (
+        f"A rule in the category {category} can't be converted when Microsoft Defender for Endpoint recorded the "
+        f"events: {NOT_LOGGED_REASONS[category]}"
+    )
+
+
+@FORMATS
+@pytest.mark.parametrize("prepend_metadata", [True, False])
+@pytest.mark.parametrize("field", ["Image", "CommandLine", "User"])
+@pytest.mark.parametrize("category", NOT_LOGGED)
+def test_a_category_without_events_is_refused(category: str, field: str, prepend_metadata: bool, output_format: str):
+    rule = _rule(category, {field: "a"})
+    assert _error(rule, output_format, _both(prepend_metadata)) == _refused_rule(category)
+
+
+def test_a_refused_category_names_the_rule_file_and_is_collected(tmp_path: Path):
+    file = tmp_path / "rule.yml"
+    file.write_text(
+        "title: Case\nlogsource: {category: process_tampering}\n"
+        "detection:\n  sel: {Image: a}\n  condition: sel\n---\n"
+        "title: Case\nlogsource: {category: file_event}\ndetection:\n  sel: {Image: a}\n  condition: sel\n"
+    )
+    backend = SecOpsBackend(_both(), collect_errors=True)
+    assert backend.convert(SigmaCollection.load_ruleset([file])) == [f'{ACTING} = "a" nocase']
+    assert [str(error) for _, error in backend.errors] == [f"{_refused_rule('process_tampering')} in {file}"]
+
+
+def test_the_table_of_events():
+    rows = [(category, row) for row in DEFENDER.events for category in row.categories]
+    assert sorted((category, sorted(row.event_types), row.names) for category, row in rows) == sorted(
+        (category, event_types, (name,) if name else ()) for category, (_, event_types, name, _) in FILTERED.items()
+    )
+    not_logged = [(category, row.reason) for row in DEFENDER.not_logged for category in row.categories]
+    assert sorted(not_logged) == sorted(NOT_LOGGED_REASONS.items())
+    assert DEFENDER.event_name_field == "security_result.summary"
+    # Each category has one row, in one of the two tables.
+    assert sorted([category for category, _ in rows] + [category for category, _ in not_logged]) == sorted(CATEGORIES)
+
+
+def _other_product(*names: str) -> ProcessingPipeline:
+    """The pipeline of another product, whose names of events are where most parsers put them."""
+    events = LoggedEvents(frozenset({"process_creation"}), frozenset({"PROCESS_LAUNCH"}), names)
+    other = EdrProduct("Other", frozenset({"process_creation"}), (), (), (events,))
+    return _edr_pipeline(other, "other") + _udm(prepend_metadata=True)
+
+
+@FORMATS
+def test_a_product_with_several_names_in_the_usual_field(output_format: str):
+    kinds = '({e}metadata.product_event_type = "Launch_2" OR {e}metadata.product_event_type = "ProcessRollup")'
+    rule = _rule("process_creation", {"CommandLine": "a"})
+    assert _convert(rule, output_format, _other_product("ProcessRollup", "Launch_2")) == _expected(
+        '{e}target.process.command_line = "a" nocase', output_format, kinds, _types("PROCESS_LAUNCH")
+    )
+
+
+@FORMATS
+@pytest.mark.parametrize("name", ["", "a b", 'a" OR b = "', "a\n", "\u00e4"])
+def test_a_name_of_an_event_that_isnt_a_plain_name_is_refused(name: str, output_format: str):
+    with pytest.raises(SigmaTransformationError) as error:
+        _convert(_rule("process_creation", {"CommandLine": "a"}), output_format, _other_product(name))
+    assert str(error.value) == f"Invalid kind of product log: {name!r}"
+
+
+@pytest.mark.parametrize("category", LOGGED)
+def test_the_same_rule_object_converted_again(category: str):
+    selection, _, _, query = FILTERED[category]
+    rules = SigmaCollection.from_dicts([_rule(category, selection)])
+    # The second pipeline is secops_udm alone: the rule's fields are Defender's by then, and its events stay so too.
+    for pipeline, output_format in ((_both, "default"), (_both, "default"), (_udm, "default"), (_both, "yara_l")):
+        assert SecOpsBackend(pipeline(True)).convert(rules, output_format) == [
+            _expected(query, output_format, *_metadata(category))
+        ]
+
+
+@pytest.mark.parametrize("category", WITH_NAMES)
+def test_a_rule_that_secops_udm_converted_first(category: str):
+    """The events are those of the pipeline that runs, although the fields can't be mapped again."""
+    rules = SigmaCollection.from_dicts([_rule(category, {"principal.hostname": "a"})])
+    [alone] = SecOpsBackend(_udm(True)).convert(rules)
+    assert "security_result.summary" not in alone
+    assert SecOpsBackend(_both(True)).convert(rules) == [
+        _expected('{e}principal.hostname = "a" nocase', "default", *_metadata(category))
+    ]
+
+
+@pytest.mark.parametrize("category", NOT_A_NEW_PROCESS)
+def test_what_a_saved_rule_says_about_its_events(category: str):
+    """The event types alone would lose Defender's name for the event, so they aren't saved then. The same pipelines
+    find both again."""
+    selection, event_types, name, query = FILTERED[category]
+    rules = SigmaCollection.from_dicts([_rule(category, selection)])
+    SecOpsBackend(_both(True)).convert(rules)
+    [rule] = rules.rules
+    assert isinstance(rule, SigmaRule)
+    saved = rule.to_dict()
+    assert saved.get("event_types") == (None if name else event_types)
+    for output_format in ("default", "yara_l"):
+        assert _convert(saved, output_format, _both(True)) == _expected(query, output_format, *_metadata(category))
+
+
+def test_a_saved_rule_keeps_its_own_event_types():
+    rules = SigmaCollection.from_dicts(
+        [_rule("pipe_created", {"principal.hostname": "a"}) | {"event_types": "PROCESS_OPEN"}]
+    )
+    [query] = SecOpsBackend(_both(True)).convert(rules)
+    assert query == 'metadata.event_type = "PROCESS_OPEN" AND principal.hostname = "a" nocase'
+    [rule] = rules.rules
+    assert isinstance(rule, SigmaRule)
+    assert _convert(rule.to_dict(), pipeline=_both(True)) == query
+
+
+def test_a_data_table_exclusion_next_to_the_name_of_an_event():
+    """The name is in a list that the exclusion looks through too, which works only because of its "any"."""
+    lists = QueryExpressionPlaceholderTransformation(expression="{field} in %{id}", mapping={"known": "known.text"})
+    rule = _rule("pipe_created", {"Image": "a"}, "sel and not known")
+    rule["detection"]["known"] = {"security_result.description|expand": "%known%"}
+    pipeline = ProcessingPipeline([ProcessingItem(lists)], priority=5) + _both(True)
+    assert CheckedBackend(pipeline).convert(SigmaCollection.from_dicts([rule]), "yara_l") == [
+        'rule sigma_case {\n  meta:\n    rule_name = "Case"\n\n  events:\n'
+        '    any $event1.security_result.summary = "NamedPipeEvent"\n'
+        '    $event1.metadata.event_type = "PROCESS_UNCATEGORIZED"\n'
+        f'    $event1.{ACTING} = "a" nocase\n'
+        "    $event_id = $event1.metadata.id\n"
+        "    $listed = $event1.security_result.description\n"
+        "    $listed = %known.text\n\n"
+        "  match:\n    $event_id over 5m\n\n"
+        "  condition:\n    $event1 and #known = 0\n}"
+    ]
 
 
 @pytest.mark.parametrize("output_format", ["default", "yara_l"])
@@ -608,7 +820,6 @@ PARENT_NAME = (
     "principal.process.parent_process.file.names"
 )
 NO_FIELD = "Google's page for the Defender parser has no field of its own for it"
-NO_EVENT = "Defender logs no such event"
 ACTING_ID = (
     "Defender doesn't log Sysmon's GUID. Google's parser stores Defender's own ID of the process in "
     'additional.fields["InitiatingProcessUniqueId"]'
@@ -617,7 +828,7 @@ NOT_FOR_A_LOADED_FILE = "Defender doesn't log it for a loaded file"
 
 # The fields, the categories and the reason.
 REFUSED: list[tuple[list[str], list[str], str]] = [
-    (["User"], NOT_A_NEW_PROCESS, TWO_FIELDS),
+    (["User"], [*NOT_A_NEW_PROCESS, *NOT_LOGGED], TWO_FIELDS),
     (["ParentUser"], ["process_creation"], TWO_FIELDS),
     (["SourceUser"], ["process_access"], TWO_FIELDS),
     (
@@ -652,19 +863,19 @@ REFUSED: list[tuple[list[str], list[str], str]] = [
     ),
     (["ParentProcessGuid"], ["process_creation"], ACTING_ID),
     (["ProcessGuid"], ["image_load"], ACTING_ID),
-    (["Provider_Name"], LOGGED, "Defender's events don't come from a Windows event provider"),
+    (["Provider_Name"], CATEGORIES, "Defender's events don't come from a Windows event provider"),
     (
         ["EventID"],
-        LOGGED,
+        CATEGORIES,
         "Defender's events have no event ID. Google's parser stores the kind of event, such as FileCreated, in "
         "security_result.summary",
     ),
-    (["imphash", "Imphash"], LOGGED, "Defender doesn't log import hashes"),
-    (["ParentImage"], NOT_A_NEW_PROCESS, PARENT_NAME),
+    (["imphash", "Imphash"], CATEGORIES, "Defender doesn't log import hashes"),
+    (["ParentImage"], [*NOT_A_NEW_PROCESS, *NOT_LOGGED], PARENT_NAME),
     (["SourceParentImage"], ["create_remote_thread"], PARENT_NAME),
     (
         ["ParentCommandLine"],
-        NOT_A_NEW_PROCESS,
+        [*NOT_A_NEW_PROCESS, *NOT_LOGGED],
         "Defender doesn't log the command line of the parent process for these events",
     ),
     (
@@ -734,14 +945,6 @@ REFUSED: list[tuple[list[str], list[str], str]] = [
         "Google's parser for Defender stores the WMI consumer in additional.fields[\"Consumer\"], and it isn't "
         "documented whether that has the command that Sigma rules look for here",
     ),
-    (["Image", "Device"], ["raw_access_thread"], NO_EVENT),
-    (["Image", "Type"], ["process_tampering"], NO_EVENT),
-    (
-        ["TargetFilename"],
-        ["file_executable_detected"],
-        "Defender has no separate event for a new program file. It logs a FileCreated event, and Google's parser sets "
-        "target.file.file_type to FILE_TYPE_PE_EXE",
-    ),
 ]
 REFUSED_ROWS = [
     (category, field, reason) for fields, categories, reason in REFUSED for category in categories for field in fields
@@ -771,7 +974,7 @@ def test_every_field_has_one_row_for_a_category():
 @pytest.mark.parametrize("row", REFUSED_ROWS, ids=lambda row: f"{row[0]}-{row[1]}")
 def test_each_refused_field(row: tuple[str, str, str], output_format: str):
     category, field, _ = row
-    assert _error(_rule(category, {field: "a"}), output_format) == _message(*row)
+    assert _error(_not_refused(_rule(category, {field: "a"})), output_format) == _message(*row)
 
 
 @FORMATS
@@ -857,7 +1060,7 @@ def test_an_error_in_a_filter_names_the_filters_file(tmp_path: Path):
 
 
 def test_the_categories():
-    assert DEFENDER.categories == {*LOGGED, *NOT_LOGGED}
+    assert DEFENDER.categories == {*CATEGORIES}
 
 
 @pytest.mark.parametrize("product_name", ["windows", "linux", "macos", None])
@@ -905,12 +1108,12 @@ def test_other_rules_are_unchanged(logsource: dict[str, str], output_format: str
 
 
 @FORMATS
-@pytest.mark.parametrize("category", [*LOGGED, *NOT_LOGGED])
+@pytest.mark.parametrize("category", CATEGORIES)
 def test_a_field_without_a_row_is_unchanged(category: str, output_format: str):
     rows = {row[1] for row in [*STORED, *STORED_IN_EITHER, *REFUSED_ROWS] if row[0] == category}
     for field in sorted({*ALL_FIELDS, "SourceImage", "DestinationPort", "md5"} - rows):
-        rule = _rule(category, {field: 5 if field == "DestinationPort" else "Low"})
-        assert _outcome(rule, output_format, _both(True)) == _outcome(rule, output_format, _udm(True))
+        rule = _not_refused(_rule(category, {field: 5 if field == "DestinationPort" else "Low"}))
+        assert _outcome(rule, output_format, _both()) == _outcome(rule, output_format, _udm())
 
 
 # --- The pipelines together -----------------------------------------------------------------------------------------
@@ -944,10 +1147,10 @@ def test_secops_udm_first_in_python_is_too_late():
     assert _convert(rule, pipeline=_udm() + secops_defender_pipeline()) == 'target.process.file.full_path = "a" nocase'
 
 
-@pytest.mark.parametrize("category", [*LOGGED, *NOT_LOGGED])
+@pytest.mark.parametrize("category", CATEGORIES)
 def test_running_the_step_twice_changes_nothing(category: str):
     fields = [row[1] for row in [*STORED, *STORED_IN_EITHER] if row[0] == category] or ["Hashes"]
-    rule = SigmaRule.from_dict(_rule(category, dict.fromkeys(fields, "Low")) | {"fields": [*ALL_FIELDS]})
+    rule = SigmaRule.from_dict(_not_refused(_rule(category, dict.fromkeys(fields, "Low"))) | {"fields": [*ALL_FIELDS]})
     pipeline = secops_defender_pipeline()
     pipeline.apply(rule)
     # A rule with a field in either of two and another one can't be saved, so the detection is compared too.
@@ -1062,6 +1265,63 @@ def test_a_correlation_rule_counting_a_stored_field():
             "$event1 and $value_count >= 2",
             match="$group_commandline over 5m",
             outcome=[f"$value_count = count_distinct($event1.{LEVEL})"],
+        )
+    ]
+
+
+PIPE_RULE = """
+title: Pipe
+name: pipe
+logsource: {category: pipe_created, product: windows}
+detection:
+  sel: {Image: p}
+  condition: sel
+"""
+THREAD_RULE = """
+title: Thread
+name: thread
+logsource: {category: create_remote_thread, product: windows}
+detection:
+  sel: {SourceImage: t}
+  condition: sel
+"""
+PIPE_NAME = 'any $event1.security_result.summary = "NamedPipeEvent"'
+THREAD_NAME = 'any $event1.security_result.summary = "CreateRemoteThreadApiCall"'
+OTHER_PROCESS_EVENT = '$event1.metadata.event_type = "PROCESS_UNCATEGORIZED"'
+
+
+@pytest.mark.parametrize("prepend_metadata", [True, False])
+def test_the_names_of_events_in_a_temporal_correlation_rule(prepend_metadata: bool):
+    rules = collection(
+        PIPE_RULE, THREAD_RULE, correlation("temporal", "[pipe, thread]", "[principal.hostname]", condition="")
+    )
+    group = "$group_principal_hostname = $event1.principal.hostname"
+    names = [[PIPE_NAME, OTHER_PROCESS_EVENT], [THREAD_NAME, OTHER_PROCESS_EVENT]] if prepend_metadata else [[], []]
+    assert CheckedBackend(_both(prepend_metadata)).convert(rules, "yara_l") == [
+        expected_rule(
+            [
+                *names[0],
+                f'$event1.{ACTING} = "p" nocase',
+                group,
+                *for_event(2, *names[1], f'$event1.{ACTING} = "t" nocase', group),
+            ],
+            "$event1 and $event2",
+            match="$group_principal_hostname over 5m",
+        )
+    ]
+
+
+def test_the_names_of_events_in_a_correlation_rule_with_one_event():
+    rules = collection(PIPE_RULE, THREAD_RULE, correlation(rules="[pipe, thread]", group_by="[principal.hostname]"))
+    pipe, thread = (
+        f'(({name}) AND ({OTHER_PROCESS_EVENT}) AND ($event1.{ACTING} = "{program}" nocase))'
+        for name, program in ((PIPE_NAME, "p"), (THREAD_NAME, "t"))
+    )
+    assert CheckedBackend(_both(True)).convert(rules, "yara_l") == [
+        expected_rule(
+            [f"({pipe} OR {thread})", "$group_principal_hostname = $event1.principal.hostname"],
+            "#event1 >= 10",
+            match="$group_principal_hostname over 5m",
         )
     ]
 
@@ -1220,7 +1480,7 @@ def _categories(cell: str) -> list[str]:
     named = _names(cell)
     if cell.startswith("all"):
         assert cell == "all" + "".join(f" but `{name}`" for name in named)
-        return [name for name in LOGGED if name not in named]
+        return [name for name in CATEGORIES if name not in named]
     assert cell == ", ".join(f"`{name}`" for name in named)
     return named
 
@@ -1246,8 +1506,24 @@ def test_the_pages_table_of_refused_fields():
     assert sorted(rows) == sorted(REFUSED_ROWS)
 
 
-def test_the_pages_lists_of_categories():
-    text = DOCS_PAGE.read_text(encoding="utf-8")
-    [logged] = re.findall(r"\n- Defender logs events for (.+?)\.\n", text, re.S)
-    [not_logged] = re.findall(r"\n- It has no event of its own for (.+?)\.", text, re.S)
-    assert (sorted(_names(logged)), sorted(_names(not_logged))) == (sorted(LOGGED), sorted(NOT_LOGGED))
+def test_the_pages_table_of_events():
+    rows = [
+        (category, _names(event_types), _names(name))
+        for categories, event_types, name in _table("Which events a rule searches")
+        for category in _categories(categories)
+    ]
+    assert sorted(rows) == sorted(
+        (category, event_types, [name] if name else []) for category, (_, event_types, name, _) in FILTERED.items()
+    )
+
+
+def test_the_pages_list_of_refused_categories():
+    section = DOCS_PAGE.read_text(encoding="utf-8").split("\n### Refused as a whole\n")[1].split("\n#")[0]
+    found = re.findall(r"^- \*\*(.+?):\*\* (.+?)\.$(?=\n[-\n])", section, re.S | re.M)
+    assert len(found) == section.count("\n- ") > 0
+    rows = [
+        (category, " ".join(reason.replace("`", "").split()))
+        for categories, reason in found
+        for category in _categories(categories)
+    ]
+    assert sorted(rows) == sorted(NOT_LOGGED_REASONS.items())

@@ -356,8 +356,8 @@ def test_a_correlation_of_two_products(monkeypatch: pytest.MonkeyPatch):
 
 CONDITIONS_MESSAGE = (
     "The text before the last blank line of the YARA-L query isn't exactly the conditions on the log type, the "
-    "kind of log and the event type that the backend writes for this rule, so the query can't be put in the events: "
-    "section"
+    "kind of log or event and the event type that the backend writes for this rule, so the query can't be put in the "
+    "events: section"
 )
 
 

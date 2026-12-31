@@ -5,13 +5,20 @@ and tests/test_yara_l_outcome.py. These tests show that each writer makes its ow
 caller.
 """
 
+import json
+from importlib import resources
+
 import pytest
 
 from sigma.exceptions import SigmaTransformationError
+from sigma.pipelines.secops.field_types import is_repeated
 from sigma.pipelines.secops.yara_l_sections import (
+    METADATA_FIELDS,
+    REPEATED_METADATA_FIELDS,
     are_metadata_conditions,
     event_lines,
     event_variable,
+    metadata_field,
     sections_text,
 )
 
@@ -19,6 +26,8 @@ TYPE = '$event1.metadata.event_type = "PROCESS_LAUNCH"'
 TWO_TYPES = f'{TYPE} OR $event1.metadata.event_type = "FILE_CREATION"'
 LOG = '$event1.metadata.log_type = "GITHUB"'
 KIND = '$event1.metadata.product_event_type = "smb_files"'
+NAME = 'any $event1.security_result.summary = "NamedPipeEvent"'
+TWO_NAMES = f'{NAME} OR any $event1.security_result.summary = "B_2"'
 TWO_LOGS = f'{LOG} OR $event1.metadata.log_type = "OKTA"'
 
 
@@ -46,6 +55,11 @@ def test_event_variable_rejects_anything_but_a_whole_number_of_at_least_one(n: o
         ("$event1", [TWO_LOGS, TWO_TYPES], True),
         ("$event1", [LOG, KIND], True),
         ("$event1", [LOG, KIND, TYPE], True),
+        ("$event1", [KIND.replace("smb_files", "ProcessRollup2")], True),
+        ("$event1", [NAME, TYPE], True),
+        ("$event1", [TWO_NAMES, TYPE], True),
+        ("$event1", [LOG, KIND, NAME, TYPE], True),
+        ("$event2", [NAME.replace("$event1", "$event2")], True),
         ("$event2", [LOG.replace("$event1", "$event2"), TYPE.replace("$event1", "$event2")], True),
         # The variable must be the one asked for, in every condition.
         ("$event2", [TYPE], False),
@@ -57,18 +71,29 @@ def test_event_variable_rejects_anything_but_a_whole_number_of_at_least_one(n: o
         ("$event1", ['$event1.metadata.event_type = "process_launch"'], False),
         ("$event1", ['$event1.metadata.log_type = "GITHUB" nocase'], False),
         ("$event1", ['$event1.metadata.log_type = "github"'], False),
-        ("$event1", ['$event1.metadata.product_event_type = "DNS"'], False),
+        ("$event1", ['$event1.metadata.product_event_type = "D-NS"'], False),
         ("$event1", [KIND + " nocase"], False),
         ("$event1", [""], False),
-        # One condition is about one field, and only about these three.
+        # One condition is about one field, and only about these fields.
         ("$event1", [f"{LOG} OR {TYPE}"], False),
         ("$event1", ['$event1.metadata.product_name = "GITHUB"'], False),
         ("$event1", ['$event1.metadataxlog_type = "GITHUB"'], False),
+        # A field that can hold several values must have "any", and no other field may.
+        ("$event1", [NAME.removeprefix("any ")], False),
+        ("$event1", [NAME.replace("any ", "all ", 1)], False),
+        ("$event1", [TWO_NAMES.removeprefix("any ")], False),
+        ("$event1", [TWO_NAMES.replace("OR any ", "OR ")], False),
+        *(("$event1", [f"any {text}"], False) for text in (LOG, KIND, TYPE)),
+        ("$event1", [NAME.replace("$event1", "$event2")], False),
+        ("$event1", [NAME.replace("NamedPipeEvent", "Named Pipe")], False),
+        ("$event1", [NAME.replace("NamedPipeEvent", 'a" OR "b')], False),
         # The log type comes first, then the kind of log, and each condition only once.
         ("$event1", [KIND, LOG], False),
         ("$event1", [LOG, TYPE, KIND], False),
         ("$event1", [LOG, KIND, KIND], False),
         ("$event1", [TYPE, LOG], False),
+        ("$event1", [TYPE, NAME], False),
+        ("$event1", [NAME, NAME], False),
         ("$event1", [LOG, LOG], False),
         ("$event1", [TYPE, TYPE], False),
         ("$event1", [LOG, TYPE, TYPE], False),
@@ -76,6 +101,19 @@ def test_event_variable_rejects_anything_but_a_whole_number_of_at_least_one(n: o
 )
 def test_are_metadata_conditions(variable: str, conditions: list[str], expected: bool):
     assert are_metadata_conditions(variable, conditions) is expected
+
+
+def test_which_metadata_fields_can_hold_several_values():
+    schema = json.loads(
+        resources.files("sigma.pipelines.secops").joinpath("udm_field_schema.json").read_text(encoding="utf-8")
+    )
+    assert {field for field in METADATA_FIELDS if is_repeated(field, schema)} == REPEATED_METADATA_FIELDS
+    assert [metadata_field("$event1", field) for field in METADATA_FIELDS] == [
+        "$event1.metadata.log_type",
+        "$event1.metadata.product_event_type",
+        "any $event1.security_result.summary",
+        "$event1.metadata.event_type",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -88,6 +126,8 @@ def test_are_metadata_conditions(variable: str, conditions: list[str], expected:
         ([TWO_TYPES], True, [f"({TWO_TYPES})", "a = 1"]),
         ([LOG], True, [LOG, "a = 1"]),
         ([TWO_LOGS, TYPE], True, [f"({TWO_LOGS})", TYPE, "a = 1"]),
+        ([NAME, TYPE], True, [NAME, TYPE, "a = 1"]),
+        ([TWO_NAMES, TYPE], True, [f"({TWO_NAMES})", TYPE, "a = 1"]),
         ([LOG, TWO_TYPES], False, [LOG, f"({TWO_TYPES})", "(a = 1)"]),
     ],
 )

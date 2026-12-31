@@ -30,7 +30,8 @@ Zeek log on [Products](products.md).
 For rules with `product: windows` and `service: sysmon`, and for more rules with the `secops_sysmon` pipeline, some
 fields are mapped before the groups are used, to where Google's parser for Sysmon stores them. [Sysmon](sysmon.md) lists
 them. The [`secops_defender` pipeline](edr-pipelines.md) does the same for the events of Microsoft Defender for
-Endpoint. Everything below is about the fields that are left.
+Endpoint, and also chooses their event types, which doesn't change the groups. Everything below is about the fields that
+are left.
 
 When several EventIDs have different groups, the groups are merged. Where two groups map the same Sigma field
 differently, the first of `file`, `network`, `process`, `registry`, `common` and `authentication` wins. That is the

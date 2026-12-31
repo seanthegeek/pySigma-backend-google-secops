@@ -86,10 +86,13 @@ can't work around them.
   an unmapped name as written.
 - **With the [`secops_defender` pipeline](edr-pipelines.md#refused-in-a-condition), many fields can't be used in a
   condition**, such as `TargetObject` and `Details` in registry rules, `User`, `Initiated` and `QueryName`. Microsoft
-  Defender for Endpoint doesn't log them, or its events hold them in another form or in two fields. `Image` in a
-  `process_creation` rule can be used in a condition, but [can't be compared with another field, and a correlation rule
-  can't group by it or count its values](edr-pipelines.md#stored-elsewhere). None of the
-  pipeline's mappings has been checked on real events.
+  Defender for Endpoint doesn't log them, or its events hold them in another form or in two fields. Rules in the
+  categories `raw_access_thread`, `process_tampering` and `file_executable_detected` are
+  [refused as a whole](edr-pipelines.md#refused-as-a-whole), because Defender has no such event. `Image` in a
+  `process_creation` rule can be used in a condition, but it can't be compared with another field, and a correlation
+  rule can't group by it or count its values, because it is
+  [in either of two fields](edr-pipelines.md#stored-elsewhere). None of the pipeline's mappings has been
+  checked on real events.
 - **`Image` in a pipe rule needs the `secops_sysmon` pipeline to match Sysmon's events.** With `secops_udm` alone, a
   `category: pipe_created` rule has the `file` mappings, so its `Image` is `principal.process.file.full_path`. Google's
   [WINDOWS_SYSMON parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)
@@ -115,7 +118,7 @@ can't work around them.
   outside file rules and the WMI fields
   ([#236](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/236)). In rules that may be about Sysmon's
   events, the error says where Google's parser for Sysmon stores the field and, when the Sysmon mappings apply
-  already, which EventIDs to limit the rule to. See [Sysmon](sysmon.md). With `secops_udm` alone, `LogonId`,
+  already, which events to limit the rule to. See [Sysmon](sysmon.md). With `secops_udm` alone, `LogonId`,
   `LogonGuid` and `TerminalSessionId` are errors in rules that don't name Sysmon, apart from `LogonGuid` in rules with
   the `authentication` [field mappings](field-mappings.md), such as `service: security` with `EventID: 4624`.
 - **`UtcTime`, and `date` and `time` in web server rules, can't be used in a condition**, because they are the event's

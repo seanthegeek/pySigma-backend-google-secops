@@ -920,11 +920,16 @@ by AttackIQ as `pysigma-backend-secops`.
   [Sysmon](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/sysmon.md).
 - The `secops_defender` pipeline, for events recorded by Microsoft Defender for Endpoint
   ([#215](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/215)). It maps the fields that Google's
-  parser for Defender stores in other places than `secops_udm` looks in, such as `IntegrityLevel` in process
-  creations, and searches `Image` there in both fields that the parser may store it in. A field that Defender doesn't
-  log, or logs in another form than Sigma rules expect, such as `TargetObject` in registry rules, is an error that says
-  why. Use it together with `secops_udm` (`-p secops_defender -p secops_udm`), and not with `secops_sysmon`. The
-  mappings follow Google's parser page and haven't been checked on real Defender events. See
+  parser for Defender stores in other places than `secops_udm` looks in, such as `IntegrityLevel` in process creations,
+  and searches `Image` there in both fields that the parser may store it in. A field that Defender doesn't log, or logs
+  in another form than Sigma rules expect, such as `TargetObject` in registry rules, is an error that says why. The
+  pipeline searches the event types that Google's parser gives Defender's events, on every operating system. Rules in
+  the categories `create_remote_thread`, `pipe_created` and `wmi_event` also search for Defender's own name for the
+  event, such as `security_result.summary = "NamedPipeEvent"`, because the parser gives their event type to more than 20
+  kinds of event. Rules in the categories `raw_access_thread`, `process_tampering` and `file_executable_detected` are
+  errors, because Defender has no such event. A rule's own `event_types` wins over all three. Use it together with
+  `secops_udm` (`-p secops_defender -p secops_udm`), and not with `secops_sysmon`. The mappings follow Google's parser
+  page and haven't been checked on real Defender events. See
   [EDR pipelines](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/edr-pipelines.md).
 - `not` in front of a data table or reference list lookup, which a pipeline's `query_expression_placeholders` step
   writes for a `|expand` placeholder, is converted on a field that holds one value
@@ -935,8 +940,8 @@ by AttackIQ as `pysigma-backend-secops`.
   with any other text, `not` in front of a lookup is an error. See
   [Data table and reference list lookups](docs/data-tables.md).
 - The backend option `prepend_metadata`, so sigma-cli can leave out the `metadata.event_type` filter, the
-  `metadata.log_type` condition and the condition on the kind of Zeek log with `-O prepend_metadata=false`. It wins over
-  the argument of `secops_udm_pipeline()`
+  `metadata.log_type` condition and the conditions on the kind of Zeek log and on an EDR product's name for the event
+  with `-O prepend_metadata=false`. It wins over the argument of `secops_udm_pipeline()`
   ([#117](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/117),
   [#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114),
   [#129](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/129)).

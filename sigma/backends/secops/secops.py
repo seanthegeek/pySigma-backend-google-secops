@@ -424,8 +424,9 @@ class _Field:
     An _AllOf uses the bare name, because its two comparisons must be about the same value. AGENTS.md ("Repeated
     fields") lists what else does.
 
-    modified() is the only code that writes "all" or "any". A field that holds one value never gets them: in a rule
-    SecOps answers "cannot apply any/all on non-repeated fields" (#55).
+    modified() is the only code that writes "all" or "any" in a query. (metadata_field in yara_l_sections.py writes
+    "any" in a condition in front of the query.) A field that holds one value never gets them: in a rule SecOps answers
+    "cannot apply any/all on non-repeated fields" (#55).
     """
 
     name: str
@@ -882,11 +883,11 @@ class SecOpsBackend(TextQueryBackend):
       convert_condition_not and convert_condition_field_eq_val methods, so a subclass that overrides those hooks
       doesn't change how a rule is converted.
     - The one backend option is prepend_metadata (sigma-cli's -O prepend_metadata=false): False leaves the
-      metadata.log_type, metadata.product_event_type (the kind of Zeek log) and metadata.event_type conditions out,
-      True writes them. It wins over the argument of secops_udm_pipeline() and over the state an earlier pipeline
-      step set, and does nothing without that pipeline, which writes the conditions. Without it, the pipeline
-      decides. Any other keyword argument is a TypeError, so a subclass with options of its own must handle them
-      before it calls super().__init__().
+      metadata.log_type, metadata.product_event_type (the kind of Zeek log) and metadata.event_type conditions out, and
+      the one on the name an EDR product gives the event, and True writes them. It wins over the argument of
+      secops_udm_pipeline() and over the state an earlier pipeline step set, and does nothing without that pipeline,
+      which writes the conditions. Without it, the pipeline decides. Any other keyword argument is a TypeError, so a
+      subclass with options of its own must handle them before it calls super().__init__().
     """
 
     name: ClassVar[str] = "Google SecOps UDM backend"

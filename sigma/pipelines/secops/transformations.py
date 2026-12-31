@@ -36,8 +36,11 @@ from sigma.types import (
 
 from .errors import InvalidUDMFieldError
 from .event_types import (
+    _EVENT_SOURCE_ATTRIBUTE,
     EventSource,
     add_front_groups,
+    event_source_of,
+    events_of_recorder,
     field_groups_for_event_types,
     is_sysmon_rule,
     resolve_event_source,
@@ -99,8 +102,8 @@ class GroupedAliasFieldNameTransformation(FieldMappingTransformation):
 
 @dataclass
 class SetPrependMetadataTransformation(Transformation):
-    """Record in the pipeline's state whether the metadata conditions, the log types, kind of log and event types in
-    front of the query, are written.
+    """Record in the pipeline's state whether the metadata conditions, the log types, kind of log, names of events and
+    event types in front of the query, are written.
 
     The backend option prepend_metadata, which the backend hands to the pipeline as the variable
     backend_prepend_metadata, wins. Without it, a state an earlier step set stays, and otherwise prepend_metadata, the
@@ -582,12 +585,20 @@ class EnsureValidUDMFieldsTransformation(DetectionItemTransformation):
 # not a custom attribute, because pySigma puts every unknown top-level key of the rule file into `custom_attributes`
 # (and builds sets from `!!set`), so a rule could set a custom attribute of this name itself.
 _OWN_EVENT_TYPES_ATTRIBUTE = "_secops_own_event_types"
-# Name of the plain Python attribute that holds the rule's resolved `EventSource`, for the same reason.
-_EVENT_SOURCE_ATTRIBUTE = "_secops_event_source"
 # The pipeline state in which the step for Sysmon's fields (`sysmon.py`) leaves, for the check of field names, why a
 # field of Sysmon's isn't mapped in the rule. pySigma empties the state before each rule.
 SYSMON_STEP_REASONS = "secops_sysmon_unmapped_field_reasons"
 _NOT_SEEN = object()
+
+
+def own_event_types(rule: SigmaRule | SigmaCorrelationRule) -> object:
+    """The rule's own `event_types` value, or `None` for a rule that sets none.
+
+    `SetRuleEventSourceTransformation` copies it to a plain attribute the first time it sees the rule. From then on only
+    that copy counts, because the step writes the types it has chosen into the custom attribute.
+    """
+    value: object = getattr(rule, _OWN_EVENT_TYPES_ATTRIBUTE, _NOT_SEEN)
+    return rule.custom_attributes.get("event_types") if value is _NOT_SEEN else value
 
 
 def _snapshot(value: object) -> object:
@@ -619,6 +630,13 @@ class SetRuleEventSourceTransformation(PreprocessingTransformation):
     Only a missing `event_types` key, or one set to `null`, means the rule sets none. Then `resolve_event_source`
     (`event_types.py`) works out the types and field groups from the rule's log source and, for a Windows service, the
     event IDs its condition pins. Those types are checked against the enum too.
+
+    When the pipeline of an EDR product recorded the events that the rule is about (`events_of_recorder`, #215), their
+    types replace the ones from the tables, in every pass, and the field groups stay. If they also have names of the
+    product's own, the types aren't put in `event_types`, and both stay on the plain attribute, from which
+    `metadata_conditions` (postprocessing.py) writes them. `to_dict()` would save the types without the names, and
+    converting the saved rule would read them as the rule's own, which finds every other event with these types too.
+    Without them the saved rule gets both again from the same pipelines.
 
     The rule's own value is copied to a plain attribute of the rule object the first time the rule is seen, and
     every later pass checks that copy. Changing `custom_attributes["event_types"]` in code after the first conversion
@@ -660,10 +678,9 @@ class SetRuleEventSourceTransformation(PreprocessingTransformation):
         self,
         rule: SigmaRule | SigmaCorrelationRule,
     ) -> None:
-        own_value = getattr(rule, _OWN_EVENT_TYPES_ATTRIBUTE, _NOT_SEEN)
-        if own_value is _NOT_SEEN:
-            own_value = _snapshot(rule.custom_attributes.get("event_types"))
-            setattr(rule, _OWN_EVENT_TYPES_ATTRIBUTE, own_value)
+        own_value = _snapshot(own_event_types(rule))
+        setattr(rule, _OWN_EVENT_TYPES_ATTRIBUTE, own_value)
+        event_names = None
         if own_value is not None:
             event_types = self._validated_event_types(own_value)
             # The field groups come from the types themselves, the alphabetically first type's winning (#3).
@@ -675,16 +692,20 @@ class SetRuleEventSourceTransformation(PreprocessingTransformation):
                 field_groups = add_front_groups(rule, field_groups)
             setattr(rule, _EVENT_SOURCE_ATTRIBUTE, EventSource(frozenset(event_types), field_groups))
         else:
-            source = getattr(rule, _EVENT_SOURCE_ATTRIBUTE, None)
-            if not isinstance(source, EventSource):
+            source = event_source_of(rule)
+            if source is None:
                 source = resolve_event_source(rule) if isinstance(rule, SigmaRule) else EventSource(frozenset(), ())
-                setattr(rule, _EVENT_SOURCE_ATTRIBUTE, source)
+            if (events := events_of_recorder(rule)) is not None:
+                source = EventSource(events.event_types, source.field_groups, events.names)
+            setattr(rule, _EVENT_SOURCE_ATTRIBUTE, source)
             event_types = self._validated_event_types(source.event_types) if source.event_types else set()
-        if event_types:
+            event_names = source.event_names
+        if event_types and event_names is None:
             rule.custom_attributes["event_types"] = sorted(event_types)
-            self.processing_item_applied(rule)
         else:
             rule.custom_attributes.pop("event_types", None)
+        if event_types:
+            self.processing_item_applied(rule)
 
 
 class EventTypeFieldMappingTransformation(FieldMappingTransformation):

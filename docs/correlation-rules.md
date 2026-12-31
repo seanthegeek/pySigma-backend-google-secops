@@ -378,8 +378,8 @@ events together, so there an entry (and the condition's `field`) must be the sam
 ## Several base rules, meta and outcome
 
 - **Several base rules in a count or value type** share `$event1`. Their queries are joined with `OR` on one
-  `events:` line, each with its own event type, and with its own log type (and kind of log, for Zeek) when it names a
-  [product](products.md):
+  `events:` line, each with its own event type, with its own log type (and kind of log, for Zeek) when it names a
+  [product](products.md), and with the product's name for the event when an [EDR pipeline](edr-pipelines.md) adds one:
 
   ```text
   ((($event1.metadata.event_type = "USER_LOGIN") AND ($event1.metadata.product_event_type = "4625" nocase)) OR (($event1.metadata.event_type = "USER_LOGIN") AND ($event1.metadata.product_event_type = "4771" nocase)))

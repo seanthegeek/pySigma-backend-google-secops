@@ -2,8 +2,9 @@
 
 Sigma's endpoint rules, such as `category: process_creation`, don't say which product recorded the events. Google's
 parser for an endpoint detection and response (EDR) product stores some fields in other UDM fields than the ones the
-`secops_udm` pipeline uses. An EDR pipeline maps those fields to where that parser stores them, and refuses the ones a
-query can't find ([#215](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/215)).
+`secops_udm` pipeline uses, and gives some events another event type. An EDR pipeline maps those fields to where that
+parser stores them, searches the event types it uses, and refuses what a query can't find
+([#215](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/215)).
 
 | Product | Pipeline |
 | --- | --- |
@@ -34,6 +35,13 @@ backend = SecOpsBackend(secops_defender_pipeline() + secops_udm_pipeline())
 - **It changes only rules that don't say what recorded the events:** rules with one of the categories listed for the
   product, without a `service`, and without a [product](products.md) such as `github`. The operating system doesn't
   matter.
+- **A rule's own [`event_types`](event-types.md#how-the-filter-is-chosen) key wins.** The query then searches only those
+  types, without a condition on the product's name for the event, and the rule isn't refused because of its category.
+  Its fields are still mapped or refused as below.
+- **`prepend_metadata=False` leaves out** the event types and the product's name for the event.
+- **Convert a saved rule with the same pipelines.** After a conversion, pySigma's `to_dict()` saves a rule with its new
+  field names. Its event types are saved too, unless the query also has the product's name for the event. Then neither
+  is saved, and only the same EDR pipeline adds both again.
 - Each thread needs its own backend and its own pipelines.
 
 ## Microsoft Defender for Endpoint
@@ -42,14 +50,52 @@ These mappings follow Google's
 [MICROSOFT_DEFENDER_ENDPOINT parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/microsoft-defender-endpoint),
 as last updated on 2026-12-24. **They haven't been checked on real events.**
 
-- Defender logs events for `process_creation`, `file_event`, `file_change`, `file_rename`, `file_delete`, `file_access`,
-  `create_stream_hash`, `registry_event`, `registry_add`, `registry_set`, `registry_delete`, `network_connection`,
-  `dns_query`, `image_load`, `driver_load`, `pipe_created`, `create_remote_thread`, `process_access` and `wmi_event`.
-- It has no event of its own for `raw_access_thread`, `process_tampering` and `file_executable_detected`. The fields of
-  those rules that the second table lists are refused.
-
-In the tables, "all" means the categories for which Defender logs events. A field that isn't listed is mapped as
+In the tables of fields, "all" means every category in the next two sections. A field that isn't listed is mapped as
 `secops_udm` maps it.
+
+### Which events a rule searches
+
+The page gives each kind of Defender event a UDM event type. A rule searches these types, whatever its operating system,
+in place of the [ones that `secops_udm` picks](event-types.md).
+
+| Category | Event types | Defender's name for the event |
+| --- | --- | --- |
+| `process_creation` | `PROCESS_LAUNCH` | |
+| `file_event`, `create_stream_hash` | `FILE_CREATION` | |
+| `file_change` | `FILE_MODIFICATION` | |
+| `file_rename` | `FILE_MOVE` | |
+| `file_delete` | `FILE_DELETION` | |
+| `file_access` | `FILE_READ` | |
+| `registry_add` | `REGISTRY_CREATION` | |
+| `registry_delete` | `REGISTRY_DELETION` | |
+| `registry_set` | `REGISTRY_MODIFICATION` | |
+| `registry_event` | `REGISTRY_CREATION`, `REGISTRY_DELETION`, `REGISTRY_MODIFICATION` | |
+| `network_connection` | `NETWORK_CONNECTION` | |
+| `dns_query` | `NETWORK_DNS` | |
+| `image_load`, `driver_load` | `PROCESS_MODULE_LOAD` | |
+| `process_access` | `PROCESS_OPEN` | |
+| `create_remote_thread` | `PROCESS_UNCATEGORIZED` | `CreateRemoteThreadApiCall` |
+| `pipe_created` | `PROCESS_UNCATEGORIZED` | `NamedPipeEvent` |
+| `wmi_event` | `PROCESS_UNCATEGORIZED` | `WmiBindEventFilterToConsumer` |
+
+The page gives `PROCESS_UNCATEGORIZED` to more than 20 kinds of event. So the last three also search for Defender's own
+name for the event, which the parser stores in `security_result.summary`. For example, a `pipe_created` rule becomes:
+
+```text
+security_result.summary = "NamedPipeEvent" AND metadata.event_type = "PROCESS_UNCATEGORIZED" AND ...
+```
+
+In a YARA-L rule, that field has `any` in front of it, because it can hold several values.
+
+### Refused as a whole
+
+A rule in one of these categories is an error, whatever its fields, so sigma-cli's `-s` option skips it.
+
+- **`raw_access_thread`, `process_tampering`:** Defender logs no such event.
+- **`file_executable_detected`:** Defender has no separate event for a new program file. It logs a `FileCreated` event,
+  and Google's parser sets `target.file.file_type` to `FILE_TYPE_PE_EXE`, which a `file_event` rule can search for.
+
+To find new program files, use a `file_event` rule with `target.file.file_type: FILE_TYPE_PE_EXE`.
 
 ### Stored elsewhere
 
@@ -115,14 +161,9 @@ skips it.
 | `Contents` | `create_stream_hash` | Google's page for the Defender parser has no field of its own for it |
 | `Hash` | `create_stream_hash` | Sigma rules look for an import hash here, and Defender doesn't log one |
 | `Destination` | `wmi_event` | Google's parser for Defender stores the WMI consumer in `additional.fields["Consumer"]`, and it isn't documented whether that has the command that Sigma rules look for here |
-| `Image`, `Device` | `raw_access_thread` | Defender logs no such event |
-| `Image`, `Type` | `process_tampering` | Defender logs no such event |
-| `TargetFilename` | `file_executable_detected` | Defender has no separate event for a new program file. It logs a `FileCreated` event, and Google's parser sets `target.file.file_type` to `FILE_TYPE_PE_EXE` |
 
 - **To search one of these anyway,** write the UDM field in the rule, with the value as Defender logs it, or map the
   Sigma field in a [pipeline of your own](custom-pipelines.md) that runs first.
-- **To find new program files,** use a `file_event` rule with `target.file.file_type: FILE_TYPE_PE_EXE` in place of a
-  `file_executable_detected` rule.
 - **Outside a condition they aren't refused.** In a rule's `fields`, and in the `group-by`, aliases and `field` of a
   [correlation rule](correlation-rules.md), they become what `secops_udm` maps them to, if anything. So `User` there is
   only the name, without the domain.
@@ -131,9 +172,12 @@ skips it.
 
 - **The parser may add the file name to a path.** When Defender's folder doesn't include the file name, the page joins
   the two with `/` or `\`. So a condition on the end of a path, such as `|endswith: '\cmd.exe'`, can miss an event.
-- **`create_remote_thread` and `wmi_event` rules for Windows find nothing by default.** `secops_udm` limits them to the
-  [event types](event-types.md) of Sysmon's events, and the page gives Defender's the type `PROCESS_UNCATEGORIZED`. In a
-  `create_remote_thread` rule, add `event_types: PROCESS_UNCATEGORIZED`.
+- **A `file_change` rule finds every modified file.** The page gives `FileModified` events the same type as the ones
+  about a changed timestamp (`FileTimestampModificationEvent`).
+- **`image_load` and `driver_load` rules search each other's events too,** because both have the type
+  `PROCESS_MODULE_LOAD`.
+- **`wmi_event` rules find only events that bind a filter to a consumer.** Sysmon also logs a new filter and a new
+  consumer.
 - **`process_access` rules on `TargetImage` can miss events.** The page puts the path in `target.file.full_path` for the
   opened processes in Defender's process table (`DeviceProcessEvents`).
 - **`dns_query` rules don't search `DnsConnectionInspected` events.** The page gives them the type

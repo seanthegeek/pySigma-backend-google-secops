@@ -308,9 +308,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `repeated`, which `_is_repeated` sets in both formats when `is_repeated()` finds the UDM field in the schema, and
     `in_search`, which `_in_search` sets for a name without `$event1.`. Both are decided from the condition's field
     name, before `_field_text` puts another event number in, and never from finished text. `_Field.modified` is the only
-    code that writes `all` or `any`, and only when `repeated` is true: SecOps rejects them on a field with one value. It
-    never writes `any` in a search, where each condition is tested by itself and the bare name already means that some
-    value matches. So the texts below with `any` are those of YARA-L, and a search has them without it.
+    code that writes `all` or `any` in a query (`metadata_field` writes `any` in a condition in front of it), and only
+    when `repeated` is true: SecOps rejects them on a field with one value. It never writes `any` in a search, where
+    each condition is tested by itself and the bare name already means that some value matches. So the texts below with
+    `any` are those of YARA-L, and a search has them without it.
     - Positive: `any field = "A"`, also for each comparison of an `_AnyOf` and inside a `_FunctionCall`
       (`net.ip_in_range_cidr(any field, "...")`), and for a value list `any field = /^a$|^b$/`. It is written also when
       a rule has only one condition on the field.
@@ -575,7 +576,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      that a step of the backend's or the caller's pipelines left after `secops_udm` (one left by a step added after it
      in an output format pipeline isn't covered). That is too late for the values `secops_udm` converts itself, such as
      integrity levels and hash prefixes: a step that empties part of one must come before `secops_udm`;
-  2. records whether the metadata conditions (log types, kind of log and event types) are written
+  2. records whether the metadata conditions (log types, kind of log, names of events and event types) are written
      (`SetPrependMetadataTransformation`): the backend option `prepend_metadata` if given, else a state an earlier step
      set, else the pipeline's argument. It is the only place that decides this; the postprocessing step and the
      correlation code read the state it sets;
@@ -600,7 +601,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      rule for a kind of Zeek log in `PRODUCT_SOURCES` gets no types, whatever its category (#129). A rule whose log
      source is in `PRODUCT_SOURCES` gets that product's group in front of all of these (`add_product_group`, #127). The
      step stores the types in the rule's `event_types` custom attribute as a sorted list, and removes it when there are
-     none (#189). `to_dict()` saves it, and converting the saved rule reads it as the rule's own value: a filter that
+     none (#189). When the pipeline of an EDR product recorded which of its events the rule is about
+     (`events_of_recorder`, see `edr.py` below, #215), their types replace those of the log source, and the groups stay.
+     `to_dict()` saves the attribute, and converting the saved rule reads it as the rule's own value: a filter that
      came from event IDs would otherwise be lost, because the field mappings have renamed `EventID` by then;
   4. for a rule with the `registry` field group, replaces the values of Sysmon's `EventType` field (`SetValue`,
      `CreateKey` and so on) with UDM event types, because the registry field mappings map `EventType` to
@@ -691,7 +694,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
 
   When `prepend_metadata` is true (the default), a postprocessing step adds the metadata conditions in front of each
   query, joined to it with AND: first `metadata.log_type = ...` when the rule's log source is in `PRODUCT_SOURCES`
-  (#114), then `metadata.product_event_type = ...` when that row names a kind of log (Zeek's do, #129), then
+  (#114), then `metadata.product_event_type = ...` when that row names a kind of log (Zeek's do, #129), then the
+  condition on the product's own name for the event that the pipeline of an EDR product chose (#215), then
   `metadata.event_type = ...` when it has event types, as in
   `metadata.event_type = "PROCESS_LAUNCH" AND <query>`. Several names in one condition are joined with OR in
   parentheses, and the query is put in parentheses unless the backend recorded that its text has no OR outside them
@@ -705,7 +709,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     type and recorded hash algorithm, and `StarToExistsTransformation`, which replaces `*` alone with `|exists: true`;
   - `postprocessing.py`: the metadata conditions in front of the query, which only `metadata_conditions` writes, for
     ordinary rules in both formats and for the base rules of a correlation rule. It reads the log types and the kind
-    of log from the rule's log source each time and stores nothing on the rule. Also the YARA-L rule: the rule name
+    of log from the rule's log source each time, and the names of events from the rule's `EventSource`, and stores
+    nothing on the rule. Also the YARA-L rule: the rule name
     built by `_rule_name`, the `meta:` block, each line written by `_meta_line`, and the sections after it, laid out by
     `yara_l_sections.py`. `_grouped_predicates` splits the metadata conditions from the query, rejecting any text in
     front of the query that isn't exactly what `metadata_conditions` writes for this rule, and hands both to
@@ -769,7 +774,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     and so does every query when the steps run without this backend. `event_lines` and
     `alternatives_line` reject an empty query, one with a line break, and conditions that `are_metadata_conditions`
     doesn't accept: at most one on each field of `METADATA_FIELDS`, in that order, with names that fit the field's
-    pattern in `METADATA_NAMES`. The `$event1.` prefix inside the
+    pattern in `METADATA_NAMES`. `metadata_field` writes the field, with `any` in front of those in
+    `REPEATED_METADATA_FIELDS` (`security_result.summary`) and of no other. The `$event1.` prefix inside the
     query isn't written here: it comes from the yara_l pipeline (`PrependEventVariableTransformation`, and
     `PrependMetadataPostprocessingTransformation` for the metadata conditions), and `EVENT_VARIABLE_PREFIX` in
     `field_types.py` holds the same text. `MAX_RULE_CHARACTERS` is the longest rule SecOps accepts, which the backend
@@ -820,10 +826,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   - `edr.py`: the pipelines of endpoint detection and response (EDR) products (#215), so far
     `secops_defender_pipeline()` for Microsoft Defender for Endpoint. One step (`EdrFieldMappingTransformation`) does
     the work for every product. Each product has one table (`EdrProduct`), which has only what differs from
-    `secops_udm`: `stored`, the fields that Google's page for its parser stores elsewhere, and `refused`, those that a
-    condition can't use, with the reason. Each row names the Sigma categories it is about and has the quote it rests on
-    in a comment, or says that the page has none. The step builds its mapping for each rule from the rows for the rule's
-    category, and changes nothing when it runs a second time.
+    `secops_udm`: `stored`, the fields that Google's page for its parser stores elsewhere, `refused`, those that a
+    condition can't use, with the reason, `events`, the UDM event types of the product's events, and `not_logged`, the
+    categories for which it has no event, whose rules are refused as a whole. Each row names the Sigma categories it is
+    about and has the quote it rests on in a comment, or says that the page has none. The step builds its mapping for
+    each rule from the rows for the rule's category, and changes nothing when it runs a second time.
     - `IsEndpointRuleCondition` accepts a rule with one of the table's categories that doesn't say what recorded the
       events: `names_recorder` (`event_types.py`) is true for a rule with any `service`, or with a product in
       `PRODUCT_SOURCES`.
@@ -836,7 +843,18 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       compares random conditions on it with the queries.
     - A refused field is an error only in a condition, compared fields (`|fieldref`) included. In a rule's `fields` and
       in a correlation rule it gets the name `secops_udm` gives it.
-    - A pipeline changes no event type filter and adds no log type condition.
+    - Each category has one row in `events` or in `not_logged`. A row in `events` also has the product's own names of
+      the events (`names`) when the page gives their type to many others too, and `event_name_field` is the UDM field
+      that has those names: `metadata.product_event_type`, or `security_result.summary` for Defender.
+    - The step only records the choice, as a `RecordedEvents` in a plain attribute of the rule
+      (`record_events_of_recorder`, `event_types.py`). `SetRuleEventSourceTransformation` puts it in the rule's
+      `EventSource`, and `metadata_conditions` writes it. So `prepend_metadata=False` leaves out the names too.
+    - A rule with its own `event_types` (`own_event_types`, `transformations.py`) gets no types, no names and no refusal
+      of its category. Its fields are still mapped and refused.
+    - Types that have names aren't put in the rule's `event_types` custom attribute, because `to_dict()` would save them
+      without the names, and converting the saved rule would then find every event of the type. The same pipelines find
+      both again. A saved rule that is converted without the EDR pipeline gets the types `secops_udm` picks.
+    - A pipeline adds no log type condition.
     - `tests/test_edr_pipelines.py` has its own list of the rows, so change both, and compares the tables on
       `docs/edr-pipelines.md` with the code.
   - `firewall.py`: what `action` and `blocked` mean in a `category: firewall` rule that names no product with mappings
@@ -904,6 +922,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     filter decision never removes field mappings; `tests/test_event_sources_1_0_0.py` enforces that. The docstring is
     the only place that lists them: point to it rather than copy the list. A rule's own top-level
     `event_types` value replaces both; `SetRuleEventSourceTransformation` in `transformations.py` handles that value.
+    The pipeline of an EDR product replaces only the types (`RecordedEvents`, #215).
     A [registry rename](docs/field-mappings.md#registry-renames) rule gets `registry_rename` in front,
     an [image load](docs/field-mappings.md#image-loads) rule `image_load` (#109), a
     [process creation](docs/field-mappings.md#process-creation) rule `process_creation` (#108), a
@@ -1760,8 +1779,11 @@ These rules come from bugs that reviews found in this package.
   tables, must be a name from the UDM `metadata.event_type` enum (`SetRuleEventSourceTransformation`), and
   `PrependMetadataPostprocessingTransformation` checks each name against `[A-Z0-9_]+` again before writing it.
 - **Log types:** a rule's `product` and `service` only choose a row of `PRODUCT_SOURCES`, and never reach the query. The
-  names in the row get the same `[A-Z0-9_]+` check, and the kind of log in a Zeek row is checked against `[a-z0-9_]+`
-  (`METADATA_NAMES`).
+  names in the row get the same `[A-Z0-9_]+` check, and the kind of log in a Zeek row is checked against
+  `[A-Za-z0-9_]+` (`METADATA_NAMES`).
+- **Names of events:** a rule's `category` only chooses a row of an EDR product's table (`edr.py`), and never reaches
+  the query. The names in the row are checked against `[A-Za-z0-9_]+` (`METADATA_NAMES`). The choice is kept in plain
+  attributes of the rule, which a rule file can't set.
 - **Reading the metadata conditions again:** the YARA-L step gets the conditions and the query as one text, with a blank
   line after each condition. It compares the text in front of the query with the conditions `metadata_conditions` writes
   for the rule, so text of a rule can't pass as a condition, and a value can't hold a blank line (`LINE_BREAK_CHARS`).

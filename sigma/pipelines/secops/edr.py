@@ -3,14 +3,17 @@
 
 Sigma's endpoint rules, such as `category: process_creation`, don't say which product recorded the events, so the user
 says so by adding that product's pipeline in front of `secops_udm`. Each product has one table (`EdrProduct`), which
-holds only the fields that differ: those that Google's page for its parser stores elsewhere, and those that a condition
-can't use, with the reason. One step (`EdrFieldMappingTransformation`) does the work for every table.
+holds only what differs: the fields that Google's page for its parser stores elsewhere, those that a condition can't
+use, with the reason, the UDM event types of the product's events, and the categories for which it has no event. One
+step (`EdrFieldMappingTransformation`) does the work for every table.
 
 A parser may store one field in either of two UDM fields, depending on the event. A condition on such a field searches
 both (`StoredField.or_udm`).
 
-A pipeline changes no event type filter and adds no condition on the log type. Running its step again changes nothing,
-because no table has a row for a UDM field.
+The event types replace the ones `secops_udm` gives a rule, and where they have other events too, the rule also gets a
+condition on the product's own name for the event. `secops_udm` writes both. A rule with its own `event_types` gets
+neither. A pipeline adds no condition on the log type. Running its step again changes nothing, because no table has a
+row for a UDM field.
 """
 
 import dataclasses
@@ -27,8 +30,8 @@ from sigma.processing.transformations import FieldMappingTransformation
 from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaRule
 from sigma.types import SigmaExists, SigmaExpansion, SigmaFieldReference, SigmaNull, SigmaString, SigmaType
 
-from .event_types import names_recorder
-from .transformations import _without_empty_text
+from .event_types import EventNameField, EventNames, RecordedEvents, names_recorder, record_events_of_recorder
+from .transformations import _without_empty_text, own_event_types
 
 
 @dataclass(frozen=True)
@@ -56,14 +59,43 @@ class RefusedFields:
 
 
 @dataclass(frozen=True)
+class LoggedEvents:
+    """The events the product logs for these Sigma categories.
+
+    `event_types` are the UDM event types that Google's page gives them. When the page gives a type to many other events
+    too, `names` has the product's own names of the events, and a rule also searches for those.
+    """
+
+    categories: frozenset[str]
+    event_types: frozenset[str]
+    names: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class NotLogged:
+    """Sigma categories for which the product has no event of its own, so their rules are refused, and why. The reason
+    is the end of an error message."""
+
+    categories: frozenset[str]
+    reason: str
+
+
+@dataclass(frozen=True)
 class EdrProduct:
-    """What is different about one product. `categories` are the Sigma categories its pipeline applies to. A field has
-    at most one row for each category."""
+    """What is different about one product.
+
+    `categories` are the Sigma categories its pipeline applies to. Each has one row in `events` or in `not_logged`. A
+    field has at most one row for each category. `event_name_field` is the UDM field that has the product's own name of
+    an event.
+    """
 
     name: str
     categories: frozenset[str]
     stored: tuple[StoredField, ...]
     refused: tuple[RefusedFields, ...]
+    events: tuple[LoggedEvents, ...]
+    not_logged: tuple[NotLogged, ...] = ()
+    event_name_field: EventNameField = "metadata.product_event_type"
 
 
 def _in(*categories: str) -> frozenset[str]:
@@ -108,7 +140,8 @@ _LOGGED = _in(
     "wmi_event",
 )
 _NOT_LOGGED = _in("raw_access_thread", "process_tampering", "file_executable_detected")
-_NOT_A_NEW_PROCESS = _LOGGED - {"process_creation"}
+_ALL = _LOGGED | _NOT_LOGGED
+_NOT_A_NEW_PROCESS = _ALL - {"process_creation"}
 _REGISTRY = _in("registry_event", "registry_add", "registry_set", "registry_delete")
 
 _PRINCIPAL_USER = (
@@ -126,11 +159,10 @@ _ACTING_PROCESS_ID = (
     "Defender doesn't log Sysmon's GUID. Google's parser stores Defender's own ID of the process in "
     'additional.fields["InitiatingProcessUniqueId"]'
 )
-_NO_EVENT = "Defender logs no such event"
 
 DEFENDER = EdrProduct(
     name="Microsoft Defender for Endpoint",
-    categories=_LOGGED | _NOT_LOGGED,
+    categories=_ALL,
     stored=(
         # DeviceProcessEvents: "properties.FolderPath | target.file.full_path | If the properties.FolderPath log field
         # value matches the regular expression pattern the properties.FileName log field value, then the
@@ -228,7 +260,7 @@ DEFENDER = EdrProduct(
         RefusedFields(
             ("Provider_Name",),
             "Defender's events don't come from a Windows event provider",
-            _LOGGED,
+            _ALL,
         ),
         # "Common Fields for UDM Event Model": "category | metadata.product_event_type |", such as
         # AdvancedHunting-DeviceEvents, and "properties.ActionType | security_result.summary |".
@@ -236,10 +268,10 @@ DEFENDER = EdrProduct(
             ("EventID",),
             "Defender's events have no event ID. Google's parser stores the kind of event, such as FileCreated, in "
             "security_result.summary",
-            _LOGGED,
+            _ALL,
         ),
         # No page has an import hash.
-        RefusedFields(("imphash", "Imphash"), "Defender doesn't log import hashes", _LOGGED),
+        RefusedFields(("imphash", "Imphash"), "Defender doesn't log import hashes", _ALL),
         # All tables: "properties.InitiatingProcessParentFileName | principal.process.parent_process.file.names |".
         # Microsoft: "Name of the parent process that spawned the process responsible for the event", and for
         # DeviceEvents "Name or full path". In a process creation the acting process is the parent, whose path and
@@ -358,17 +390,72 @@ DEFENDER = EdrProduct(
             "documented whether that has the command that Sigma rules look for here",
             _in("wmi_event"),
         ),
-        RefusedFields(("Image", "Device"), _NO_EVENT, _in("raw_access_thread")),
-        RefusedFields(("Image", "Type"), _NO_EVENT, _in("process_tampering")),
-        # DeviceFileEvents: "If the properties.ActionType log field value is equal to FileCreated, then the
-        # metadata.event_type UDM field is set to FILE_CREATION." and "properties.AdditionalFields.FileType |
-        # target.file.file_type | If the properties.AdditionalFields.FileType log field value is equal to
-        # PortableExecutable, then the target.file.file_type UDM field is set to FILE_TYPE_PE_EXE."
-        RefusedFields(
-            ("TargetFilename",),
-            "Defender has no separate event for a new program file. It logs a FileCreated event, and Google's parser "
-            "sets target.file.file_type to FILE_TYPE_PE_EXE",
+    ),
+    # "Common Fields for UDM Event Model": "properties.ActionType | security_result.summary |".
+    event_name_field="security_result.summary",
+    # DeviceEvents has its types in a table of its own, "DeviceEvents Event Identifier to Event Type", quoted here as
+    # "Event Identifier | Event Type". The page also has a table of the types that changed, "UDM Mapping Delta", and the
+    # types here are the new ones.
+    events=(
+        # DeviceProcessEvents: "properties.ActionType | metadata.event_type | If the properties.ActionType log field
+        # value matches the regular expression pattern (?i)ProcessCreated, then the metadata.event_type UDM field is set
+        # to PROCESS_LAUNCH. [...]" DeviceEvents: "ProcessCreatedUsingWmiQuery | PROCESS_LAUNCH".
+        LoggedEvents(_in("process_creation"), _in("PROCESS_LAUNCH")),
+        # DeviceFileEvents: "properties.ActionType | metadata.event_type | If the properties.ActionType log field value
+        # is equal to FileCreated, then the metadata.event_type UDM field is set to FILE_CREATION. Otherwise, if the
+        # properties.ActionType log field value is equal to FileDeleted, then the metadata.event_type UDM field is set
+        # to FILE_DELETION. Otherwise, if the properties.ActionType log field value is equal to FileModified, then the
+        # metadata.event_type UDM field is set to FILE_MODIFICATION. Otherwise, if the properties.ActionType log field
+        # value is equal to FileRenamed, then the metadata.event_type UDM field is set to FILE_MOVE."
+        LoggedEvents(_in("file_event"), _in("FILE_CREATION")),
+        LoggedEvents(_in("file_delete"), _in("FILE_DELETION")),
+        LoggedEvents(_in("file_rename"), _in("FILE_MOVE")),
+        # The page has the name of a stream among the fields of DeviceFileEvents, but doesn't say which events have it.
+        # Sigma's category is about the creation of a stream, so the type is that of FileCreated.
+        LoggedEvents(_in("create_stream_hash"), _in("FILE_CREATION")),
+        # DeviceEvents: "FileTimestampModificationEvent | FILE_MODIFICATION". FileModified has the same type (above).
+        LoggedEvents(_in("file_change"), _in("FILE_MODIFICATION")),
+        # DeviceEvents: "SensitiveFileRead | FILE_READ".
+        LoggedEvents(_in("file_access"), _in("FILE_READ")),
+        # DeviceRegistryEvents: "properties.ActionType | metadata.event_type | If the properties.ActionType log field
+        # value matches the regular expression pattern (?i)RegistryKeyCreated, then the metadata.event_type UDM field is
+        # set to REGISTRY_CREATION. Otherwise, [...] (?i)RegistryKeyDeleted, [...] REGISTRY_DELETION. Otherwise, [...]
+        # (?i)RegistryKeyRenamed, [...] REGISTRY_MODIFICATION. Otherwise, [...] (?i)RegistryValueDeleted, [...]
+        # REGISTRY_DELETION. Otherwise, [...] (?i)RegistryValueSet, [...] REGISTRY_MODIFICATION. Otherwise, the
+        # metadata.event_type UDM field is set to REGISTRY_UNCATEGORIZED." The page names no event with that last type.
+        LoggedEvents(_in("registry_add"), _in("REGISTRY_CREATION")),
+        LoggedEvents(_in("registry_delete"), _in("REGISTRY_DELETION")),
+        LoggedEvents(_in("registry_set"), _in("REGISTRY_MODIFICATION")),
+        LoggedEvents(_in("registry_event"), _in("REGISTRY_CREATION", "REGISTRY_DELETION", "REGISTRY_MODIFICATION")),
+        # DeviceNetworkEvents: "| metadata.event_type | The metadata.event_type UDM field is set to NETWORK_CONNECTION."
+        LoggedEvents(_in("network_connection"), _in("NETWORK_CONNECTION")),
+        # DeviceEvents: "DnsQueryRequest | NETWORK_DNS" and "DnsQueryResponse | NETWORK_DNS".
+        LoggedEvents(_in("dns_query"), _in("NETWORK_DNS")),
+        # DeviceImageLoadEvents: "properties.ActionType | metadata.event_type | If the properties.ActionType log field
+        # value is equal to ImageLoaded, then the metadata.event_type UDM field is set to PROCESS_MODULE_LOAD."
+        # DeviceEvents: "DriverLoad | PROCESS_MODULE_LOAD".
+        LoggedEvents(_in("image_load", "driver_load"), _in("PROCESS_MODULE_LOAD")),
+        # DeviceEvents: "OpenProcessApiCall | PROCESS_OPEN". DeviceProcessEvents: "[...] Otherwise, if the
+        # properties.ActionType log field value matches the regular expression pattern (?i)OpenProcess, then the
+        # metadata.event_type UDM field is set to PROCESS_OPEN."
+        LoggedEvents(_in("process_access"), _in("PROCESS_OPEN")),
+        # DeviceEvents gives PROCESS_UNCATEGORIZED to more than 20 action types.
+        # "CreateRemoteThreadApiCall | PROCESS_UNCATEGORIZED"
+        LoggedEvents(_in("create_remote_thread"), _in("PROCESS_UNCATEGORIZED"), ("CreateRemoteThreadApiCall",)),
+        # "NamedPipeEvent | PROCESS_UNCATEGORIZED"
+        LoggedEvents(_in("pipe_created"), _in("PROCESS_UNCATEGORIZED"), ("NamedPipeEvent",)),
+        # "WmiBindEventFilterToConsumer | PROCESS_UNCATEGORIZED"
+        LoggedEvents(_in("wmi_event"), _in("PROCESS_UNCATEGORIZED"), ("WmiBindEventFilterToConsumer",)),
+    ),
+    not_logged=(
+        NotLogged(_in("raw_access_thread", "process_tampering"), "Defender logs no such event"),
+        # DeviceFileEvents: FileCreated above, and "properties.AdditionalFields.FileType | target.file.file_type | If
+        # the properties.AdditionalFields.FileType log field value is equal to PortableExecutable, then the
+        # target.file.file_type UDM field is set to FILE_TYPE_PE_EXE."
+        NotLogged(
             _in("file_executable_detected"),
+            "Defender has no separate event for a new program file. It logs a FileCreated event, and Google's parser "
+            "sets target.file.file_type to FILE_TYPE_PE_EXE, which a file_event rule can search for",
         ),
     ),
 )
@@ -435,10 +522,13 @@ def _in_either_field(item: SigmaDetectionItem, fields: Iterable[str]) -> SigmaDe
 
 
 class EdrFieldMappingTransformation(FieldMappingTransformation):
-    """Maps the fields that a product's parser stores elsewhere, and refuses conditions on those in `refused`.
+    """Maps the fields that a product's parser stores elsewhere, refuses conditions on those in `refused`, and records
+    which of the product's events a rule is about.
 
-    Both are chosen for each rule by its category. The fields that `|fieldref` refers to are treated as the fields of
-    conditions are.
+    All are chosen for each rule by its category. `SetRuleEventSourceTransformation` uses the recorded events in place
+    of the event types from the log source. A rule in a category in `not_logged` is refused as a whole. A rule with its
+    own `event_types` says itself which events it is about, so nothing is recorded for it, and its category isn't
+    refused. The fields that `|fieldref` refers to are treated as the fields of conditions are.
 
     A field that is stored in either of two UDM fields is searched in both, and can't be compared with another field. In
     a rule's `fields` it becomes both names, so a correlation rule that groups by it or counts its values is an error:
@@ -459,6 +549,8 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
     def apply(self, rule: SigmaRule | SigmaCorrelationRule) -> None:
         # Only a SigmaRule gets here: IsEndpointRuleCondition is false for a correlation rule.
         self._category = (rule.logsource.category or "") if isinstance(rule, SigmaRule) else ""
+        if isinstance(rule, SigmaRule) and own_event_types(rule) is None:
+            self._choose_events(rule)
         self.mapping = {
             row.sigma: row.udm if row.or_udm is None else [row.udm, row.or_udm]
             for row in self._product.stored
@@ -471,6 +563,19 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
             for field in row.sigma
         }
         super().apply(rule)
+
+    def _choose_events(self, rule: SigmaRule) -> None:
+        for refused in self._product.not_logged:
+            if self._category in refused.categories:
+                raise SigmaFeatureNotSupportedByBackendError(
+                    f"A rule in the category {self._category} can't be converted when {self._product.name} recorded "
+                    f"the events: {refused.reason}",
+                    source=rule.source,
+                )
+        for row in self._product.events:
+            if self._category in row.categories:
+                names = EventNames(self._product.event_name_field, row.names) if row.names else None
+                record_events_of_recorder(rule, RecordedEvents(row.event_types, names))
 
     def apply_detection_item(self, detection_item: SigmaDetectionItem) -> SigmaDetection | SigmaDetectionItem | None:
         referenced = [value.field for value in detection_item.value if isinstance(value, SigmaFieldReference)]

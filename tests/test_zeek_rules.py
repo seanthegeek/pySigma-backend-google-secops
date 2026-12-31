@@ -449,7 +449,8 @@ def test_a_temporal_correlation_of_a_zeek_rule_and_another():
 
 CONDITIONS_MESSAGE = (
     "The text before the last blank line of the YARA-L query isn't exactly the conditions on the log type, the kind of "
-    "log and the event type that the backend writes for this rule, so the query can't be put in the events: section"
+    "log or event and the event type that the backend writes for this rule, so the query can't be put in the events: "
+    "section"
 )
 
 
@@ -513,7 +514,7 @@ def test_a_step_that_changes_the_kind_of_log_is_an_error_in_yara_l():
     assert str(error.value) == CONDITIONS_MESSAGE
 
 
-@pytest.mark.parametrize("name", ["DNS", 'dns" OR a = "', "dns\n", "d-n-s"])
+@pytest.mark.parametrize("name", ["d.ns", 'dns" OR a = "', "dns\n", "d-n-s"])
 def test_a_kind_of_log_that_isnt_a_plain_name_is_refused(name: str, monkeypatch: pytest.MonkeyPatch):
     source = event_types.ProductSource("zeek_dns", ("BRO_JSON",), name)
     monkeypatch.setattr(event_types, "PRODUCT_SOURCES", {("zeek", "dns"): source})
