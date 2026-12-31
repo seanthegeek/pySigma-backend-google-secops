@@ -425,7 +425,8 @@ also list conditions that convert:
 - a base rule that
   [leaves out events with a data table](data-tables.md#exclusions-on-a-field-that-can-hold-several-values) on a field
   that can hold several values, because it needs a `match:` section of its own;
-- a group-by or condition field that isn't a UDM field, is a grouped name, maps to several fields, or has a kind that
+- a group-by or condition field that isn't a UDM field, is a grouped name, maps to several fields (such as
+  `TargetObject` with the [`secops_defender` pipeline](edr-pipelines.md#registry-keys-and-values)), or has a kind that
   can't be used (a group-by field that holds true or false, a decimal number, a time or other fields; a counted field
   that isn't text or a number, or for a sum, average or median, not a number);
 - a group-by or condition field that is only a part of the URL in a proxy or web server rule, such as `cs-uri-stem`,

@@ -85,14 +85,15 @@ can't work around them.
   [processing pipeline of your own](custom-pipelines.md) that runs before `secops_udm`. A rule's `fields` list keeps
   an unmapped name as written.
 - **With the [`secops_defender` pipeline](edr-pipelines.md#refused-in-a-condition), many fields can't be used in a
-  condition**, such as `TargetObject` and `Details` in registry rules, `User`, `Initiated` and `QueryName`. Microsoft
-  Defender for Endpoint doesn't log them, or its events hold them in another form or in two fields. Rules in the
-  categories `raw_access_thread`, `process_tampering` and `file_executable_detected` are
-  [refused as a whole](edr-pipelines.md#refused-as-a-whole), because Defender has no such event. `Image` in a
-  `process_creation` rule can be used in a condition, but it can't be compared with another field, and a correlation
-  rule can't group by it or count its values, because it is
-  [in either of two fields](edr-pipelines.md#stored-elsewhere). None of the pipeline's mappings has been
-  checked on real events.
+  condition**, such as `User`, `Initiated`, `QueryName` and `ParentImage`. Microsoft Defender for Endpoint doesn't log
+  them, or its events hold them in another form or in two fields. Rules in the categories `raw_access_thread`,
+  `process_tampering` and `file_executable_detected` are [refused as a whole](edr-pipelines.md#refused-as-a-whole),
+  because Defender has no such event. `Image` in a `process_creation` rule can be used in a condition, but it can't be
+  compared with another field, and a correlation rule can't group by it or count its values, because it is
+  [in either of two fields](edr-pipelines.md#stored-elsewhere). The same is true of `TargetObject` and `NewName` in
+  [registry rules](edr-pipelines.md#registry-keys-and-values), whose path is split between two fields, and some values
+  of `Details`, such as `Binary Data` or a part of a number, [can't be converted](edr-pipelines.md#registry-data). None
+  of the pipeline's mappings has been checked on real events.
 - **`Image` in a pipe rule needs the `secops_sysmon` pipeline to match Sysmon's events.** With `secops_udm` alone, a
   `category: pipe_created` rule has the `file` mappings, so its `Image` is `principal.process.file.full_path`. Google's
   [WINDOWS_SYSMON parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)

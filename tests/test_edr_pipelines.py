@@ -63,7 +63,7 @@ ACTING = "principal.process.file.full_path"
 ACTING_COMMAND = "principal.process.command_line"
 
 # The categories whose events Defender logs, and those for which it has no event of its own.
-REGISTRY = ["registry_event", "registry_add", "registry_set", "registry_delete"]
+REGISTRY = ["registry_event", "registry_add", "registry_set", "registry_delete", "registry_rename"]
 NOT_A_NEW_PROCESS = [
     "file_event",
     "file_change",
@@ -261,6 +261,7 @@ FILTERED: dict[str, tuple[dict[str, str], list[str], str | None, str]] = {
     "registry_add": ({"Image": "a"}, ["REGISTRY_CREATION"], None, f'{{e}}{ACTING} = "a" nocase'),
     "registry_set": ({"Image": "a"}, ["REGISTRY_MODIFICATION"], None, f'{{e}}{ACTING} = "a" nocase'),
     "registry_delete": ({"Image": "a"}, ["REGISTRY_DELETION"], None, f'{{e}}{ACTING} = "a" nocase'),
+    "registry_rename": ({"Image": "a"}, ["REGISTRY_MODIFICATION"], None, f'{{e}}{ACTING} = "a" nocase'),
     "network_connection": ({"DestinationHostname": "a"}, ["NETWORK_CONNECTION"], None, '{e}target.url = "a" nocase'),
     "dns_query": ({"record_type": "A"}, ["NETWORK_DNS"], None, "{any}{e}network.dns.questions.type = 1"),
     "image_load": ({"Image": "a"}, ["PROCESS_MODULE_LOAD"], None, f'{{e}}{ACTING} = "a" nocase'),
@@ -879,18 +880,6 @@ REFUSED: list[tuple[list[str], list[str], str]] = [
         "Defender doesn't log the command line of the parent process for these events",
     ),
     (
-        ["TargetObject", "NewName"],
-        REGISTRY,
-        "Google's parser for Defender stores the key in target.registry.registry_key and the name of the value in "
-        "target.registry.registry_value_name, and Defender writes HKEY_LOCAL_MACHINE where Sigma rules have HKLM",
-    ),
-    (
-        ["Details"],
-        REGISTRY,
-        "Defender logs a number as 1, where Sigma rules have DWORD (0x00000001). Google's parser stores the data in "
-        "target.registry.registry_value_data",
-    ),
-    (
         ["Initiated"],
         ["network_connection"],
         "Google's page for the Defender parser gives a direction only for some connection events, and not for "
@@ -1088,7 +1077,6 @@ ALL_FIELDS = {field: "Low" for _, field, _ in STORED + REFUSED_ROWS}
         # No category, or one that isn't in the table.
         {"product": "windows"},
         {"service": "sysmon", "product": "windows"},
-        {"category": "registry_rename", "product": "windows"},
         {"category": "process_termination", "product": "windows"},
         {"category": "ps_script", "product": "windows"},
         {"category": "proxy"},

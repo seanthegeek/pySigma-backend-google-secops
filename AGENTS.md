@@ -408,8 +408,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       settings that is an AND, such as `|all` gives (`convert_and_as_in` is false); parts that aren't all conditions on
       one and the same field; or a value that isn't a string or a number, such as `null`, a `|re` pattern, a `|cidr`
       value, `|exists` (which `*` alone is by then, see `output_format_processing_pipeline` below), an expansion, a
-      `UrlPattern` (`web.py`) or a query expression. Strings with other wildcards are allowed
-      (`in_expressions_allow_wildcards`);
+      `UrlPattern` (`web.py`), a `RegistryPath` (`registry.py`) or a query expression. Strings with other wildcards are
+      allowed (`in_expressions_allow_wildcards`);
     - a value is a timestamp part, which is then rejected;
     - some values are `|cased` and some aren't, a number counting as not cased (#29). One regular expression has one
       case rule, so each value keeps its own by itself. Inline `(?i:...)` groups aren't used, because no tenant check
@@ -434,8 +434,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       values, checked in that order for the condition's own field and then for the other. A typed writer refuses a field
       reference on its field before that, with its own error. A grouped alias is refused before `_field_written` turns
       to its members.
-    - Refused before those checks, by the pipeline: a field that is only a part of the URL in a proxy or web server rule
-      (`web.py`, #228, #229), on either side.
+    - Refused before those checks, by the pipeline, on either side: a field that is only a part of the URL in a proxy or
+      web server rule (`web.py`, #228, #229), and with an EDR pipeline a field that its table refuses or that stands for
+      two UDM fields (`edr.py`, #215).
     - Refused after those checks: two names for one UDM field (the maintainer's decision). In a `process_creation`
       rule, `ParentImage|fieldref: ParentProcessImage` would compare `principal.process.file.full_path` with itself,
       which finds every event where the field is set. `User|fieldref: User` is refused too, because the backend sees
@@ -555,6 +556,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   Another is `User` in Sysmon's events: Google's parser stores the two parts of `DOMAIN\name` in two fields, so a
   condition on it is split between them (#109). Another is `Image` in process creation rules with `secops_defender`:
   Google's parser stores it in one of two fields, depending on the event, so a condition on it searches both (#215).
+  Another is `TargetObject` and `NewName` in registry rules with `secops_defender`: Google's parser stores the key and
+  the name of the value in two fields, so a condition searches the two joined (`registry.py`, #215).
   Another is `action` in firewall rules: a word that `firewall.py` knows is searched as a name in
   `security_result.action`, and any other text or number in `security_result.action_details` (#210). The last is
   `dns.header.flags`: UDM has a field for each of the flags it accepts (#236).
@@ -587,7 +590,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      (`SetRuleEventSourceTransformation`, using `resolve_event_types` and `resolve_field_groups` in
      `event_types.py`). A registry rename rule gets the `registry_rename` group in front, which maps
      `TargetObject`, the old name, to `src.registry.registry_key` (`add_registry_rename_group`, #68, #69). Which rules
-     those are is under [Registry renames](docs/field-mappings.md#registry-renames). An image load rule gets the
+     those are is under [Registry renames](docs/field-mappings.md#registry-renames) (`is_registry_rename_rule`, which
+     `edr.py` asks too). An image load rule gets the
      `image_load` group in front of `process` (`add_image_load_group`, #109; see
      [Image loads](docs/field-mappings.md#image-loads)). A process creation rule gets the `process_creation` group in
      front of `process` (`add_process_creation_group`, #108), which maps `Description`, `Product` and `Company`, so no
@@ -827,8 +831,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `secops_defender_pipeline()` for Microsoft Defender for Endpoint. One step (`EdrFieldMappingTransformation`) does
     the work for every product. Each product has one table (`EdrProduct`), which has only what differs from
     `secops_udm`: `stored`, the fields that Google's page for its parser stores elsewhere, `refused`, those that a
-    condition can't use, with the reason, `events`, the UDM event types of the product's events, and `not_logged`, the
-    categories for which it has no event, whose rules are refused as a whole. Each row names the Sigma categories it is
+    condition can't use, with the reason, `events`, the UDM event types of the product's events, `not_logged`, the
+    categories for which it has no event, whose rules are refused as a whole, and `registry`, the fields of its registry
+    events. Each row names the Sigma categories it is
     about and has the quote it rests on in a comment, or says that the page has none. The step builds its mapping for
     each rule from the rows for the rule's category, and changes nothing when it runs a second time.
     - `IsEndpointRuleCondition` accepts a rule with one of the table's categories that doesn't say what recorded the
@@ -841,6 +846,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       code refuses the two names itself (`_checked_udm_field`). pySigma can't save a rule in which it is next to
       another condition in one selection, or some of its lists with `|all` or `|neq`. `tests/test_edr_pipelines.py`
       compares random conditions on it with the queries.
+    - `registry` (`RegistryFields`) names the fields for the path, for the old path of a rename and for the data, the
+      categories, and what differs between products: the field for numbers, and `default_is_unnamed`, for a parser that
+      stores the default value of a key with an empty name. `registry.py` reads the values. In a rule's `fields` a path
+      becomes the names of the key and the value's name, so the correlation code refuses it as it refuses `Image`. No
+      product has another field for numbers or an unnamed default value yet, only an artificial one in the tests.
     - A refused field is an error only in a condition, compared fields (`|fieldref`) included. In a rule's `fields` and
       in a correlation rule it gets the name `secops_udm` gives it.
     - Each category has one row in `events` or in `not_logged`. A row in `events` also has the product's own names of
@@ -857,6 +867,27 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     - A pipeline adds no log type condition.
     - `tests/test_edr_pipelines.py` has its own list of the rows, so change both, and compares the tables on
       `docs/edr-pipelines.md` with the code.
+  - `registry.py`: what a condition on a registry path or on registry data looks for when an EDR product's parser stores
+    the key and the name of the value in two fields (#215). `edr.py` calls it for the rules whose category is in the
+    product's `RegistryFields`. `secops_udm` and `secops_sysmon` don't use it.
+    - `PathReader` turns the values of `TargetObject` or `NewName` into `RegistryPath` values on the field of the key.
+      `SecOpsBackend._registry_condition` writes one as
+      `strings.concat(<key>, "\\", <value name>) = /.../ nocase`, and is the only code that writes `strings.concat`.
+    - The joined text ends in a backslash when the event is about a key, so the end of a pattern is `\\?$`: a backslash
+      at the end of the text doesn't count.
+    - `_ROOTS` is the only list of the spellings of a root. The rule's own spelling is looked for where the rule looks
+      for it. The others are tied to the start of the path with `^`, so `HKU\` doesn't find `CurrentUser\`. `MACHINE`
+      and `USER` are ordinary words, so they are a root only at the start of a text without a `*` in front.
+    - The plain values of a list become one pattern and the `|cased` ones another, with an anchor for each value. With
+      `|all`, each value has its own. A `|re` pattern is unchanged. A `|cased` pattern has no `nocase`, so its fixed
+      text has both cases of each letter (`[Hh][Kk]...`), except the rule's own.
+    - No text from a rule becomes pattern text here: a `RegistryPath` holds `FixedPattern` pieces from this module and
+      the rule's own `SigmaString` pieces, which only the backend writes. It has no form that a rule can be saved in, so
+      `to_dict()` raises pySigma's error for such a rule.
+    - `read_data` converts `Details`: a whole number in Sysmon's form to decimal digits, `(Empty)` to `null`, and it
+      refuses `Binary Data` and any part of a number.
+    - `tests/test_registry_rules.py` compares random paths, in every spelling and split into key and value name at each
+      place, with the queries, and the tables on `docs/edr-pipelines.md` with the code.
   - `firewall.py`: what `action` and `blocked` mean in a `category: firewall` rule that names no product with mappings
     of its own (#210 to #213). `ACTION_WORDS` and `BLOCKED_WORDS` are the only place that says which names of
     `security_result.action` a word stands for, each with what Google's pages say about it.
@@ -1464,7 +1495,7 @@ These apply to all Python code in the repository, including tests and `utils/`.
     - a rule that tests `EventID` and that the step for Sysmon's fields runs on (`is_sysmon_rule`), unless its category
       has exactly one Sysmon event (`sysmon_event_ids`), also with its own `event_types`;
     - a rule with the `registry` field mappings that tests `EventID` or `EventType` (in the category
-      `registry_rename`, only one that tests `EventType`).
+      `registry_rename`, only one that tests `EventType`). With an EDR pipeline this is true from its own step on.
 
     The backend's own errors name the rule's file.
     A plain `NotImplementedError` from someone else's pipeline step isn't translated: it propagates, like any other
@@ -1655,8 +1686,9 @@ These rules come from bugs that reviews found in this package.
   `_TIMESPAN`, `_TABLE_NAME`, `_COLUMN_NAME`, `_LITERAL`, `_ANY_VARIABLE`, the patterns in `METADATA_NAMES`, the match
   window that `match_line` checks and the metadata conditions that `_is_condition_on` builds from an event variable in
   `sigma/pipelines/secops/yara_l_sections.py`, `_PLAIN_NUMBER`, `_HEX_NUMBER`, `_HASH_PREFIX` and `_SHA512_DIGITS` in
-  `sigma/pipelines/secops/transformations.py`, and `_INTEGER_TEXT` and `_DECIMAL_TEXT` in
-  `sigma/backends/secops/secops.py`.
+  `sigma/pipelines/secops/transformations.py`, `_FIRST_PARTS`, `_CONTROL_SET_PART`, `_DWORD`, `_QWORD`,
+  `_PART_OF_A_NUMBER` and `_END_OF_A_NUMBER` in `sigma/pipelines/secops/registry.py`, and `_INTEGER_TEXT` and
+  `_DECIMAL_TEXT` in `sigma/backends/secops/secops.py`.
 - **Escaping:** the code that writes text from a rule's values into the query, all in
   `sigma/backends/secops/secops.py` unless noted (the same list is in a comment above the helpers there):
   - a string value without wildcards: `_string_literal`, a double-quoted string escaping `\` and `"`, written by
@@ -1670,6 +1702,9 @@ These rules come from bugs that reviews found in this package.
     searched for as it is written:
     `SecOpsBackend._url_condition`, through `_regex_body`, between the fixed pattern text of a `UrlPattern`
     (`sigma/pipelines/secops/web.py`), which also says what a wildcard becomes;
+  - a value on the path of a registry key and value that a product stores in two fields (#215):
+    `SecOpsBackend._registry_condition`, through `_regex_body`, between the fixed pattern text (`FixedPattern`) of a
+    `RegistryPath` (`sigma/pipelines/secops/registry.py`), or through `convert_value_re` for a `|re` pattern;
   - a `|re` pattern: `SecOpsBackend.convert_value_re`, which keeps each existing backslash pair as written and puts a
     backslash before a `"` or `/` that isn't already escaped; it rejects `\Q...\E`;
   - a value on an enum field: `SecOpsBackend._enum_condition`, which writes only names from the field's list in

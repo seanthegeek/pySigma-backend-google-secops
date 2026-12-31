@@ -920,16 +920,22 @@ def sysmon_event_ids(rule: SigmaRule) -> frozenset[str]:
     return (of_category & required or of_category) if of_category else required
 
 
-def add_registry_rename_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
-    """Put the `registry_rename` group in front of `field_groups` when they include `registry` and the rule is a
-    registry rename rule: its category is `registry_rename`, or its condition requires `EventID: 14` and no other ID,
-    or `EventType: RenameKey` and no other type, in plain values as `pinned_values` reads them (#68, #69). The first
-    group wins, so `TargetObject`, the old name of a rename, maps to `src.registry.registry_key`."""
-    if "registry" in field_groups and (
+def is_registry_rename_rule(rule: SigmaRule) -> bool:
+    """Whether a rule about the registry is only about renames: its category is `registry_rename`, or its condition
+    requires `EventID: 14` and no other ID, or `EventType: RenameKey` and no other type, in plain values as
+    `pinned_values` reads them (#68, #69). In such a rule `TargetObject` is the old name."""
+    return (
         rule.logsource.category == "registry_rename"
         or _requires_only(rule, "EventID", "14")
         or _requires_only(rule, "EventType", "renamekey", ascii_only=True)
-    ):
+    )
+
+
+def add_registry_rename_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
+    """Put the `registry_rename` group in front of `field_groups` when they include `registry` and the rule is a
+    registry rename rule (`is_registry_rename_rule`). The first group wins, so `TargetObject`, the old name of a
+    rename, maps to `src.registry.registry_key`."""
+    if "registry" in field_groups and is_registry_rename_rule(rule):
         return ("registry_rename", *field_groups)
     return field_groups
 

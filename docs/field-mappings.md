@@ -70,7 +70,8 @@ one branch of an `or` and `EventID|re: '^14$'` don't count, and neither does `Ev
 In a registry rename rule, `TargetObject` maps to `src.registry.registry_key`. The `registry_rename` group holds that
 one mapping and goes in front of the others. Every other rule with the `registry` mappings, including a `registry_event`
 rule that covers EventIDs 12, 13 and 14 together, maps `TargetObject` to `target.registry.registry_key` (see
-[Limitations](limitations.md)).
+[Limitations](limitations.md)). With an [EDR pipeline](edr-pipelines.md#registry-keys-and-values), a path is searched in
+two fields, the key and the name of the value.
 
 ## Image loads
 
@@ -141,7 +142,7 @@ Where `Image`, `TargetFilename` and `OriginalFileName` go depends on the mapping
 
 `CurrentDirectory` and `PipeName` aren't mapped by any group (see [Limitations](limitations.md)). For Sysmon's events,
 several fields are where [Sysmon](sysmon.md#what-changes) says, and for Microsoft Defender for Endpoint's, where
-[EDR pipelines](edr-pipelines.md#stored-elsewhere) says.
+[EDR pipelines](edr-pipelines.md#microsoft-defender-for-endpoint) says.
 
 ## Command lines
 

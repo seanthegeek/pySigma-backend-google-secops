@@ -4,11 +4,13 @@
 Sigma's endpoint rules, such as `category: process_creation`, don't say which product recorded the events, so the user
 says so by adding that product's pipeline in front of `secops_udm`. Each product has one table (`EdrProduct`), which
 holds only what differs: the fields that Google's page for its parser stores elsewhere, those that a condition can't
-use, with the reason, the UDM event types of the product's events, and the categories for which it has no event. One
-step (`EdrFieldMappingTransformation`) does the work for every table.
+use, with the reason, the fields of registry events, the UDM event types of the product's events, and the categories for
+which it has no event. One step (`EdrFieldMappingTransformation`) does the work for every table.
 
 A parser may store one field in either of two UDM fields, depending on the event. A condition on such a field searches
-both (`StoredField.or_udm`).
+both (`StoredField.or_udm`). The path in a registry event is in two fields at once, the key and the name of the value,
+and a condition on it searches both as one text (`RegistryFields`). `registry.py` says what such a condition looks for,
+and what one on the data of a registry value does.
 
 The event types replace the ones `secops_udm` gives a rule, and where they have other events too, the rule also gets a
 condition on the product's own name for the event. `secops_udm` writes both. A rule with its own `event_types` gets
@@ -23,15 +25,36 @@ from dataclasses import dataclass
 from sigma.conditions import ConditionAND, ConditionOR
 from sigma.correlations import SigmaCorrelationRule
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
-from sigma.modifiers import SigmaAllModifier
+from sigma.modifiers import (
+    SigmaAllModifier,
+    SigmaContainsModifier,
+    SigmaEndswithModifier,
+    SigmaModifier,
+    SigmaStartswithModifier,
+)
 from sigma.processing.conditions import RuleProcessingCondition
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import FieldMappingTransformation
 from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaRule
 from sigma.types import SigmaExists, SigmaExpansion, SigmaFieldReference, SigmaNull, SigmaString, SigmaType
 
-from .event_types import EventNameField, EventNames, RecordedEvents, names_recorder, record_events_of_recorder
+from .event_types import (
+    EventNameField,
+    EventNames,
+    RecordedEvents,
+    is_registry_rename_rule,
+    names_recorder,
+    record_events_of_recorder,
+)
+from .firewall import _asks_if_set
+from .registry import PathReader, RegistryPath, read_data
 from .transformations import _without_empty_text, own_event_types
+
+_WILDCARD_MODIFIERS: tuple[type[SigmaModifier], ...] = (
+    SigmaContainsModifier,
+    SigmaStartswithModifier,
+    SigmaEndswithModifier,
+)
 
 
 @dataclass(frozen=True)
@@ -56,6 +79,26 @@ class RefusedFields:
     sigma: tuple[str, ...]
     reason: str
     categories: frozenset[str]
+
+
+@dataclass(frozen=True)
+class RegistryFields:
+    """Where the product's parser stores what Sigma's registry rules look for, in rules of these Sigma categories.
+
+    `key` and `name` hold the path (`TargetObject`, and `NewName` after a rename), and `old_key` and `old_name` the path
+    before a rename (`TargetObject` in a rule that is only about renames). `data` holds the data of the value
+    (`Details`), and `numbers` the data when it is a number, as decimal digits. It can be the same field. With
+    `default_is_unnamed`, the default value of a key has an empty name, where Sysmon writes "(Default)".
+    """
+
+    key: str
+    name: str
+    old_key: str
+    old_name: str
+    data: str
+    numbers: str
+    categories: frozenset[str]
+    default_is_unnamed: bool = False
 
 
 @dataclass(frozen=True)
@@ -96,6 +139,7 @@ class EdrProduct:
     events: tuple[LoggedEvents, ...]
     not_logged: tuple[NotLogged, ...] = ()
     event_name_field: EventNameField = "metadata.product_event_type"
+    registry: RegistryFields | None = None
 
 
 def _in(*categories: str) -> frozenset[str]:
@@ -130,6 +174,7 @@ _LOGGED = _in(
     "registry_add",
     "registry_set",
     "registry_delete",
+    "registry_rename",
     "network_connection",
     "dns_query",
     "image_load",
@@ -142,7 +187,7 @@ _LOGGED = _in(
 _NOT_LOGGED = _in("raw_access_thread", "process_tampering", "file_executable_detected")
 _ALL = _LOGGED | _NOT_LOGGED
 _NOT_A_NEW_PROCESS = _ALL - {"process_creation"}
-_REGISTRY = _in("registry_event", "registry_add", "registry_set", "registry_delete")
+_REGISTRY = _in("registry_event", "registry_add", "registry_set", "registry_delete", "registry_rename")
 
 _PRINCIPAL_USER = (
     "Google's parser for Defender stores the domain and the name in two fields, principal.administrative_domain and "
@@ -283,22 +328,6 @@ DEFENDER = EdrProduct(
             "Defender doesn't log the command line of the parent process for these events",
             _NOT_A_NEW_PROCESS,
         ),
-        # DeviceRegistryEvents: "properties.RegistryKey | target.registry.registry_key |",
-        # "properties.RegistryValueName | target.registry.registry_value_name |" and "properties.RegistryValueData |
-        # target.registry.registry_value_data |". How Defender writes keys and numbers is from published samples of its
-        # logs and from Microsoft's sample queries. `NewName` is the new `TargetObject` after a rename.
-        RefusedFields(
-            ("TargetObject", "NewName"),
-            "Google's parser for Defender stores the key in target.registry.registry_key and the name of the value in "
-            "target.registry.registry_value_name, and Defender writes HKEY_LOCAL_MACHINE where Sigma rules have HKLM",
-            _REGISTRY,
-        ),
-        RefusedFields(
-            ("Details",),
-            "Defender logs a number as 1, where Sigma rules have DWORD (0x00000001). Google's parser stores the data "
-            "in target.registry.registry_value_data",
-            _REGISTRY,
-        ),
         # DeviceNetworkEvents has a row for `network.direction` only for most of the action types whose names end with
         # Inspected (not NetworkSignatureInspected), ConnectionAttempt and ConnectionAcknowledged, such as
         # "ConnectionAttempt |
@@ -425,7 +454,7 @@ DEFENDER = EdrProduct(
         # metadata.event_type UDM field is set to REGISTRY_UNCATEGORIZED." The page names no event with that last type.
         LoggedEvents(_in("registry_add"), _in("REGISTRY_CREATION")),
         LoggedEvents(_in("registry_delete"), _in("REGISTRY_DELETION")),
-        LoggedEvents(_in("registry_set"), _in("REGISTRY_MODIFICATION")),
+        LoggedEvents(_in("registry_set", "registry_rename"), _in("REGISTRY_MODIFICATION")),
         LoggedEvents(_in("registry_event"), _in("REGISTRY_CREATION", "REGISTRY_DELETION", "REGISTRY_MODIFICATION")),
         # DeviceNetworkEvents: "| metadata.event_type | The metadata.event_type UDM field is set to NETWORK_CONNECTION."
         LoggedEvents(_in("network_connection"), _in("NETWORK_CONNECTION")),
@@ -457,6 +486,24 @@ DEFENDER = EdrProduct(
             "Defender has no separate event for a new program file. It logs a FileCreated event, and Google's parser "
             "sets target.file.file_type to FILE_TYPE_PE_EXE, which a file_event rule can search for",
         ),
+    ),
+    # DeviceRegistryEvents: "properties.RegistryKey | target.registry.registry_key |", "properties.RegistryValueName |
+    # target.registry.registry_value_name |", "properties.PreviousRegistryKey | src.registry.registry_key |",
+    # "properties.PreviousRegistryValueName | src.registry.registry_value_name |" and "properties.RegistryValueData |
+    # target.registry.registry_value_data |". The type of the data has its own row, "properties.RegistryValueType |
+    # additional.fields[registry_value_type] |", so a number is looked for in the field of the data.
+    #
+    # How Defender writes keys and numbers is from published samples of its logs and from Microsoft's sample queries:
+    # HKEY_LOCAL_MACHINE\SYSTEM\ControlSet001\..., HKEY_CURRENT_USER\S-1-5-21-..., and 1 for a DWORD. No sample of a
+    # QWORD was found, so that it is written as a decimal number too is an assumption.
+    registry=RegistryFields(
+        key="target.registry.registry_key",
+        name="target.registry.registry_value_name",
+        old_key="src.registry.registry_key",
+        old_name="src.registry.registry_value_name",
+        data="target.registry.registry_value_data",
+        numbers="target.registry.registry_value_data",
+        categories=_REGISTRY,
     ),
 )
 
@@ -521,6 +568,50 @@ def _in_either_field(item: SigmaDetectionItem, fields: Iterable[str]) -> SigmaDe
     return joined([*(SigmaDetection([part]) for part in parts), *groups], any_value)
 
 
+def _without_repeated_numbers(read: list[tuple[SigmaType, bool]]) -> list[tuple[SigmaType, bool]]:
+    """What `read_data` gave, without a number that another number in the list already has."""
+    seen: set[str] = set()
+    kept: list[tuple[SigmaType, bool]] = []
+    for value, is_number in read:
+        if is_number or (isinstance(value, SigmaString) and str(value).isdecimal()):
+            if str(value) in seen:
+                continue
+            seen.add(str(value))
+        kept.append((value, is_number))
+    return kept
+
+
+def _data_and_numbers(
+    item: SigmaDetectionItem, values: list[SigmaType], are_numbers: list[bool], registry: RegistryFields
+) -> SigmaDetection:
+    """The conditions on the data of a registry value when the product stores a number in a field of its own.
+
+    `values` are the item's, already read by `read_data`. A number is looked for in the field of the numbers, and other
+    text in that of the data. A value that asks whether there is data is about both.
+    """
+    any_value = item.value_linking is not ConditionAND
+    data: list[SigmaType] = []
+    numbers: list[SigmaType] = []
+    both: list[SigmaType] = []
+    for value, is_number in zip(values, are_numbers, strict=True):
+        (numbers if is_number else both if _asks_if_set(value) else data).append(value)
+
+    def on(field: str, some: list[SigmaType]) -> SigmaDetectionItem:
+        modifiers = [each for each in item.modifiers if len(some) > 1 or each is not SigmaAllModifier]
+        new = dataclasses.replace(item, field=field, modifiers=modifiers, value=some, auto_modifiers=False)
+        new.original_value = some.copy()
+        return new
+
+    parts: list[SigmaDetectionItem | SigmaDetection] = [
+        SigmaDetection([on(field, some)])
+        for field, some in ((registry.numbers, numbers), (registry.data, data))
+        if some
+    ]
+    if both:
+        parts.append(_in_either_field(on(registry.data, both), (registry.data, registry.numbers)))
+    return SigmaDetection(parts, item.source, ConditionOR if any_value is not item.negated else ConditionAND)
+
+
 class EdrFieldMappingTransformation(FieldMappingTransformation):
     """Maps the fields that a product's parser stores elsewhere, refuses conditions on those in `refused`, and records
     which of the product's events a rule is about.
@@ -532,7 +623,8 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
 
     A field that is stored in either of two UDM fields is searched in both, and can't be compared with another field. In
     a rule's `fields` it becomes both names, so a correlation rule that groups by it or counts its values is an error:
-    the correlation code finds two names where it needs one.
+    the correlation code finds two names where it needs one. The same is true of a registry path (`TargetObject` and
+    `NewName`), whose condition becomes one on both fields together (`registry.py`).
 
     A refused field that the rule only lists in its `fields` isn't an error. It stays as it is, and `secops_udm` maps it
     if it can, as it does with the refused fields of `sysmon.py` that have no UDM field there. The same happens to one
@@ -545,6 +637,8 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
         self._product = product
         self._category = ""
         self._refused: dict[str, str] = {}
+        self._registry: RegistryFields | None = None
+        self._paths: dict[str, tuple[str, str]] = {}
 
     def apply(self, rule: SigmaRule | SigmaCorrelationRule) -> None:
         # Only a SigmaRule gets here: IsEndpointRuleCondition is false for a correlation rule.
@@ -562,7 +656,22 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
             if self._category in row.categories
             for field in row.sigma
         }
+        self._choose_registry_fields(rule)
         super().apply(rule)
+
+    def _choose_registry_fields(self, rule: SigmaRule | SigmaCorrelationRule) -> None:
+        registry = self._product.registry
+        self._registry = registry if registry is not None and self._category in registry.categories else None
+        self._paths = {}
+        if self._registry is None:
+            return
+        new = (self._registry.key, self._registry.name)
+        old = (self._registry.old_key, self._registry.old_name)
+        renames = isinstance(rule, SigmaRule) and is_registry_rename_rule(rule)
+        self._paths = {"TargetObject": old if renames else new, "NewName": new}
+        self.mapping |= {field: list(path) for field, path in self._paths.items()}
+        data, numbers = self._registry.data, self._registry.numbers
+        self.mapping["Details"] = data if data == numbers else [data, numbers]
 
     def _choose_events(self, rule: SigmaRule) -> None:
         for refused in self._product.not_logged:
@@ -582,13 +691,58 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
         self._check((detection_item.field, *referenced), detection_item)
         if referenced:
             self._check_comparison((detection_item.field, *referenced), detection_item)
-        udm = self.mapping.get(detection_item.field)
+        field = detection_item.field
+        udm = self.mapping.get(field)
+        if self._registry is not None and field is not None and (field in self._paths or field == "Details"):
+            self._record_mapping(field, udm)
+            if field in self._paths:
+                return self._read_path(detection_item, field, *self._paths[field])
+            return self._read_details(detection_item, self._registry)
         if isinstance(udm, list):
-            # As pySigma's own mapping does. Its strict_field_mapping_failure step refuses a field without this.
-            if self._pipeline is not None:
-                self._pipeline.field_mappings.add_mapping(detection_item.field, udm)
+            self._record_mapping(field, udm)
             return _in_either_field(detection_item, udm)
         return super().apply_detection_item(detection_item)
+
+    def _record_mapping(self, field: str | None, udm: str | list[str] | None) -> None:
+        """As pySigma's own mapping does. Its strict_field_mapping_failure step refuses a field without this."""
+        if self._pipeline is not None and udm is not None:
+            self._pipeline.field_mappings.add_mapping(field, udm)
+
+    def _subject(self, field: str) -> str:
+        """The start of an error message about the value of a field."""
+        return f"{field} can't be converted when {self._product.name} recorded the events"
+
+    def _read_path(self, item: SigmaDetectionItem, field: str, key: str, name: str) -> None:
+        """Change a condition on a registry path into one on the key and the name of the value together."""
+        default_is_unnamed = self._registry is not None and self._registry.default_is_unnamed
+        reader = PathReader(self._subject(field), name, default_is_unnamed, item.source)
+        old = item.value
+        item.field = key
+        item.value = reader.read(old, any_value=item.value_linking is not ConditionAND)
+        if any(isinstance(value, RegistryPath) for value in item.value):
+            # What to_dict() saves, so that it raises an error for a RegistryPath.
+            item.original_value = item.value.copy()
+        self.processing_item_applied(item)
+
+    def _read_details(self, item: SigmaDetectionItem, registry: RegistryFields) -> SigmaDetection | None:
+        """Change a condition on the data of a registry value into one on what the product stores."""
+        old = item.value or [SigmaNull()]
+        read = [read_data(value, self._subject("Details"), item.source) for value in old]
+        values = [value for value, _ in read]
+        if any(new is not before for new, before in zip(values, old, strict=True)):
+            # A list may have a number in Sysmon's form and also as the product writes it.
+            read = _without_repeated_numbers(read)
+            values = [value for value, _ in read]
+            # What to_dict() saves. The new values already have the item's wildcards, and a number must not get them
+            # when the saved rule is read.
+            item.original_value = values.copy()
+            item.modifiers = [each for each in item.modifiers if each not in _WILDCARD_MODIFIERS]
+        if registry.numbers != registry.data:
+            return _data_and_numbers(item, values, [is_number for _, is_number in read], registry)
+        item.field = registry.data
+        item.value = values
+        self.processing_item_applied(item)
+        return None
 
     def _check(self, fields: Iterable[str | None], detection_item: SigmaDetectionItem) -> None:
         for field in fields:
@@ -601,6 +755,14 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
 
     def _check_comparison(self, fields: Iterable[str | None], detection_item: SigmaDetectionItem) -> None:
         for field in fields:
+            if field in self._paths:
+                raise SigmaFeatureNotSupportedByBackendError(
+                    f"{field} can't be compared with another field in the category {self._category} when "
+                    f"{self._product.name} recorded the events: Google's parser stores the key in "
+                    f"{self._paths[field][0]} and the name of the value in {self._paths[field][1]}, so there is no one "
+                    "field to compare",
+                    source=detection_item.source,
+                )
             if isinstance(udm := self.mapping.get(field), list):
                 raise SigmaFeatureNotSupportedByBackendError(
                     f"{field} can't be compared with another field in the category {self._category} when "

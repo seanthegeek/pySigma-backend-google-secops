@@ -75,6 +75,8 @@ In a proxy or web server rule, a lookup on `c-uri` or `cs-uri` compares the whol
 pipeline that fills in the placeholder must then run before `secops_udm`, so give it a `priority` below 20. After it,
 the placeholder is an error. In proxy and web server rules, a lookup on a field for a
 [part of the URL](web-and-dns-rules.md#conditions-on-the-url), such as `cs-uri-stem`, is always an error.
+So is one on `TargetObject` or `NewName` with an [EDR pipeline](edr-pipelines.md#registry-keys-and-values), because the
+path is in two fields.
 
 ## Lookups under `not`
 

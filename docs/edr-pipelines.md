@@ -3,7 +3,8 @@
 Sigma's endpoint rules, such as `category: process_creation`, don't say which product recorded the events. Google's
 parser for an endpoint detection and response (EDR) product stores some fields in other UDM fields than the ones the
 `secops_udm` pipeline uses, and gives some events another event type. An EDR pipeline maps those fields to where that
-parser stores them, searches the event types it uses, and refuses what a query can't find
+parser stores them, searches the event types it uses, rewrites the registry paths and data that the product writes in
+another form, and refuses what a query can't find
 ([#215](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/215)).
 
 | Product | Pipeline |
@@ -50,8 +51,9 @@ These mappings follow Google's
 [MICROSOFT_DEFENDER_ENDPOINT parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/microsoft-defender-endpoint),
 as last updated on 2026-12-24. **They haven't been checked on real events.**
 
-In the tables of fields, "all" means every category in the next two sections. A field that isn't listed is mapped as
-`secops_udm` maps it.
+In the tables of fields, "all" means every category in the next two sections.
+[Registry keys and values](#registry-keys-and-values) and [registry data](#registry-data) have sections of their own. A
+field that isn't listed anywhere is mapped as `secops_udm` maps it.
 
 ### Which events a rule searches
 
@@ -68,7 +70,7 @@ in place of the [ones that `secops_udm` picks](event-types.md).
 | `file_access` | `FILE_READ` | |
 | `registry_add` | `REGISTRY_CREATION` | |
 | `registry_delete` | `REGISTRY_DELETION` | |
-| `registry_set` | `REGISTRY_MODIFICATION` | |
+| `registry_set`, `registry_rename` | `REGISTRY_MODIFICATION` | |
 | `registry_event` | `REGISTRY_CREATION`, `REGISTRY_DELETION`, `REGISTRY_MODIFICATION` | |
 | `network_connection` | `NETWORK_CONNECTION` | |
 | `dns_query` | `NETWORK_DNS` | |
@@ -123,6 +125,85 @@ To find new program files, use a `file_event` rule with `target.file.file_type: 
 - **`DestinationHostname` can find a URL.** Defender logs a URL or a host name there, so `|endswith` with a domain
   misses a URL with a path.
 
+### Registry keys and values
+
+Sigma's registry rules are written for Sysmon, which logs the key and the name of the value as one text in
+`TargetObject`, such as `HKLM\SOFTWARE\Foo\Bar`. Google's parser stores Defender's key and value name in two fields,
+`target.registry.registry_key` and `target.registry.registry_value_name`. So a condition on `TargetObject` joins the
+two, with a backslash between them. For example, `TargetObject|endswith: '\Services\WinDefend\Start'` becomes:
+
+```text
+strings.concat(target.registry.registry_key, "\\", target.registry.registry_value_name) = /\\Services\\WinDefend\\Start\\?$/ nocase
+```
+
+How Defender writes keys and data isn't on Google's page. It is taken from published samples of Defender's logs and
+from Microsoft's sample queries, not from real events.
+
+- **An event about a key has no value name,** so its joined text ends in a backslash. The optional one at the end of the
+  pattern is for these events. It also means that a value ending in a backslash finds the key itself.
+- **The root of the path has several spellings.** A root at the start of the rule's text, also after a `*`, finds the
+  spellings in the next table. The ones that the rule doesn't have are found only at the start of the path. A rule may
+  use any spelling in the table's rows, with the same result, except those with `SOFTWARE\Classes`. `MACHINE\` and
+  `USER\` are only read as a root when the text has no `*` in front.
+- **`CurrentControlSet` also finds `ControlSet001`** and other numbers, where it is a whole part of the path.
+- **`HKCU` and `(Default)` are looked for as written.** Defender writes `HKEY_CURRENT_USER`, followed by the user's SID.
+- **A list becomes one regular expression** with an alternative for each value. `|all` gives one condition per value,
+  and `|cased` values, each `|re` pattern and `null` get their own conditions.
+- **`|cased` is for the rule's own text.** The other spellings of the root and `ControlSet001` are found in any letter
+  case.
+- **A `|re` pattern isn't changed.** It is compared with the joined text, so it has to allow the backslash at the end
+  for events about a key, and has to name the root as Defender does.
+- **`null`, an empty string, `*` alone and `|exists` ask only about the key.**
+
+| In the rule | Also found |
+| --- | --- |
+| `HKLM\` | `\REGISTRY\MACHINE\`, `MACHINE\`, `HKEY_LOCAL_MACHINE\` |
+| `HKU\` | `\REGISTRY\USER\`, `USER\`, `HKEY_USERS\`, `HKEY_CURRENT_USER\` |
+| `HKCR\` | `HKEY_CLASSES_ROOT\`, `HKLM\SOFTWARE\Classes\`, `\REGISTRY\MACHINE\SOFTWARE\Classes\`, `MACHINE\SOFTWARE\Classes\`, `HKEY_LOCAL_MACHINE\SOFTWARE\Classes\` |
+
+`HKU\` finds `HKEY_CURRENT_USER\` because Defender writes the keys of a user as `HKEY_CURRENT_USER\S-1-5-21-...`, where
+Sysmon has `HKU\S-1-5-21-...`.
+
+**Renames:** `NewName` is the new path, in the same two fields. In a
+[registry rename rule](field-mappings.md#registry-renames), such as one with `category: registry_rename`, `TargetObject`
+is the old path, in `src.registry.registry_key` and `src.registry.registry_value_name`. In any other rule it is the
+path in `target.registry`, so it doesn't find the old name of a renamed key.
+
+**What can't be converted:** each of these is an error.
+
+- Comparing `TargetObject` or `NewName` with another field (`|fieldref`), or with a number (`|gt` and the others).
+- A `|expand` placeholder that is still in the value. Fill it in with values, in a pipeline that runs before
+  `secops_defender`. A lookup in a [data table or reference list](data-tables.md) can't take its place.
+- A [correlation rule](correlation-rules.md) that uses `TargetObject` or `NewName` in `group-by`, aliases or `field`,
+  because each needs one field. Write `target.registry.registry_key` there to group by the key.
+
+In a rule's `fields`, `TargetObject` and `NewName` become the names of both fields. After a conversion, pySigma's
+`to_dict()` can't save a rule with a condition on a path, and raises an error.
+
+### Registry data
+
+`Details` is `target.registry.registry_value_data`. Sysmon and Defender write numbers and missing data in different
+ways, so these values are converted:
+
+| In the rule | What is searched |
+| --- | --- |
+| `DWORD (0x00000004)` | `4` |
+| `QWORD (0x00000001-0x00000005)` | `4294967301` |
+| `(Empty)` | events where the field isn't set |
+
+- **A `QWORD` hasn't been seen in Defender's logs.** Sysmon writes its high 32 bits first. That Defender logs it as a
+  decimal number, as it does a `DWORD`, is an assumption.
+- **A whole number is always compared as a whole,** also with a wildcard modifier. `|contains: '0x00000001'` and
+  `|endswith: 'DWORD (0x00000001)'` search for exactly `1`.
+- **A part of a number is an error,** such as `|startswith: 'DWORD'`, `|endswith: '01)'` or `DWORD (0x0000000?)`,
+  because a decimal number doesn't have the same parts. So is a number without all eight digits, such as `0x1`, and
+  `0x00000001` without the word and without a wildcard modifier, which Sysmon never writes.
+- **`Binary Data` is an error.** Sysmon writes it in place of the data.
+- **A `|re` pattern is an error when it looks for one of these texts of Sysmon's.** Any other isn't changed.
+- **Any other text is searched for as it is written,** including access rules such as `(A;;0x1;;;LA)`.
+
+A list may mix these. With `(Empty)` in it, each value becomes a condition of its own, joined with `OR`.
+
 ### Refused in a condition
 
 A rule with one of these fields in a condition, or compared with another field, is an error, so sigma-cli's `-s` option
@@ -146,8 +227,6 @@ skips it.
 | `ParentImage` | all but `process_creation` | Defender logs the file name of the parent process, usually without its path. Google's parser stores it in `principal.process.parent_process.file.names` |
 | `SourceParentImage` | `create_remote_thread` | Defender logs the file name of the parent process, usually without its path. Google's parser stores it in `principal.process.parent_process.file.names` |
 | `ParentCommandLine` | all but `process_creation` | Defender doesn't log the command line of the parent process for these events |
-| `TargetObject`, `NewName` | `registry_event`, `registry_add`, `registry_set`, `registry_delete` | Google's parser for Defender stores the key in `target.registry.registry_key` and the name of the value in `target.registry.registry_value_name`, and Defender writes `HKEY_LOCAL_MACHINE` where Sigma rules have `HKLM` |
-| `Details` | `registry_event`, `registry_add`, `registry_set`, `registry_delete` | Defender logs a number as 1, where Sigma rules have `DWORD (0x00000001)`. Google's parser stores the data in `target.registry.registry_value_data` |
 | `Initiated` | `network_connection` | Google's page for the Defender parser gives a direction only for some connection events, and not for `ConnectionSuccess`. The kind of connection is in `security_result.summary` |
 | `SourceIsIpv6` | `network_connection` | Google's page for the Defender parser has no field of its own for it |
 | `QueryName` | `dns_query` | Google's parser for Defender stores the name in a `DnsQueryRequest` or `DnsQueryResponse` event, in `target.hostname`, only when the event names no device |
@@ -174,6 +253,9 @@ skips it.
   the two with `/` or `\`. So a condition on the end of a path, such as `|endswith: '\cmd.exe'`, can miss an event.
 - **A `file_change` rule finds every modified file.** The page gives `FileModified` events the same type as the ones
   about a changed timestamp (`FileTimestampModificationEvent`).
+- **`registry_set` and `registry_rename` rules search each other's events too.** The page gives `RegistryValueSet` and
+  `RegistryKeyRenamed` events the same type, `REGISTRY_MODIFICATION`. A condition on `NewName` alone also finds a
+  changed value with that path.
 - **`image_load` and `driver_load` rules search each other's events too,** because both have the type
   `PROCESS_MODULE_LOAD`.
 - **`wmi_event` rules find only events that bind a filter to a consumer.** Sysmon also logs a new filter and a new

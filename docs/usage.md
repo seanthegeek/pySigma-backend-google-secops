@@ -352,7 +352,8 @@ Under `not`, or with `|neq`, it is written:
 - For [Sysmon's](sysmon.md#limits) and [Defender's](edr-pipelines.md#refused-in-a-condition) events, comparing `User` is
   an error, because its domain and name are in two fields. For Defender's, so is comparing `Image` in a
   `process_creation` rule, because the path can be in
-  [either of two fields](edr-pipelines.md#stored-elsewhere).
+  [either of two fields](edr-pipelines.md#stored-elsewhere), and `TargetObject` or `NewName` in a registry rule, because
+  the path is [split between two](edr-pipelines.md#registry-keys-and-values).
 - In a proxy or web server rule, comparing a field for a part of the URL, such as `cs-uri-stem`, is an error (see
   [Conditions on the URL](web-and-dns-rules.md#conditions-on-the-url)).
 - In Sigma a field that isn't set equals nothing, so the first form leaves out events where neither field is set, and
