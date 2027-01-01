@@ -12,8 +12,9 @@ both (`StoredField.or_udm`). The path in a registry event is in two fields at on
 and a condition on it searches both as one text (`RegistryFields`). `registry.py` says what such a condition looks for,
 and what one on the data of a registry value does. A product can also write a value in another form than Sysmon does
 (`StoredField.read`), or have import hashes in a field of its own (`EdrProduct.import_hash`). For a product that logs
-file paths without drive letters, `EdrProduct.device_paths` has the fields, and `device_paths.py` says what a value with
-a drive letter looks for there.
+file paths by the names of devices, `EdrProduct.device_paths` has the fields, and `device_paths.py` says what a value
+with a drive letter or the path of a network share looks for there. For one that logs the user of a new process without
+the domain, `EdrProduct.accounts` has the UDM fields, and `accounts.py` says what a condition on `User` looks for.
 
 The event types replace the ones `secops_udm` gives a rule. Where a type has other events too, the rule also gets a
 condition on the product's own name for the event, and where the type isn't known or has changed, that condition alone.
@@ -49,6 +50,7 @@ from sigma.types import (
     SigmaType,
 )
 
+from .accounts import AccountFields, read_user
 from .device_paths import DevicePathReader
 from .event_types import (
     EventNameField,
@@ -153,7 +155,8 @@ class EdrProduct:
     field has at most one row for each category. `event_name_field` is the UDM field that has the product's own name of
     an event. `import_hash` is the UDM field that has import hashes (`imphash`, `Imphash` and the `IMPHASH=` values of
     `Hashes`), or `None` to leave them to `secops_udm`. `device_paths` are the Sigma fields with a file path, in every
-    category, for a product that writes one with the name of a device and not with a drive letter.
+    category, for a product that writes one with the name of a device and not with a drive letter. `accounts` has the
+    fields for the user of a new process, for a product that stores the name without a domain next to the SID.
     """
 
     name: str
@@ -166,6 +169,7 @@ class EdrProduct:
     registry: RegistryFields | None = None
     import_hash: str | None = None
     device_paths: frozenset[str] = frozenset()
+    accounts: AccountFields | None = None
 
 
 def _in(*categories: str) -> frozenset[str]:
@@ -695,14 +699,7 @@ CROWDSTRIKE = EdrProduct(
         ),
     ),
     refused=(
-        # No row. Checked on real events: `principal.user.userid` has the name of the new process's user, without a
-        # domain. That is where `secops_udm` maps ParentUser, and not User.
-        RefusedFields(
-            ("User",),
-            "Falcon logs the name of a user without the domain, and Sigma rules look for both, as in "
-            "NT AUTHORITY\\SYSTEM. Google's parser stores the name in principal.user.userid",
-            _in("process_creation"),
-        ),
+        # In a process creation `accounts` has the fields for User.
         RefusedFields(("User",), _FALCON_UNKNOWN, _ALL - {"process_creation"}),
         RefusedFields(("ParentUser", "SourceUser", "TargetUser"), _FALCON_UNKNOWN, _ALL),
         # The dictionary has SessionId for ProcessRollup2, without a row on the page, and none of the others. It has no
@@ -740,14 +737,9 @@ CROWDSTRIKE = EdrProduct(
         # target.file.signature_info.sigcheck.verification_message", for that event alone. The dictionary has numbers
         # such as ImageSignatureLevel for ClassifiedModuleLoad.
         RefusedFields(("Signed", "Signature", "SignatureStatus"), _FALCON_OTHER_FORM, _in("image_load", "driver_load")),
-        # The page: "NetworkConnectIP4, NetworkConnectIP6 | RemoteHost | If ConnectionDirection is equal to 0, then the
-        # target.hostname UDM field is set to RemoteHost." But the dictionary has no RemoteHost for these events.
-        RefusedFields(
-            ("DestinationHostname",),
-            "Google's parser would store a host name, but no source shows that Falcon logs one for a connection. A "
-            "dns_query rule can look for the name that the program asked for",
-            _in("network_connection"),
-        ),
+        # DestinationHostname has no row in either table, because `secops_udm` maps it to `target.hostname`. The page:
+        # "NetworkConnectIP4, NetworkConnectIP6 | RemoteHost | If ConnectionDirection is equal to 0, then the
+        # target.hostname UDM field is set to RemoteHost." Checked on real events: a connection can have the name there.
         RefusedFields(
             ("SourceIsIpv6", "DestinationIsIpv6"),
             "Falcon has no field for it. It logs a NetworkConnectIP6 event, and Google's parser stores that name in "
@@ -858,7 +850,8 @@ CROWDSTRIKE = EdrProduct(
     ),
     # Checked on real process events, where SecOps adds it from VirusTotal.
     import_hash=VIRUSTOTAL_IMPORT_HASH_FIELD,
-    # Checked on real events: a path has the form \Device\HarddiskVolume3\..., without a drive letter.
+    # Checked on real events: a path has the form \Device\HarddiskVolume3\..., without a drive letter, or for a network
+    # share \Device\Mup\<host>\<share>\....
     device_paths=_in(
         "Image",
         "ParentImage",
@@ -871,6 +864,11 @@ CROWDSTRIKE = EdrProduct(
         "TargetFilename",
         "FileName",
         "SourceFilename",
+    ),
+    # No row. Checked on real events: `principal.user.userid` has the name of the new process's user, without a domain.
+    # For the system account it is the name of the computer with a "$", and `principal.user.windows_sid` is S-1-5-18.
+    accounts=AccountFields(
+        name="principal.user.userid", sid="principal.user.windows_sid", categories=_in("process_creation")
     ),
 )
 
@@ -1041,6 +1039,9 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
     or not, and the condition then goes to the same UDM fields as any other on it. A value that is already translated
     isn't changed.
 
+    The user of a new process (`User`, for a product with `accounts`) is looked for by name or by SID (`accounts.py`),
+    so it can't be compared with another field. In a rule's `fields` and in a correlation rule it is the name.
+
     A refused field that the rule only lists in its `fields` isn't an error. It stays as it is, and `secops_udm` maps it
     if it can, as it does with the refused fields of `sysmon.py` that have no UDM field there. The same happens to one
     in a correlation rule's `group-by`, aliases or `field`, because their names are looked up through a base rule's
@@ -1055,6 +1056,7 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
         self._registry: RegistryFields | None = None
         self._paths: dict[str, tuple[str, str]] = {}
         self._readers: dict[str, ValueReader] = {}
+        self._accounts: AccountFields | None = None
 
     def apply(self, rule: SigmaRule | SigmaCorrelationRule) -> None:
         # Only a SigmaRule gets here: IsEndpointRuleCondition is false for a correlation rule.
@@ -1077,6 +1079,10 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
             for row in self._product.stored
             if self._category in row.categories and row.read is not None
         }
+        accounts = self._product.accounts
+        self._accounts = accounts if accounts is not None and self._category in accounts.categories else None
+        if self._accounts is not None:
+            self.mapping["User"] = self._accounts.name
         if self._product.import_hash is not None:
             self.mapping |= dict.fromkeys(("imphash", "Imphash"), self._product.import_hash)
         record_import_hash_field(rule, self._product.import_hash or IMPORT_HASH_FIELD)
@@ -1145,6 +1151,12 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
             if field in self._paths:
                 return self._read_path(detection_item, field, *self._paths[field])
             return self._read_details(detection_item, self._registry)
+        if field == "User" and self._accounts is not None:
+            self._record_mapping(field, [self._accounts.name, self._accounts.sid])
+            new = read_user(detection_item, self._accounts, self._subject(field))
+            if new is None:
+                self.processing_item_applied(detection_item)
+            return new
         if isinstance(udm, list):
             self._record_mapping(field, udm)
             return _in_either_field(detection_item, udm)
@@ -1158,7 +1170,7 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
         return super().apply_detection_item(detection_item)
 
     def _translate_paths(self, item: SigmaDetectionItem) -> SigmaDetection | None:
-        """Translate the drive letters in the values of a file path, in place.
+        """Translate the drive letters and the network paths in the values of a file path, in place.
 
         A list in which only some values have one becomes two conditions, so that the others stay one list. These are
         returned, already mapped.
@@ -1247,6 +1259,13 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
                 raise SigmaFeatureNotSupportedByBackendError(
                     f"{field} can't be compared with another field in the category {self._category} when "
                     f"{self._product.name} recorded the events, because the product writes it in a form of its own",
+                    source=detection_item.source,
+                )
+            if field == "User" and self._accounts is not None:
+                raise SigmaFeatureNotSupportedByBackendError(
+                    f"User can't be compared with another field in the category {self._category} when "
+                    f"{self._product.name} recorded the events, because they have the name of a user without a domain, "
+                    "and for a system account of Windows its ID",
                     source=detection_item.source,
                 )
             if isinstance(udm := self.mapping.get(field), list):

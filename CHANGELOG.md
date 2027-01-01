@@ -942,15 +942,18 @@ by AttackIQ as `pysigma-backend-secops`.
   Falcon both before and after the change of its mappings announced for 10 December 2026: a field that moves, such as
   `TargetFilename`, is searched in the old UDM field and the new one. Like `secops_defender`, it maps the fields that
   the parser stores elsewhere, converts registry paths and data, and refuses fields and categories that Falcon doesn't
-  log in a usable form, such as `User`, `DestinationHostname` and rules in the category `pipe_created`. `LogonId` is
+  log in a usable form, such as `EventID`, `GrantedAccess` and rules in the category `pipe_created`. `LogonId` is
   converted to the form that Falcon writes, as `SYSTEM` or `999` for `0x3e7`. Import hashes are searched in
   `target.process.file.pe_file.imphash`. The pipeline searches the event types of Falcon's events or, where the type
   changes or isn't known, Falcon's own names for them, such as `metadata.product_event_type = "DriverLoad"`. Falcon logs
   no drive letters, so in fields that hold a file path, such as `Image`, `C:\Windows\` is searched as
-  `\Device\HarddiskVolume`, a number and `\Windows\`, whatever the letter. Network paths, and `|re` patterns with a
-  drive, are refused there. Use it together with `secops_udm` (`-p secops_crowdstrike -p secops_udm`), and not with
-  `secops_sysmon` or `secops_defender`. Some of the mappings were checked on real events, and the others follow Google's
-  pages. See
+  `\Device\HarddiskVolume`, a number and `\Windows\`, whatever the letter, and `\\server\share\` as
+  `\Device\Mup\server\share\`. `|re` patterns with a drive or a network path are refused there. In a `process_creation`
+  rule, a `User` value that stands for a system account of Windows, such as `NT AUTHORITY\SYSTEM` or `AUTHORI` with
+  `|contains`, is searched as the account's security identifier, such as `S-1-5-18`, in `principal.user.windows_sid`,
+  and a name without a domain in `principal.user.userid`. Any other value of `User` is refused. Use it together with
+  `secops_udm` (`-p secops_crowdstrike -p secops_udm`), and not with `secops_sysmon` or `secops_defender`. Some of the
+  mappings were checked on real events, and the others follow Google's pages. See
   [EDR pipelines](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/edr-pipelines.md).
 - `not` in front of a data table or reference list lookup, which a pipeline's `query_expression_placeholders` step
   writes for a `|expand` placeholder, is converted on a field that holds one value

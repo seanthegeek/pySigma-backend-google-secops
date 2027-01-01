@@ -561,6 +561,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   Google's parser stores it in one of two fields, depending on the event, so a condition on it searches both (#215).
   Another is the fields that Google's parser for CrowdStrike Falcon moved in December 2026, such as `TargetFilename`:
   stored events keep the old field, so with `secops_crowdstrike` a condition searches the old and the new one (#214).
+  Another is `User` in process creation rules with `secops_crowdstrike`: the events have the name without a domain in
+  one field and the security identifier in another, so the value decides which one a condition searches (`accounts.py`,
+  #214).
   Another is `TargetObject` and `NewName` in registry rules with an EDR pipeline: Google's parsers store the key and
   the name of the value in two fields, so a condition searches the two joined (`registry.py`, #215).
   Another is `action` in firewall rules: a word that `firewall.py` knows is searched as a name in
@@ -842,11 +845,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     table (`EdrProduct`), which has only what differs from `secops_udm`: `stored`, the fields that Google's page for its
     parser stores elsewhere, `refused`, those that a condition can't use, with the reason, `events`, the UDM event types
     of the product's events, `not_logged`, the categories for which it has no event, whose rules are refused as a whole,
-    `registry`, the fields of its registry events, `import_hash`, the field of its import hashes when it isn't
-    Sysmon's, and `device_paths`, the Sigma fields with a file path that the product writes without a drive letter. Each
-    row names the Sigma categories it is about and has the quote it rests on in a comment, or says that the page has
-    none. The step builds its mapping for each rule from the rows for the rule's category, and changes nothing when it
-    runs a second time.
+    `registry`, the fields of its registry events, `import_hash`, the field of its import hashes when it isn't Sysmon's,
+    `device_paths`, the Sigma fields with a file path that the product writes with the name of a device, and `accounts`,
+    the two fields for the user of a new process. Each row names the Sigma categories it is about and has the quote it
+    rests on in a comment, or says that the page has none. The step builds its mapping for each rule from the rows for
+    the rule's category, and changes nothing when it runs a second time.
     - `IsEndpointRuleCondition` accepts a rule with one of the table's categories that doesn't say what recorded the
       events: `names_recorder` (`event_types.py`) is true for a rule with any `service`, or with a product in
       `PRODUCT_SOURCES`.
@@ -864,8 +867,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       the field is set stay, and any other value that can't be read is refused. No number is made from text with more
       digits than a uint64 has. `LogonId` text that isn't meant as a number, such as `null`, stays too.
     - The values of a field in `device_paths` are translated first (`_translate_paths`, with `device_paths.py`), and
-      then mapped like any other. A list in which only some values have a drive becomes two conditions, so that the
+      then mapped like any other. A list in which only some values have a device becomes two conditions, so that the
       others stay one list. No pipeline but `secops_crowdstrike` has such fields.
+    - `accounts` (`AccountFields`) has the fields for `User` in a process creation rule. `accounts.py` reads the values.
+      In a rule's `fields` and in a correlation rule `User` is the field of the name, and it can't be compared with
+      another field. No pipeline but `secops_crowdstrike` has it.
     - `registry` (`RegistryFields`) names the fields for the path, for the old path of a rename and for the data, the
       categories, and what differs between products: the field for numbers, and `default_is_unnamed`, for a parser that
       stores the default value of a key with an empty name. `registry.py` reads the values. In a rule's `fields` a path
@@ -915,18 +921,31 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       refuses `Binary Data` and any part of a number.
     - `tests/test_registry_rules.py` compares random paths, in every spelling and split into key and value name at each
       place, with the queries, and the tables on `docs/edr-pipelines.md` with the code.
+  - `accounts.py`: what a condition on the user of a new process looks for when an EDR product logs the name without a
+    domain (#214). `edr.py` calls it for the categories in the product's `AccountFields`.
+    - `SYSTEM_ACCOUNTS` is the only list of the values that stand for a system account of Windows, each with the
+      security identifiers (SIDs) it is searched as. No text of such a value reaches the query.
+    - A whole name without a backslash and a value that only asks whether there is a user go to the field of the name.
+      Anything else is refused, because a part of a name could be a part of the domain. A `|cased` value is never a SID.
+    - `read_user` keeps one condition in place. A list that needs both fields, and some with `|all`, become groups,
+      which pySigma can't always save.
+    - `tests/test_accounts.py` has its own list of the values, so change both, compares the table on
+      `docs/edr-pipelines.md` with it, and compares random conditions with the queries.
   - `device_paths.py`: what a condition on a file path looks for when an EDR product logs `\Device\HarddiskVolume3\...`
-    where Sigma rules have `C:\...` (#214). `edr.py` calls it for the fields in the product's `device_paths`.
-    - A drive is one letter, a `?` or nothing, and then `:\`, at the start of a value or after a `*` there.
-      `DevicePathReader` turns the values with one into a `DevicePath`: the fixed pattern for any volume, tied to the
-      start of the path with `^`, and what the rule has after the drive. The plain values of a list become one
-      `DevicePath`, and the `|cased` ones another, whose fixed text has both cases of each letter. With `|all`, each
-      value has its own. `SecOpsBackend._device_path_condition` is the only code that writes one.
-    - Refused: a value that starts with two backslashes (a network path), a drive at the start without a backslash, a
-      placeholder that may hold the drive or stands after it, and a `|re` pattern with a colon and right after it an
-      escaped backslash (`_has_drive`, which reads over groups such as `(?:` and character classes). Don't add more
-      spellings of a drive to `_has_drive`: the page says that they aren't recognized.
-    - No text from a rule becomes pattern text here: a `DevicePath` holds one `FixedPattern` from this module and the
+    where Sigma rules have `C:\...`, and `\Device\Mup\server\...` for `\\server\...` (#214). `edr.py` calls it for the
+    fields in the product's `device_paths`.
+    - A drive is one letter, a `?` or nothing, and then `:\`, at the start of a value or after a `*` there. A network
+      path is two backslashes and the name of a host, in the same place. `DevicePathReader` turns the values with one of
+      them into a `DevicePath`: for each kind of device the fixed pattern, tied to the start of the path with `^`, and
+      what the rule has after it. The plain values of a list become one `DevicePath`, and the `|cased` ones another,
+      whose fixed text has both cases of each letter. With `|all`, each value has its own.
+      `SecOpsBackend._device_path_condition` is the only code that writes one.
+    - Refused: two backslashes without the name of a host after them, or with what is or may be the `?` or `.` of `\\?\`
+      and `\\.\` (`_check_host`), a drive at the start without a backslash, a placeholder that may hold the device or
+      stands after it, and a `|re` pattern with a colon and right after it an escaped backslash, or with two escaped
+      backslashes in a row (`_device_in`, which reads over groups such as `(?:` and character classes). Don't add more
+      spellings to `_device_in`: the page says that they aren't recognized.
+    - No text from a rule becomes pattern text here: a `DevicePath` holds `FixedPattern` pieces from this module and the
       rule's own `SigmaString` values, which only the backend writes. `to_dict()` raises pySigma's error for such a
       rule, because the saved rule would have the UDM field, whose values aren't translated.
     - `tests/test_device_paths.py` compares random paths with the queries, in a field of its own and in either of two
@@ -1751,9 +1770,9 @@ These rules come from bugs that reviews found in this package.
   - a value on the path of a registry key and value that a product stores in two fields (#215):
     `SecOpsBackend._registry_condition`, through `_regex_body`, between the fixed pattern text (`FixedPattern`) of a
     `RegistryPath` (`sigma/pipelines/secops/registry.py`), or through `convert_value_re` for a `|re` pattern;
-  - a value with a drive on a file path that a product logs without one (#214): `SecOpsBackend._device_path_condition`,
-    through `_regex_body` and `_anchored`, after the fixed pattern text (`FixedPattern`) of a `DevicePath`
-    (`sigma/pipelines/secops/device_paths.py`);
+  - a value with a drive or the path of a network share, on a file path that a product logs by the names of devices
+    (#214): `SecOpsBackend._device_path_condition`, through `_regex_body` and `_anchored`, after the fixed pattern text
+    (`FixedPattern`) of a `DevicePath` (`sigma/pipelines/secops/device_paths.py`);
   - a `|re` pattern: `SecOpsBackend.convert_value_re`, which keeps each existing backslash pair as written and puts a
     backslash before a `"` or `/` that isn't already escaped; it rejects `\Q...\E`;
   - a value on an enum field: `SecOpsBackend._enum_condition`, which writes only names from the field's list in

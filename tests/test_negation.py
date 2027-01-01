@@ -1015,7 +1015,7 @@ KEYWORD_VALUES: dict[type, SigmaType] = {
     _ExistsFromStar: _ExistsFromStar(True, "*"),
     UrlPattern: UrlPattern("a"),
     RegistryPath: RegistryPath("target.registry.registry_value_name", ((SigmaString("a"),),)),
-    DevicePath: DevicePath(FixedPattern("^a"), (SigmaString("b"),)),
+    DevicePath: DevicePath(((FixedPattern("^a"), (SigmaString("b"),)),)),
     **encoded_strings("a"),
 }
 KEYWORD_TYPES = _not_covered(value_types(), [REJECTED_WHEN_NEGATED])

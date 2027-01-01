@@ -1,7 +1,8 @@
 r"""File paths for a product that logs them by the names of devices, so far CrowdStrike Falcon (#214).
 
-Falcon logs `\Device\HarddiskVolume3\Windows\a.exe` where Sigma rules have `C:\Windows\a.exe`. What a rule means is
-written out here a second time, in `_means`, and not read from the code.
+Falcon logs `\Device\HarddiskVolume3\Windows\a.exe` where Sigma rules have `C:\Windows\a.exe`, and
+`\Device\Mup\server\share\a.exe` where they have `\\server\share\a.exe`. What a rule means is written out here a second
+time, in `_means`, and not read from the code.
 """
 
 import random
@@ -51,6 +52,16 @@ NAME = "target.registry.registry_value_name"
 VOLUME = r"^\\Device\\HarddiskVolume[0-9]+"
 ANY_CASE = "".join(f"[{each}{each.lower()}]" if each.isalpha() else each for each in "DEVICE\\\\HARDDISKVOLUME")
 CASED_VOLUME = rf"^\\{ANY_CASE}[0-9]+"
+SHARE = r"^\\Device\\Mup"
+CASED_SHARE = r"^\\[Dd][Ee][Vv][Ii][Cc][Ee]\\[Mm][Uu][Pp]"
+
+
+def _filled(query: str) -> str:
+    """The query with the patterns for the devices: {p} for a volume and {m} for a network share, and {c} and {d} for
+    the same in a |cased condition."""
+    for name, pattern in (("{p}", VOLUME), ("{m}", SHARE), ("{c}", CASED_VOLUME), ("{d}", CASED_SHARE)):
+        query = query.replace(name, pattern)
+    return query
 
 
 def _rule(selection: Any, condition: str = "sel", category: str = "process_creation") -> dict[str, Any]:
@@ -128,6 +139,30 @@ def test_a_text_with_a_drive(text: str, pattern: str):
 
 
 @pytest.mark.parametrize(
+    ("text", "pattern"),
+    [
+        (r"\\\\server\share\a.exe", rf"{SHARE}\\server\\share\\a\.exe$"),
+        # Three backslashes are two in Sigma, where a single one in front of a letter is itself.
+        (r"\\\server\a*", rf"{SHARE}\\server\\a"),
+        (r"*\\\\server\a", rf"{SHARE}\\server\\a$"),
+        (r"**\\\\127.0.0*", rf"{SHARE}\\127\.0\.0"),
+        # Any host.
+        (r"\\\\*", rf"{SHARE}\\"),
+        (r"*\\\\*\C$\a", rf"{SHARE}\\.*\\C\$\\a$"),
+        # A "?" with more of the name after it isn't the prefix of another form of a path.
+        (r"\\\\?erver\a", rf"{SHARE}\\.erver\\a$"),
+        (r"\\\\s?\a", rf"{SHARE}\\s.\\a$"),
+        # More backslashes and a drive later on are text like any other.
+        (r"\\\\server\\\\a", rf"{SHARE}\\server\\\\a$"),
+        (r"\\\\server\C:\a", rf"{SHARE}\\server\\C:\\a$"),
+        (r"\\\\server\a b\*c\?", rf"{SHARE}\\server\\a b\*c\?$"),
+    ],
+)
+def test_a_text_with_a_network_path(text: str, pattern: str):
+    assert _convert(_rule({"Image": text})) == f"{IMAGE} = /{pattern}/ nocase"
+
+
+@pytest.mark.parametrize(
     ("text", "value"),
     [
         (r"\cmd.exe", r'"\\cmd.exe"'),
@@ -148,6 +183,9 @@ def test_a_text_with_a_drive(text: str, pattern: str):
         ("?C:", "/^.C:$/"),
         # Two backslashes that aren't at the start of the value, as they are in a network path.
         (r"?\\\a", r"/^.\\\\a$/"),
+        (r"*?\\\a", r"/.\\\\a$/"),
+        (r"*a\\\b", r"/a\\\\b$/"),
+        (r"\Device\Mup\server\a", r'"\\Device\\Mup\\server\\a"'),
         # A drive is one letter, at the start of the value.
         (r"CC:\a*", r"/^CC:\\a/"),
         (r"?C:\a*", r"/^.C:\\a/"),
@@ -170,8 +208,8 @@ def test_a_text_without_a_drive_is_unchanged(text: str, value: str):
 
 # --- Each shape of a condition --------------------------------------------------------------------------------------
 
-# A condition on Image: the modifiers, the value, and the queries for "sel" and for "not sel". {p} is the pattern of a
-# volume, {c} that in a |cased condition, and {i} the field.
+# A condition on Image: the modifiers, the value, and the queries for "sel" and for "not sel". {i} is the field, and
+# _filled has the other names in braces.
 DASHES = ("-", r"\/", "\u2013", "\u2014", "\u2015")
 SHAPES: dict[str, tuple[str, Any, str, str]] = {
     "plain": ("", r"C:\a", r"{i} = /{p}\\a$/ nocase", r"{i} != /{p}\\a$/ nocase"),
@@ -217,6 +255,40 @@ SHAPES: dict[str, tuple[str, Any, str, str]] = {
         [r"c:\a", r"C:\b", "d", "e"],
         r"({i} = /{c}(\\a|\\b)/ OR {i} = /d|e/)",
         r"{i} != /{c}(\\a|\\b)/ AND ({i} != /d/ AND {i} != /e/)",
+    ),
+    # As SigmaHQ's rules write them.
+    "any network path": ("|startswith", r"\\\\", r"{i} = /{m}\\/ nocase", r"{i} != /{m}\\/ nocase"),
+    "network path": (
+        "|contains",
+        r"\\\\127.0.0",
+        r"{i} = /{m}\\127\.0\.0/ nocase",
+        r"{i} != /{m}\\127\.0\.0/ nocase",
+    ),
+    "network path neq": ("|neq", r"\\\\s\a", r"{i} != /{m}\\s\\a$/ nocase", r"{i} = /{m}\\s\\a$/ nocase"),
+    "drives and network paths": (
+        "|contains",
+        [r"\\\\s", r"C:\a", r"\b", r"\\\\t", r"D:\c"],
+        r"({i} = /{p}(\\a|\\c)|{m}(\\s|\\t)/ nocase OR {i} = /\\b/ nocase)",
+        r"{i} != /{p}(\\a|\\c)|{m}(\\s|\\t)/ nocase AND {i} != /\\b/ nocase",
+    ),
+    "all with a network path": (
+        "|contains|all",
+        [r"\\\\s", r"\b", r"\\\\t"],
+        r"{i} = /{m}\\s/ nocase AND {i} = /\\b/ nocase AND {i} = /{m}\\t/ nocase",
+        r"{(}({i} != /{m}\\s/ nocase) OR ({i} != /\\b/ nocase) OR ({i} != /{m}\\t/ nocase){)}",
+    ),
+    "cased network path": ("|cased|startswith", r"\\\\Srv", r"{i} = /{d}\\Srv/", r"{i} != /{d}\\Srv/"),
+    "cased drive and network path": (
+        "|cased|startswith",
+        [r"\\\\Srv", r"C:\aB"],
+        r"{i} = /{c}\\aB|{d}\\Srv/",
+        r"{i} != /{c}\\aB|{d}\\Srv/",
+    ),
+    "windash on a network path": (
+        "|windash|startswith",
+        r"\\\\s\a -b",
+        r"{i} = /{m}(" + "|".join(rf"\\s\\a {dash}b" for dash in DASHES) + ")/ nocase",
+        r"{i} != /{m}(" + "|".join(rf"\\s\\a {dash}b" for dash in DASHES) + ")/ nocase",
     ),
     "null": ("", None, '{i} = ""', '{i} != ""'),
     "star": ("", "*", '{i} != ""', '{i} = ""'),
@@ -270,7 +342,7 @@ SHAPES: dict[str, tuple[str, Any, str, str]] = {
 def test_each_shape(shape: str, output_format: str):
     modifiers, value, *queries = SHAPES[shape]
     for condition, query in zip(("sel", "not sel"), queries, strict=True):
-        whole = query.replace("{p}", VOLUME).replace("{c}", CASED_VOLUME).replace("{i}", "{e}" + IMAGE)
+        whole = _filled(query).replace("{i}", "{e}" + IMAGE)
         assert _convert(_rule({f"Image{modifiers}": value}, condition), output_format) == _expected(
             whole, output_format
         )
@@ -298,6 +370,12 @@ EITHER_SHAPES: dict[str, tuple[str, Any, str, str]] = {
         r"({f} = /{p}(\\a|\\b)/ nocase OR {any}{n} = /{p}(\\a|\\b)/ nocase)",
         r"{f} != /{p}(\\a|\\b)/ nocase AND all {n} != /{p}(\\a|\\b)/ nocase",
     ),
+    "drive and network path": (
+        "|startswith",
+        [r"C:\a", r"\\\\s"],
+        r"({f} = /{p}\\a|{m}\\s/ nocase OR {any}{n} = /{p}\\a|{m}\\s/ nocase)",
+        r"{f} != /{p}\\a|{m}\\s/ nocase AND all {n} != /{p}\\a|{m}\\s/ nocase",
+    ),
     "mixed": (
         "|contains",
         [r"C:\a", r"\b", r"\c"],
@@ -322,7 +400,7 @@ def test_a_path_in_either_of_two_fields(shape: str, output_format: str):
     """The second field can hold several values, so a rule needs "any" there, and both formats "all" when negated."""
     modifiers, value, *queries = EITHER_SHAPES[shape]
     for condition, query in zip(("sel", "not sel"), queries, strict=True):
-        whole = query.replace("{p}", VOLUME).replace("{f}", IN_FILE).replace("{n}", IN_NAMES)
+        whole = _filled(query).replace("{f}", IN_FILE).replace("{n}", IN_NAMES)
         converted = _convert(_rule({f"TargetFilename{modifiers}": value}, condition, "file_event"), output_format)
         assert converted == _expected(whole, output_format)
 
@@ -348,13 +426,14 @@ PATH_FIELDS = {
 @FORMATS
 @pytest.mark.parametrize("field", PATH_FIELDS)
 def test_each_field_with_a_path(field: str, output_format: str):
-    """The query is the one for a value without a drive, with the pattern in its place."""
+    """The query is the one for a value without a device, with the pattern in its place."""
     category = PATH_FIELDS[field]
     for condition in ("sel", "not sel"):
         other = _convert(_rule({f"{field}|startswith": "zz"}, condition, category), output_format)
-        query = _convert(_rule({f"{field}|startswith": r"C:\a"}, condition, category), output_format)
         assert "/^zz/ nocase" in other
-        assert query == other.replace("/^zz/", rf"/{VOLUME}\\a/")
+        for value, pattern in ((r"C:\a", VOLUME), (r"\\\\a", SHARE)):
+            query = _convert(_rule({f"{field}|startswith": value}, condition, category), output_format)
+            assert query == other.replace("/^zz/", rf"/{pattern}\\a/")
 
 
 def test_the_table_of_fields():
@@ -380,6 +459,8 @@ def test_the_table_of_fields():
 def test_other_fields_keep_the_drive(category: str, field: str, output_format: str):
     query = _convert(_rule({f"{field}|contains": r"C:\Windows"}, category=category), output_format)
     assert r"/C:\\Windows/ nocase" in query and "HarddiskVolume" not in query
+    query = _convert(_rule({f"{field}|contains": r"\\\\server"}, category=category), output_format)
+    assert r"/\\\\server/ nocase" in query and "Mup" not in query
 
 
 @FORMATS
@@ -388,7 +469,7 @@ def test_other_pipelines_keep_the_drive(pipeline: Any, output_format: str):
     for value in (r"C:\a", r"\\\\server\a"):
         udm = secops_udm_pipeline(False)
         query = _convert(_rule({"Image|startswith": value}), output_format, pipeline() + udm if pipeline else udm)
-        assert "HarddiskVolume" not in query and ("C:" in query or "server" in query)
+        assert "Device" not in query and ("C:" in query or "server" in query)
 
 
 # --- Refused --------------------------------------------------------------------------------------------------------
@@ -398,10 +479,12 @@ IN_A_RE = (
     "it logs no drive letters, and a drive in a regular expression can't be translated. Write the path as it is "
     r"logged, such as \\Device\\HarddiskVolume[0-9]+\\Windows, or without the drive"
 )
-NETWORK = (
-    " starts with two backslashes, as the path of a network share does, and how the product writes such a path isn't "
-    "known"
+SHARE_IN_A_RE = (
+    "it logs no path with two backslashes in a row, and a network path in a regular expression can't be translated. "
+    r"Write the path as it is logged, such as \\Device\\Mup\\server\\share"
 )
+NO_HOST = " starts with two backslashes, as the path of a network share does, but has no name of a host after them"
+PREFIX = r" starts with \\?\ or \\.\, or may, and how the product writes such a path isn't known"
 ALONE = "it logs no drive letters, and {} can't be translated, because it has no backslash after the drive"
 PLACEHOLDER = (
     "where the value {} is looked for depends on the text of its placeholder: fill it in with a pipeline that runs "
@@ -413,13 +496,25 @@ PLACEHOLDER = (
 @pytest.mark.parametrize(
     ("modifiers", "value", "reason"),
     [
-        # As SigmaHQ's rules write them.
-        ("|startswith", r"\\\\", repr(r"\\*") + NETWORK),
-        ("|contains", r"\\\\127.0.0", repr(r"*\\127.0.0*") + NETWORK),
-        ("", r"\\\server\a", repr(r"\\server\a") + NETWORK),
-        ("", r"\\\\?\C:\a", None),
-        ("", [r"\a", r"\\\\b"], repr(r"\\b") + NETWORK),
-        ("|windash", r"\\\\b -a", repr(r"\\b -a") + NETWORK),
+        # Each "?" here may be one, and the escaped one is.
+        ("", r"\\\\?\C:\a", PREFIX),
+        ("", r"\\\\\?\C:\a", PREFIX),
+        ("", r"\\\\.\pipe\a", PREFIX),
+        ("|startswith", r"\\\\.", PREFIX),
+        ("|startswith", r"\\\\?", PREFIX),
+        ("", r"\\\\?", PREFIX),
+        ("", r"\\\\??\a", PREFIX),
+        ("|contains", "\\\\\\\\?\\", PREFIX),
+        ("|cased", r"\\\\?\a", PREFIX),
+        ("", r"\\\\", NO_HOST),
+        ("|endswith", r"\\\\", NO_HOST),
+        ("", r"\\\\\\a", NO_HOST),
+        ("", [r"\a", r"C:\a", r"\\\\"], NO_HOST),
+        ("|re", r"^\\\\server", SHARE_IN_A_RE),
+        ("|re", r"(?:\\)\\a|\\\\", SHARE_IN_A_RE),
+        ("|re", r"[:\\]\\\\+a", SHARE_IN_A_RE),
+        ("|re", r"\\\\.*C:\\a", SHARE_IN_A_RE),
+        ("|re", r"C:\\\\a", IN_A_RE),
         ("", "C:", ALONE.format(repr("C:"))),
         ("|startswith", "c:", ALONE.format(repr("c:*"))),
         ("|startswith", "?:", ALONE.format(repr("?:*"))),
@@ -433,15 +528,21 @@ PLACEHOLDER = (
         ("|expand", r"C:\%x%\a", PLACEHOLDER.format(repr(r"C:\%x%\a"))),
         ("|expand", r"%x%\a", PLACEHOLDER.format(repr(r"%x%\a"))),
         ("|expand|contains", "%x%", PLACEHOLDER.format(repr("*%x%*"))),
+        ("|expand", r"\\\\%x%\a", PLACEHOLDER.format(repr(r"\\%x%\a"))),
+        ("|expand", r"\\\\s\%x%", PLACEHOLDER.format(repr(r"\\s\%x%"))),
     ],
 )
-def test_values_that_are_refused(modifiers: str, value: Any, reason: str | None, output_format: str):
+def test_values_that_are_refused(modifiers: str, value: Any, reason: str, output_format: str):
     for condition in ("sel", "not sel"):
         message = _error(_rule({f"Image{modifiers}": value}, condition), output_format)
-        if reason is None:
-            assert NETWORK in message
-        else:
-            assert message == f"Image {NOT_CONVERTED}{reason}"
+        if reason in (PREFIX, NO_HOST):
+            values = [value] if isinstance(value, str) else value
+            modifier = modifiers.strip("|")
+            start, end = (
+                "*" if modifier in kinds else "" for kinds in (("contains", "endswith"), ("contains", "startswith"))
+            )
+            reason = repr(str(SigmaString(f"{start}{values[-1]}{end}"))) + reason
+        assert message == f"Image {NOT_CONVERTED}{reason}"
 
 
 @pytest.mark.parametrize(
@@ -462,6 +563,13 @@ def test_values_that_are_refused(modifiers: str, value: Any, reason: str | None,
         r"\\:a",
         r"C:.*\\a",
         r"\\Device\\HarddiskVolume\d+\\a",
+        r"\\Device\\Mup\\server\\share",
+        # The second backslash may be missing.
+        r"\\a\\\\?b",
+        r"\\a\\\\*b",
+        r"\\a\\\\{0,1}b",
+        r"\\+a",
+        r"[\\\\]a",
     ],
 )
 def test_other_regular_expressions_are_unchanged(pattern: str):
@@ -569,18 +677,22 @@ def _wild(text: str, value: str, cased: bool) -> bool:
     return re.fullmatch(pattern, text, re.S | (0 if cased else re.I)) is not None
 
 
+ON_A_SHARE = re.compile(r"\\device\\mup(\\.*)", re.I | re.S)
 LOGGED = re.compile(r"\\device\\harddiskvolume[0-9]+(\\.*)", re.I | re.S)
 
 
 def _means(value: str | None, path: str, cased: bool) -> bool:
     """Whether a rule's value matches a path that Falcon logged.
 
-    A value with a drive matches when it matches the path as Windows shows it, with some drive letter. Falcon doesn't
-    say which, so any will do. SigmaHQ's rules also leave the letter out, as in ":\\Users\\". Any other value is
-    compared with what Falcon logged.
+    The path of a network share matches when it matches the path as Windows shows it. So does a value with a drive, with
+    some drive letter. Falcon doesn't say which, so any will do. SigmaHQ's rules also leave the letter out, as in
+    ":\\Users\\". Any other value is compared with what Falcon logged.
     """
     if value is None:
         return path == ""
+    if re.match(r"[*]*\\\\", value):
+        share = ON_A_SHARE.fullmatch(path)
+        return share is not None and _wild("\\" + share[1], value, cased)
     if re.match(r"[*]*[A-Za-z?]?:\\", value) is None:
         return path != "" if value == "*" else _wild(path, value, cased)
     logged = LOGGED.fullmatch(path)
@@ -592,9 +704,10 @@ def _means(value: str | None, path: str, cased: bool) -> bool:
 
 PARTS = ["Windows", "windows", "System32", "Program Files (x86)", "a+b", "x.y", "[1]", "Users", "$Recycle.Bin", "{g}^|",
          "cmd.exe", "CMD.EXE", "a.exe:Zone.Identifier", "\u00e9t\u00e9", "Device"]  # fmt: skip
-DEVICES = [r"\Device\HarddiskVolume3", r"\Device\HarddiskVolume12", r"\device\harddiskvolume1"]
-OTHER_DEVICES = ["", "C:", "\\", r"\x\Device\HarddiskVolume3", r"\Device\HarddiskVolumeShadowCopy3", r"\Device\Mup",
-                 r"\Device\HarddiskVolume", r"\Device\HarddiskVolume3x", "/usr"]  # fmt: skip
+DEVICES = [r"\Device\HarddiskVolume3", r"\Device\HarddiskVolume12", r"\device\harddiskvolume1",
+           r"\Device\Mup", r"\device\mup"]  # fmt: skip
+OTHER_DEVICES = ["", "C:", "\\", r"\x\Device\HarddiskVolume3", r"\Device\HarddiskVolumeShadowCopy3", r"\x\Device\Mup",
+                 r"\Device\HarddiskVolume", r"\Device\HarddiskVolume3x", r"\Device\Mupx", "/usr"]  # fmt: skip
 
 
 def _random_path(rng: random.Random) -> str:
@@ -611,7 +724,10 @@ def _random_value(rng: random.Random, path: str) -> str:
     if rng.random() < 0.3:
         parts = parts[: rng.randint(1, len(parts))]
     text = "\\" + "\\".join(parts)
-    if rng.random() < 0.7:
+    share = path.lower().startswith("\\device\\mup\\")
+    if rng.random() < (0.7 if share else 0.1):
+        text = rng.choice(["\\", "*\\", "**\\"]) + text
+    elif rng.random() < 0.7:
         text = rng.choice(["C:", "d:", "?:", ":", "*C:", "*:", "*?:", "**:"]) + text
     else:
         text = rng.choice(["*", "", r"\Device\HarddiskVolume3", "C", "*/", "*:"]).removesuffix(":") + text
@@ -686,9 +802,28 @@ def test_random_paths(field: str, output_format: str):
             [r"\Device\HarddiskVolume3\Windows\explorer.exe"],
             [r"\Device\HarddiskVolume3\a\Windows\explorer.exe", r"\Device\HarddiskVolume3\Windows\explorer.exe.exe"],
         ),
+        (
+            "|contains",
+            r"\\\\127.0.0",
+            [r"\Device\Mup\127.0.0.1\C$\a", r"\device\mup\127.0.0.1\b"],
+            [
+                r"\Device\Mup\server\127.0.0.1",
+                r"\Device\HarddiskVolume3\127.0.0.1\a",
+                r"\Device\Mup127.0.0.1\a",
+                r"\x\Device\Mup\127.0.0.1\a",
+                r"\127.0.0.1\C$\a",
+                r"\\127.0.0.1\C$\a",
+            ],
+        ),
+        (
+            "|startswith",
+            [r"\\\\a", r"C:\b"],
+            [r"\Device\Mup\a", r"\Device\HarddiskVolume3\b"],
+            [r"\Device\Mup\b", r"\Device\HarddiskVolume3\a", r"\x\Device\Mup\a"],
+        ),
     ],
 )
-def test_what_a_path_finds(modifier: str, value: str, found: list[str], missed: list[str]):
+def test_what_a_path_finds(modifier: str, value: Any, found: list[str], missed: list[str]):
     for condition, expected in (("sel", True), ("not sel", False)):
         finds = compile_query(_convert(_rule({f"Image{modifier}": value}, condition)))
         assert [finds({IMAGE: path}) for path in found] == [expected] * len(found)
@@ -720,15 +855,19 @@ HOSTILE = [
 
 
 @FORMATS
+@pytest.mark.parametrize(
+    ("drive", "start"),
+    [("C:\\\\", "\\Device\\HarddiskVolume3\\"), (r"\\\\", "\\Device\\Mup\\")],
+    ids=["drive", "share"],
+)
 @pytest.mark.parametrize("text", HOSTILE)
-def test_text_that_looks_like_a_query_is_only_text(text: str, output_format: str):
+def test_text_that_looks_like_a_query_is_only_text(text: str, drive: str, start: str, output_format: str):
     """The query has one condition, which finds the text itself, and not a path without it."""
     escaped = "".join("\\" + each if each in "\\*?" else each for each in text)
     for kind, before, after in (("", "", ""), ("|contains", "q", "q")):
-        rule = _rule({f"Image{kind}": [rf"C:\\q{escaped}", r"D:\zz"]})
+        rule = _rule({f"Image{kind}": [f"{drive}q{escaped}", f"{drive}zz", r"D:\other", r"\\\\other"]})
         query = _query_of(_convert(rule, output_format), output_format)
         finds = compile_query(query)
-        start = r"\Device\HarddiskVolume3" + "\\"
         assert finds({IMAGE: f"{start}q{text}{after}"}), query
         assert finds({IMAGE: f"{start}zz"})
         for path in (f"{start}q", f"{start}b", "b", f"{before}{text}", "y"):
@@ -747,7 +886,13 @@ def test_text_that_looks_like_a_query_is_only_text(text: str, output_format: str
     ],
 )
 def test_characters_that_are_refused(character: str, message: str):
-    for value in (f"C:\\a{character}b", f"C:\\{character}", [r"C:\a", f"*:\\b{character}"]):
+    for value in (
+        f"C:\\a{character}b",
+        f"C:\\{character}",
+        [r"C:\a", f"*:\\b{character}"],
+        rf"\\\\a{character}b",
+        [r"C:\a", rf"\\\\b{character}"],
+    ):
         assert message in _error(_rule({"Image": value}))
 
 
@@ -773,6 +918,10 @@ def test_the_time_grows_with_the_length_only():
         lambda size: {"Image|startswith": [rf"C:\{at}" for at in range(size)]},
         lambda size: {"Image|contains": [rf"{'C:' if at % 2 else ''}\{at}" for at in range(size)]},
         lambda size: {"Image|contains|all": [rf"C:\{at}" for at in range(size)]},
+        lambda size: {"Image": r"\\\\a" * size},
+        lambda size: {"Image": "*" * size + r"\\\\a" + "*" * size},
+        lambda size: {"Image|startswith": [rf"\\\\{at}" for at in range(size)]},
+        lambda size: {"Image|re": r"\\\\?" * size},
         lambda size: {"Image|re": "(?:a)" * size},
         lambda size: {"Image|re": "[:a]" * size},
         lambda size: {"Image|re": "a" + "[[:alpha:]:]" * size},
@@ -824,9 +973,9 @@ def test_a_correlation_rule():
 
 
 @pytest.mark.parametrize("field", ["Image", "TargetFilename"])
-def test_a_rule_with_a_drive_converts_again_but_cannot_be_saved(field: str):
+def test_a_rule_with_a_device_converts_again_but_cannot_be_saved(field: str):
     category = "process_creation" if field == "Image" else "file_event"
-    for values in (r"C:\a", [r"C:\a", r"\b"], [r"C:\a", r"D:\b"]):
+    for values in (r"C:\a", [r"C:\a", r"\b"], [r"C:\a", r"D:\b"], r"\\\\a", [r"\\\\a", r"\b"]):
         rules = SigmaCollection.from_dicts([_rule({field: values}, category=category)])
         first = SecOpsBackend(_both()).convert(rules)
         [rule] = rules.rules
@@ -855,7 +1004,7 @@ def _section() -> str:
 def test_the_pages_table_of_paths():
     """Each example's pattern is in the query for it."""
     rows = [re.findall(r"`([^`]+)`", line) for line in _section().splitlines() if line.startswith(("| `", "| none"))]
-    assert len(rows) == 5
+    assert len(rows) == 8
     for *modifiers, value, searched in rows:
         assert _convert(_rule({"|".join(["Image", *modifiers]): value})) == f"{IMAGE} = {searched}"
 

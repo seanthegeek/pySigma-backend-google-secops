@@ -288,7 +288,9 @@ Falcon's own name for them, which stays the same.
 In the tables of fields, "all" means every category in the next two sections. Registry rules have
 [a section of their own](#registry-rules-with-falcon). A field that isn't listed anywhere is mapped as `secops_udm` maps
 it. Of those, `Image`, `CommandLine`, `ParentImage` and `ParentCommandLine` in process creation rules, and `ImageLoaded`
-in image load rules, were checked on real events.
+in image load rules, were checked on real events. So was `DestinationHostname` in `network_connection` rules, which is
+searched in `target.hostname`. A connection can have the name of the site there, but not every connection has one (see
+[Limits with Falcon](#limits-with-falcon)).
 
 ### Falcon events that a rule searches
 
@@ -357,6 +359,7 @@ describes. "Page" is the parser's page, and "events" means checked on real event
 | `Company` | `image_load` | `target.process.file.exif_info.company` | events (the place of the module) |
 | `IntegrityLevel` | `process_creation` | `additional.fields["integrity_level"]` | events |
 | `LogonId` | `process_creation` | `additional.fields["AuthenticationId"]` | events |
+| `User` | `process_creation` | `principal.user.userid` or `principal.user.windows_sid`, [by the value](#users-with-falcon) | events |
 | `Image` | `file_executable_detected` | `principal.process.file.full_path` | enrichment |
 | `CommandLine` | `file_executable_detected` | `principal.process.command_line` | enrichment |
 | `ParentImage` | all but `process_creation`, `driver_load` | `principal.process.parent_process.file.full_path` | enrichment |
@@ -371,7 +374,8 @@ describes. "Page" is the parser's page, and "events" means checked on real event
 | `Destination` | `wmi_event` | `additional.fields["WmiConsumerCommandLine"]` or `about.process.command_line` | page |
 | `imphash`, `Imphash` | all | `target.process.file.pe_file.imphash` | events |
 
-- **A field with two UDM fields is searched in both.** A condition matches when either field matches, and `null` only
+- **A field with two UDM fields is searched in both,** except `User`, whose value decides (see
+  [Users with Falcon](#users-with-falcon)). A condition matches when either field matches, and `null` only
   when neither is set. Such a field has the same two limits as `Image` with
   [`secops_defender`](#stored-elsewhere):
   - It can't be compared with another field (`|fieldref`), and a [correlation rule](correlation-rules.md) can't use it
@@ -397,11 +401,47 @@ describes. "Page" is the parser's page, and "events" means checked on real event
 | `0x0`, `0` | `0` |
 | `null` in quotes | `null` as text |
 
+### Users with Falcon
+
+Falcon logs the name of a new process's user without a domain. For the system account of Windows, the name is that of
+the computer with a `$`. The security identifier (SID), Windows' ID of an account, is in a field of its own. This was
+checked on real events. Sigma rules look for `NT AUTHORITY\SYSTEM` or a part of it, so in `process_creation` rules these
+values of `User` are searched as the SID, in any letter case:
+
+| Modifier | `User` in the rule | What is searched in `principal.user.windows_sid` |
+| --- | --- | --- |
+| `contains` | `AUTHORI`, `AUTORI` | `S-1-5-18`, `S-1-5-19` or `S-1-5-20` |
+| none | `NT AUTHORITY\SYSTEM` | `S-1-5-18` |
+| `endswith` | `\SYSTEM`, `\Système`, `\СИСТЕМА` | `S-1-5-18` |
+| none | `NT AUTHORITY\LOCAL SERVICE` | `S-1-5-19` |
+| `endswith` | `\LOCAL SERVICE` | `S-1-5-19` |
+| none | `NT AUTHORITY\NETWORK SERVICE` | `S-1-5-20` |
+| `endswith` | `\NETWORK SERVICE` | `S-1-5-20` |
+
+The SIDs are from Microsoft's page about
+[security identifiers](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-identifiers).
+Only `S-1-5-18` was checked on real events.
+
+- **A whole name without a backslash,** such as `root`, is searched in `principal.user.userid` as it is in the rule. So
+  is `SYSTEM` without a domain, which doesn't find the system account.
+- **`null`, empty text and `|exists`** ask whether `principal.user.userid` is set.
+- **Anything else is an error,** for rules about any operating system: a name with another domain, such as `CORP\alice`,
+  any other wildcard, such as `|contains: TrustedInstaller`, a `|re` pattern and a `|expand` placeholder. A part of a
+  name could be a part of the domain, which the events don't have. With `|cased`, only a whole name can be used, because
+  a SID doesn't say in which letter case Windows shows the name.
+- **A list can search both fields.** Then the two conditions are joined with `OR`, or with `|all` with `AND`. After a
+  conversion, pySigma's `to_dict()` can't save a rule that has another condition next to such a list in the same
+  selection, or some lists with `|all` or `|neq`. It raises an error.
+- **`User` can't be compared with another field** (`|fieldref`). In a rule's `fields` and in a
+  [correlation rule](correlation-rules.md) it is `principal.user.userid`.
+
 ### File paths with Falcon
 
 Falcon writes a path with the name that Windows gives to the volume, `\Device\HarddiskVolume3\Windows\...`, and not with
-a drive letter. This was checked on real events. So a value that starts with a drive is looked for in that form, at the
-start of the path:
+a drive letter. A file on a network share, `\\server\share\...`, is `\Device\Mup\server\share\...`, with the name of
+the [part of Windows](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/mup-changes-in-microsoft-windows-vista)
+that handles network paths. Both were checked on real events. So a value that starts with a drive or with two
+backslashes is looked for in that form, at the start of the path:
 
 | Modifier | Value in the rule | What is searched |
 | --- | --- | --- |
@@ -410,31 +450,42 @@ start of the path:
 | `endswith` | `:\Windows\explorer.exe` | `/^\\Device\\HarddiskVolume[0-9]+\\Windows\\explorer\.exe$/ nocase` |
 | none | `C:\Temp\a.exe` | `/^\\Device\\HarddiskVolume[0-9]+\\Temp\\a\.exe$/ nocase` |
 | none | `?:\Temp\a*.dll` | `/^\\Device\\HarddiskVolume[0-9]+\\Temp\\a.*\.dll$/ nocase` |
+| `startswith` | `\\\\` | `/^\\Device\\Mup\\/ nocase` |
+| `contains` | `\\\\127.0.0` | `/^\\Device\\Mup\\127\.0\.0/ nocase` |
+| none | `\\\\server\share\a.exe` | `/^\\Device\\Mup\\server\\share\\a\.exe$/ nocase` |
+
+In a Sigma rule, `\\` stands for one backslash, so the two at the start of a network path are written as four.
 
 The fields with a path are `Image`, `ParentImage`, `ParentProcessImage`, `GrandparentImage`, `SourceImage`,
 `SourceParentImage`, `TargetImage`, `ImageLoaded`, `TargetFilename`, `FileName` and `SourceFilename`.
 
 - **The drive letter is lost.** Falcon doesn't log it, so any letter finds any volume: `D:\Temp\` also finds
   `C:\Temp\`, and in an exclusion leaves it out.
-- **A list becomes one regular expression** for the values with a drive. The values without one are a second condition,
-  written as they are in any other rule. With `|all`, each value is a condition of its own.
-- **`|cased` is for the rule's own text.** The name of the volume is found in any letter case.
+- **A path with a drive letter is looked for only on local volumes.** In Windows, a letter can also stand for a network
+  share. How Falcon writes a path that a program opened with such a letter wasn't checked.
+- **A list becomes one regular expression** for the values with a drive and the network paths. The other values are a
+  second condition, written as they are in any other rule. With `|all`, each value is a condition of its own.
+- **`|cased` is for the rule's own text.** The name of the device is found in any letter case.
 - **Any other value is searched as it is in the rule,** such as `\cmd.exe`, `/usr/bin/`, `.exe:Zone.Identifier`, one
   that already starts with `\Device\`, and `|contains: 'C:'`, which can only find the name of a stream.
-- **A volume with another kind of name isn't found,** because only the form above is looked for.
+- **A device with another kind of name isn't found,** because only the two forms above are looked for.
 - **Command lines and registry data keep the drive letter,** and so does a UDM field that the rule names itself.
 
 Each of these is an error, because the query could find nothing, or in an exclusion leave nothing out:
 
-- **A value that starts with two backslashes,** as the path of a network share does, such as `\\127.0.0.1\`. How Falcon
-  writes one isn't known.
-- **A `|re` pattern with a drive,** such as `C:\\Users`: a colon and right after it an escaped backslash. Write the path
-  as Falcon logs it. A drive that is spelled in another way, such as `C:[\\]Users` or `C:.Users`, isn't recognized, and
-  the query finds nothing. Any other `|re` pattern is searched as it is.
+- **A path that starts with `\\?\` or `\\.\`,** which are Windows' prefixes for other forms of a path and not hosts. How
+  Falcon writes those isn't known. A `?` is a wildcard in Sigma, so two backslashes and one `?` are an error too, unless
+  more of the name follows, as in `\\\\?erver\share`.
+- **Two backslashes without the name of a host after them,** as in `|endswith: '\\\\'`, or with a third backslash.
+- **A `|re` pattern with a drive or a network path,** such as `C:\\Users`, a colon and right after it an escaped
+  backslash, or `^\\\\server`, two escaped backslashes in a row. Write the path as Falcon logs it. One that is spelled
+  in another way, such as `C:[\\]Users`, `C:.Users` or `^\\{2}server`, isn't recognized, and the query finds nothing.
+  Any other `|re` pattern is searched as it is.
 - **A drive without a backslash** at the start of a path, such as `C:/Users` or `|startswith: 'C:'`.
-- **A `|expand` placeholder next to other text,** where the value has a drive or starts with the placeholder. Fill it in
-  with a pipeline that runs before `secops_crowdstrike`. Values that a later pipeline fills in aren't translated, and
-  neither are the paths in a [data table or reference list](data-tables.md): write them as Falcon does.
+- **A `|expand` placeholder next to other text,** where the value has a drive, is a network path or starts with the
+  placeholder. Fill it in with a pipeline that runs before `secops_crowdstrike`. Values that a later pipeline fills in
+  aren't translated, and neither are the paths in a [data table or reference list](data-tables.md): write them as Falcon
+  does.
 
 After a conversion, pySigma's `to_dict()` can't save a rule with a value that was translated. It raises an error.
 
@@ -473,7 +524,6 @@ skips it.
 
 | Sigma field | Category | Why |
 | --- | --- | --- |
-| `User` | `process_creation` | Falcon logs the name of a user without the domain, and Sigma rules look for both, as in `NT AUTHORITY\SYSTEM`. Google's parser stores the name in `principal.user.userid` |
 | `User` | all but `process_creation` | No source shows that Falcon logs it for these events and where Google's parser stores it |
 | `ParentUser`, `SourceUser`, `TargetUser` | all | No source shows that Falcon logs it for these events and where Google's parser stores it |
 | `CurrentDirectory`, `LogonGuid`, `TerminalSessionId` | `process_creation` | No source shows that Falcon logs it for these events and where Google's parser stores it |
@@ -485,7 +535,6 @@ skips it.
 | `Image`, `CommandLine`, `ProcessId`, `ParentImage`, `ParentCommandLine` | `driver_load` | Google's parser for Falcon stores the driver where other events have the program that acts |
 | `Description`, `Product`, `Company` | `driver_load` | No source shows that Falcon logs it for these events and where Google's parser stores it |
 | `Signed`, `Signature`, `SignatureStatus` | `image_load`, `driver_load` | No source shows that Google's parser for Falcon stores it in a form that Sigma rules can be compared with |
-| `DestinationHostname` | `network_connection` | Google's parser would store a host name, but no source shows that Falcon logs one for a connection. A `dns_query` rule can look for the name that the program asked for |
 | `SourceIsIpv6`, `DestinationIsIpv6` | `network_connection` | Falcon has no field for it. It logs a `NetworkConnectIP6` event, and Google's parser stores that name in `metadata.product_event_type` |
 | `SourcePortName`, `DestinationPortName` | `network_connection` | No source shows that Falcon logs it for these events and where Google's parser stores it |
 | `QueryStatus` | `dns_query` | No source shows that Falcon logs it for these events and where Google's parser stores it |
@@ -498,7 +547,8 @@ skips it.
 | `Operation`, `EventNamespace`, `Name`, `Query`, `Type`, `Consumer`, `Filter` | `wmi_event` | No source shows that Google's parser for Falcon stores it in a form that Sigma rules can be compared with |
 
 [What to do instead](#refused-in-a-condition) is the same as with `secops_defender`: write the UDM field in the rule, or
-map the field in a pipeline of your own. Outside a condition these fields aren't refused.
+map the field in a pipeline of your own. Outside a condition these fields aren't refused. In `process_creation` rules,
+[some values of `User`](#users-with-falcon) are refused too.
 
 ### Limits with Falcon
 
@@ -521,5 +571,7 @@ map the field in a pipeline of your own. Outside a condition these fields aren't
   find that old name.
 - **`wmi_event` rules find only events that bind a filter to a consumer.** Sysmon also logs a new filter and a new
   consumer.
-- **Drive letters aren't told apart,** and paths on a network share can't be searched (see
+- **A connection can lack the name of its destination.** A rule on `DestinationHostname` misses those connections, and
+  how many have a name isn't known. A `dns_query` rule can look for the name that the program asked for.
+- **Drive letters aren't told apart,** and a path with one isn't looked for on network shares (see
   [File paths with Falcon](#file-paths-with-falcon)).

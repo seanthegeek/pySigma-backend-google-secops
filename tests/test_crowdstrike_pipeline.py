@@ -2,8 +2,8 @@
 
 The expected fields, names of events and reasons are written out here and not read from the code. They follow Google's
 CS_EDR page (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/cs-edr) and what was checked on real
-events. What every EDR pipeline does, such as which rules it changes, is in `test_edr_pipelines.py`, and registry paths
-are in `test_registry_rules.py`.
+events. What every EDR pipeline does, such as which rules it changes, is in `test_edr_pipelines.py`. Registry paths are
+in `test_registry_rules.py`, file paths in `test_device_paths.py`, and the user of a new process in `test_accounts.py`.
 """
 
 import json
@@ -171,6 +171,10 @@ EITHER = [(category, field, one, other) for categories, field, one, other in EIT
 REPEATED = {FILE_NAMES, "src.file.names", "principal.file.names", "network.dns.questions.name"} | {
     "about.process.command_line"
 }
+
+
+# The user of a new process, by its name or by its ID. What a condition on it looks for is in test_accounts.py.
+USER = ("process_creation", "User", "principal.user.userid", "principal.user.windows_sid")
 
 
 def _f(field: str) -> str:
@@ -736,12 +740,6 @@ OTHER_FORM = "no source shows that Google's parser for Falcon stores it in a for
 GUIDS = ["ProcessGuid", "ParentProcessGuid", "SourceProcessGuid", "SourceProcessGUID", "TargetProcessGuid"]
 GUIDS += ["TargetProcessGUID"]
 REFUSED: list[tuple[list[str], list[str], str]] = [
-    (
-        ["User"],
-        ["process_creation"],
-        "Falcon logs the name of a user without the domain, and Sigma rules look for both, as in NT AUTHORITY\\SYSTEM. "
-        "Google's parser stores the name in principal.user.userid",
-    ),
     (["User"], _all_but("process_creation"), UNKNOWN),
     (["ParentUser", "SourceUser", "TargetUser"], CATEGORIES, UNKNOWN),
     (["CurrentDirectory", "LogonGuid", "TerminalSessionId"], ["process_creation"], UNKNOWN),
@@ -762,12 +760,6 @@ REFUSED: list[tuple[list[str], list[str], str]] = [
     ),
     (["Description", "Product", "Company"], ["driver_load"], UNKNOWN),
     (["Signed", "Signature", "SignatureStatus"], ["image_load", "driver_load"], OTHER_FORM),
-    (
-        ["DestinationHostname"],
-        ["network_connection"],
-        "Google's parser would store a host name, but no source shows that Falcon logs one for a connection. A "
-        "dns_query rule can look for the name that the program asked for",
-    ),
     (
         ["SourceIsIpv6", "DestinationIsIpv6"],
         ["network_connection"],
@@ -854,6 +846,7 @@ KEPT: dict[str, dict[str, str]] = {
         "SourceHostname": "principal.hostname",
         "SourcePort": "principal.port",
         "DestinationIp": "target.ip",
+        "DestinationHostname": "target.hostname",
         "DestinationPort": "target.port",
     },
     "dns_query": {"Image": ACTING, "QueryResults": "network.dns.answers.data"},
@@ -898,6 +891,8 @@ def test_every_field_of_sigmas_taxonomy_has_an_answer(category: str):
     with_row = {field for row_category, field, *_ in [*STORED, *EITHER, *REFUSED_ROWS] if row_category == category}
     if category in REGISTRY:
         with_row |= {"TargetObject", "Details"}
+    if category == USER[0]:
+        with_row |= {USER[1]}
     assert fields - with_row == set(KEPT.get(category, {}))
     for field, udm in KEPT.get(category, {}).items():
         value = "true" if field == "Initiated" else SYSMON_VALUES.get(field, "a")
@@ -907,9 +902,9 @@ def test_every_field_of_sigmas_taxonomy_has_an_answer(category: str):
 def test_a_refused_field_outside_a_condition():
     """It gets the name that secops_udm gives it, or stays."""
     rule: dict[str, Any] = _rule("process_creation", HOST) | {
-        "fields": ["User", "EventID", "LogonId", "Image", "imphash"]
+        "fields": ["ParentUser", "EventID", "LogonId", "Image", "imphash"]
     }
-    fields = ["target.user.userid", "metadata.product_event_type", LOGON, TARGET, IMPORT_HASH]
+    fields = ["principal.user.userid", "metadata.product_event_type", LOGON, TARGET, IMPORT_HASH]
     rules = SigmaCollection.from_dicts([rule])
     SecOpsBackend(_both()).convert(rules)
     [converted] = rules.rules
@@ -1103,7 +1098,7 @@ def test_the_pages_table_of_stored_fields():
         for fields, categories, udm, _ in _table("Falcon fields stored elsewhere", "Sigma field")
         for category, field in product(_categories(categories), _in_code_marks(fields))
     ]
-    assert sorted(rows) == sorted([*STORED, *EITHER])
+    assert sorted(rows) == sorted([*STORED, *EITHER, USER])
 
 
 def test_the_pages_table_of_logon_ids():

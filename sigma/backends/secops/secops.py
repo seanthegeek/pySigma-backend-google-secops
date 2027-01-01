@@ -163,7 +163,8 @@ _LOOKUP_NAME = re.compile(r"(?P<table>[A-Za-z0-9_]+)(?:\.(?P<column>[A-Za-z0-9_]
 # - a value on the path of a registry key and value that a product stores in two fields (#215):
 #   SecOpsBackend._registry_condition, through _regex_body, between the fixed pattern text (FixedPattern) of a
 #   RegistryPath (sigma/pipelines/secops/registry.py), or through convert_value_re for a |re pattern;
-# - a value with a drive letter on a file path that a product logs without one (#214):
+# - a value with a drive letter or the path of a network share, on a file path that a product logs by the names of
+#   devices (#214):
 #   SecOpsBackend._device_path_condition, through _regex_body and _anchored, after the fixed pattern text (FixedPattern)
 #   of a DevicePath (sigma/pipelines/secops/device_paths.py);
 # - a |re pattern: SecOpsBackend.convert_value_re, which keeps each backslash pair as written,
@@ -879,7 +880,8 @@ class SecOpsBackend(TextQueryBackend):
     - With an EDR pipeline, a registry path is written as one pattern for the key and the name of the value, joined with
       strings.concat (#215). registry.py decides what it looks for, and _registry_condition writes it.
     - With the EDR pipeline of a product that logs no drive letters, a file path with one is written as a pattern for
-      the path on any volume (#214). device_paths.py decides what it looks for, and _device_path_condition writes it.
+      the path on any volume, and one on a network share as a pattern for the form the product logs (#214).
+      device_paths.py decides what it looks for, and _device_path_condition writes it.
     - A correlation rule (#97) is converted to a YARA-L rule with a match: section (see convert_correlation_rule):
       every type but value_percentile (a temporal type only for the conditions _temporal_condition in
       correlation.py accepts). The backend doesn't write one as a UDM search, so the default format refuses it.
@@ -2045,17 +2047,20 @@ class SecOpsBackend(TextQueryBackend):
 
     @staticmethod
     def _device_path_condition(field: _Field, value: DevicePath, source: SigmaRuleLocation | None) -> _Comparison:
-        """Write a condition on a file path with a drive letter, for a product that logs none (#214).
+        """Write a condition on a file path with a drive letter or of a network share, for a product that logs the names
+        of devices instead (#214).
 
-        device_paths.py decides what to look for. Only what the rule has after the drive is a rule's text, and it is
-        written by _regex_body, like any other value with wildcards.
+        device_paths.py decides what to look for. Only what the rule has after the drive, or after the first backslash
+        of a network path, is a rule's text, and it is written by _regex_body, like any other value with wildcards.
         """
-        rests: list[str] = []
-        for rest in value.rests:
-            pattern, _, trailing = _regex_body(rest)
-            rests.append(_anchored(pattern, True, trailing))
-        joined = f"({'|'.join(rests)})" if len(rests) > 1 else "".join(rests)
-        return _Comparison(field, "=", _regex_literal(value.start.text + joined, source), value.nocase)
+        alternatives: list[str] = []
+        for start, values in value.devices:
+            rests: list[str] = []
+            for rest in values:
+                pattern, _, trailing = _regex_body(rest)
+                rests.append(_anchored(pattern, True, trailing))
+            alternatives.append(start.text + (f"({'|'.join(rests)})" if len(rests) > 1 else "".join(rests)))
+        return _Comparison(field, "=", _regex_literal("|".join(alternatives), source), value.nocase)
 
     def _registry_condition(
         self, cond: ConditionFieldEqualsValueExpression, value: RegistryPath, state: ConversionState
