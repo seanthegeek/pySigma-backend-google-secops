@@ -25,6 +25,7 @@ from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 from sigma.pipelines.secops import secops_udm_pipeline
+from sigma.pipelines.secops.registry import RegistryPath
 from sigma.pipelines.secops.transformations import _ExistsFromStar
 from sigma.pipelines.secops.web import UrlPattern
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
@@ -506,8 +507,9 @@ EVERY_TYPE: dict[type, dict[str, list[str]]] = {
 }
 # These are refused on such a field: tests/test_negation.py and tests/test_field_references.py have the errors.
 REFUSED_TYPES = [SigmaTimestampPart, SigmaFieldReference]
-# A UrlPattern is only for target.url, which holds one value (tests/test_web_rules.py).
-OTHER_TYPES = [UrlPattern]
+# A UrlPattern is only for target.url (tests/test_web_rules.py), and a RegistryPath only for the fields of a registry
+# key and value (tests/test_registry_rules.py). All of them hold one value.
+OTHER_TYPES = [UrlPattern, RegistryPath]
 _NAME = re.compile(r"(?P<word>\b(?:any|all) )?(?P<name>\$event1\.(?P<field>[a-z0-9_.]+))")
 
 

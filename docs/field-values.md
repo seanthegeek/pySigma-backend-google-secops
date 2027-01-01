@@ -2,7 +2,9 @@
 
 How the backend converts the values of particular Sigma fields, one `##` section per field or kind of value. The
 conditions on the URL fields of proxy and web server rules, and of rules for [Zeek's HTTP log](products.md#zeek), are on
-[DNS, proxy and web server rules](web-and-dns-rules.md#conditions-on-the-url).
+[DNS, proxy and web server rules](web-and-dns-rules.md#conditions-on-the-url). Those on `TargetObject`, `NewName` and
+`Details` in registry rules are searched for as they are written, except with an EDR pipeline, which
+[rewrites them](edr-pipelines.md#registry-keys-and-values).
 
 ## Sysmon `EventType` values
 

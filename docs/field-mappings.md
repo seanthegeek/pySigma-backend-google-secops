@@ -25,12 +25,14 @@ one for each log source on [Products](products.md), such as `github`, from `mapp
 to UDM fields for that kind of event, and the common mappings (shared by every kind) are applied to the fields the group
 doesn't map. "common only" means the rule has no group of its own. The `metadata.event_type` filter and the rule's
 `event_types` key are explained on [Event types](event-types.md), and the conditions on the log type and the kind of
-Zeek log on [Products](products.md).
+Zeek log on [Products](products.md). [EDR pipelines](edr-pipelines.md) explains the one on a product's name for the
+event.
 
 For rules with `product: windows` and `service: sysmon`, and for more rules with the `secops_sysmon` pipeline, some
 fields are mapped before the groups are used, to where Google's parser for Sysmon stores them. [Sysmon](sysmon.md) lists
 them. The [`secops_defender` pipeline](edr-pipelines.md) does the same for the events of Microsoft Defender for
-Endpoint. Everything below is about the fields that are left.
+Endpoint, and also chooses their event types, which doesn't change the groups. Everything below is about the fields that
+are left.
 
 When several EventIDs have different groups, the groups are merged. Where two groups map the same Sigma field
 differently, the first of `file`, `network`, `process`, `registry`, `common` and `authentication` wins. That is the
@@ -69,7 +71,8 @@ one branch of an `or` and `EventID|re: '^14$'` don't count, and neither does `Ev
 In a registry rename rule, `TargetObject` maps to `src.registry.registry_key`. The `registry_rename` group holds that
 one mapping and goes in front of the others. Every other rule with the `registry` mappings, including a `registry_event`
 rule that covers EventIDs 12, 13 and 14 together, maps `TargetObject` to `target.registry.registry_key` (see
-[Limitations](limitations.md)).
+[Limitations](limitations.md)). With an [EDR pipeline](edr-pipelines.md#registry-keys-and-values), a path is searched in
+two fields, the key and the name of the value.
 
 ## Image loads
 
@@ -140,7 +143,7 @@ Where `Image`, `TargetFilename` and `OriginalFileName` go depends on the mapping
 
 `CurrentDirectory` and `PipeName` aren't mapped by any group (see [Limitations](limitations.md)). For Sysmon's events,
 several fields are where [Sysmon](sysmon.md#what-changes) says, and for Microsoft Defender for Endpoint's, where
-[EDR pipelines](edr-pipelines.md#stored-elsewhere) says.
+[EDR pipelines](edr-pipelines.md#microsoft-defender-for-endpoint) says.
 
 ## Command lines
 

@@ -51,9 +51,10 @@ In a YARA-L rule the condition is a line of its own in `events:`:
 - In a [correlation rule](correlation-rules.md), each base rule keeps its own log type and kind of Zeek log, so
   rules for different products, or for different Zeek logs, can be used together.
 - **If your logs have another log type**, for example because you use a parser of your own, set
-  [`prepend_metadata=false`](usage.md#backend-options). That leaves out the log type condition, and also the condition
-  on the kind of Zeek log and the event type filter, for every rule you convert. The field mappings stay. You can add
-  your own log type with [a pipeline of your own](custom-pipelines.md#add-a-condition-to-every-query).
+  [`prepend_metadata=false`](usage.md#backend-options). That leaves out the log type condition, and also the conditions
+  on the kind of Zeek log and on an [EDR product's name for the event](edr-pipelines.md) and the event type filter, for
+  every rule you convert. The field mappings stay. You can add your own log type with
+  [a pipeline of your own](custom-pipelines.md#add-a-condition-to-every-query).
 
 ## GitHub
 

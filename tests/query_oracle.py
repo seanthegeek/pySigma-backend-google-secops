@@ -48,6 +48,10 @@ which values are in its list (`placeholders`). On the query side it is `field in
 `nocase`, and the caller gives the rows of each list (`lists`). SecOps tests it on one value at a time, with NOT too
 (#55, D4 and D5).
 
+The key of a registry value and its name, joined to one text with a backslash between them, are read from
+`strings.concat(key, "\\", name)` (#215), which is compared only with a /regular expression/. A part that the event
+doesn't have is "". The Sigma side knows nothing of it, so a caller says itself what the rule means.
+
 A comparison of two text fields (|fieldref, #118) is about fields that hold one value. On the Sigma side a field that
 isn't set equals nothing. On the query side an unset field reads as "". So `a = b` holds here when both are unset, and
 `a != b` doesn't. When only one is set, the caller chooses whether `a != b` holds (`unset_differs`), because the
@@ -337,6 +341,8 @@ _TOKEN = re.compile(
     |(?P<kw>AND|OR|NOT)\b
     |net\.ip_in_range_cidr\((?:(?P<cm>any|all)\ )?(?P<cf>(?:\$event[0-9]+\.)?[A-Za-z_][\w.]*{_MAP_KEY})
         ,\ "(?P<cv>[^"]*)"\)
+    |strings\.concat\((?P<jk>(?:\$event[0-9]+\.)?[a-z_.]+),\ "\\\\",\ (?P<jn>(?:\$event[0-9]+\.)?[a-z_.]+)\)
+        \ (?P<jop>!?=)\ (?P<jv>/(?:[^/\\]|\\.)*/)(?P<jnc>\ nocase)?
     |(?P<lf>(?:\$event[0-9]+\.)?[A-Za-z_][\w.]*{_MAP_KEY})\ in(?:\ (?P<lk>regex|cidr))?\ %(?P<ln>[\w.]+)
         (?P<lnc>\ nocase)?
     |(?:(?P<m>any|all)\ )?(?P<f>(?:\$event[0-9]+\.)?[A-Za-z_][\w.]*{_MAP_KEY})
@@ -391,7 +397,7 @@ def _without_variable(field: str) -> str:
 
 def _names(match: re.Match[str]) -> list[str]:
     """The fields a token names, with their event variables."""
-    return [name for name in (match["cf"], match["f"], match["other"], match["lf"]) if name]
+    return [name for name in (match["cf"], match["f"], match["other"], match["lf"], match["jk"], match["jn"]) if name]
 
 
 def _tokens(query: str, variable: str) -> tuple[list[re.Match[str]], bool]:
@@ -436,6 +442,17 @@ def _field_comparison(match: re.Match[str], unset_differs: bool) -> _Node:
     return _Node(test, frozenset(names))
 
 
+def _joined_text(match: re.Match[str]) -> _Node:
+    """A comparison of two fields, joined to one text, with a regular expression."""
+    names = [_without_variable(match["jk"]), _without_variable(match["jn"])]
+
+    def test(copy: Event, original: Event) -> bool:
+        found = re.search(match["jv"][1:-1], "\\".join(str(copy[name]) for name in names), re.I if match["jnc"] else 0)
+        return (found is not None) is (match["jop"] == "=")
+
+    return _Node(test, frozenset(names))
+
+
 def _condition(
     match: re.Match[str],
     in_rule: bool,
@@ -450,6 +467,8 @@ def _condition(
     """
     if match["other"]:
         return _field_comparison(match, unset_differs)
+    if match["jk"]:
+        return _joined_text(match)
     name = _without_variable(match["cf"] or match["f"] or match["lf"])
     modifier = match["cm"] or match["m"]
 
@@ -587,7 +606,7 @@ def compile_query(
             take()
             if not in_rule:
                 atom = take()
-                if atom["kw"] or atom["lp"] or atom["rp"] or atom["m"] or atom["other"]:
+                if atom["kw"] or atom["lp"] or atom["rp"] or atom["m"] or atom["other"] or atom["jk"]:
                     raise UnsupportedQuery(f"The backend writes NOT only in front of a function call: {query!r}")
                 return _condition(atom, in_rule, unset_is_empty, unset_differs, lists or {}, negated=True)
             inner = parse_not()

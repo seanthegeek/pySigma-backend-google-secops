@@ -1,5 +1,5 @@
 """Which UDM event types a Sigma rule's query is filtered on, which groups of field mappings it uses, and which log
-types and kind of log it searches.
+types, kind of log and names of events it searches.
 
 The first two are separate decisions, made by separate code from separate tables, so that a change to one can't change
 the other:
@@ -46,6 +46,11 @@ the other:
 The log types are a third decision, which nothing in a rule but `product` and `service` changes: `log_types` reads them
 from `PRODUCT_SOURCES` for the `metadata.log_type = ...` condition (#114). For Zeek, the same table gives the kind of
 log for the `metadata.product_event_type = ...` condition (`product_event_types`, #129).
+
+Google's parser for an endpoint detection and response (EDR) product gives some events other types than these tables.
+The pipeline of such a product (`edr.py`) records the types for a rule, and the product's own names for the events when
+the types cover many others too, with `record_events_of_recorder`. `SetRuleEventSourceTransformation` uses them in place
+of the ones `resolve_event_types` gives (#215). The field groups stay.
 """
 
 import json
@@ -53,6 +58,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from importlib import resources
 from types import MappingProxyType
+from typing import Literal
 
 from sigma.conditions import (
     ConditionAND,
@@ -64,6 +70,27 @@ from sigma.correlations import SigmaCorrelationRule
 from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaRule
 from sigma.types import NoPlainConversionMixin, SigmaNumber, SigmaString, SigmaType
 
+# The UDM fields in which a parser puts the name that a product itself gives to an event.
+EventNameField = Literal["metadata.product_event_type", "security_result.summary"]
+
+
+@dataclass(frozen=True)
+class EventNames:
+    """The names that a product itself gives to events, any one of which a rule looks for, and the UDM field that has
+    them. They tell events apart that have the same UDM event type."""
+
+    field: EventNameField
+    names: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RecordedEvents:
+    """The events of one product that a rule is about: their UDM event types and, where those have other events too,
+    their names (#215)."""
+
+    event_types: frozenset[str]
+    names: EventNames | None = None
+
 
 @dataclass(frozen=True)
 class EventSource:
@@ -72,10 +99,35 @@ class EventSource:
     An empty `event_types` means no `metadata.event_type` filter is written. `field_groups` are keys of
     `get_field_mappings()`, usually one. When there are several, their mappings are merged, and where two map the same
     field differently, the earlier group in the tuple wins. An empty tuple means only the common mappings apply.
+
+    `event_names` are written as one more condition next to the filter. Only the pipeline of an EDR product gives them.
     """
 
     event_types: frozenset[str]
     field_groups: tuple[str, ...]
+    event_names: EventNames | None = None
+
+
+# Names of the plain Python attributes of a rule that hold its `EventSource`, and the `RecordedEvents` that the pipeline
+# of an EDR product chose. They aren't custom attributes, because pySigma puts every unknown top-level key of the rule
+# file into `custom_attributes`, so a rule could set a custom attribute of these names itself.
+_EVENT_SOURCE_ATTRIBUTE = "_secops_event_source"
+_RECORDED_EVENTS_ATTRIBUTE = "_secops_recorded_events"
+
+
+def event_source_of(rule: SigmaRule | SigmaCorrelationRule) -> EventSource | None:
+    """The `EventSource` that `SetRuleEventSourceTransformation` recorded for a rule, or `None`."""
+    return getattr(rule, _EVENT_SOURCE_ATTRIBUTE, None)
+
+
+def record_events_of_recorder(rule: SigmaRule, events: RecordedEvents) -> None:
+    """Record the events that the product whose pipeline runs has for a rule (#215)."""
+    setattr(rule, _RECORDED_EVENTS_ATTRIBUTE, events)
+
+
+def events_of_recorder(rule: SigmaRule | SigmaCorrelationRule) -> RecordedEvents | None:
+    """What `record_events_of_recorder` recorded for a rule, or `None`."""
+    return getattr(rule, _RECORDED_EVENTS_ATTRIBUTE, None)
 
 
 def _types(*event_types: str) -> frozenset[str]:
@@ -866,16 +918,22 @@ def sysmon_event_ids(rule: SigmaRule) -> frozenset[str]:
     return (of_category & required or of_category) if of_category else required
 
 
-def add_registry_rename_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
-    """Put the `registry_rename` group in front of `field_groups` when they include `registry` and the rule is a
-    registry rename rule: its category is `registry_rename`, or its condition requires `EventID: 14` and no other ID,
-    or `EventType: RenameKey` and no other type, in plain values as `pinned_values` reads them (#68, #69). The first
-    group wins, so `TargetObject`, the old name of a rename, maps to `src.registry.registry_key`."""
-    if "registry" in field_groups and (
+def is_registry_rename_rule(rule: SigmaRule) -> bool:
+    """Whether a rule about the registry is only about renames: its category is `registry_rename`, or its condition
+    requires `EventID: 14` and no other ID, or `EventType: RenameKey` and no other type, in plain values as
+    `pinned_values` reads them (#68, #69). In such a rule `TargetObject` is the old name."""
+    return (
         rule.logsource.category == "registry_rename"
         or _requires_only(rule, "EventID", "14")
         or _requires_only(rule, "EventType", "renamekey", ascii_only=True)
-    ):
+    )
+
+
+def add_registry_rename_group(rule: SigmaRule, field_groups: tuple[str, ...]) -> tuple[str, ...]:
+    """Put the `registry_rename` group in front of `field_groups` when they include `registry` and the rule is a
+    registry rename rule (`is_registry_rename_rule`). The first group wins, so `TargetObject`, the old name of a
+    rename, maps to `src.registry.registry_key`."""
+    if "registry" in field_groups and is_registry_rename_rule(rule):
         return ("registry_rename", *field_groups)
     return field_groups
 

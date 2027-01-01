@@ -72,6 +72,7 @@ from sigma.pipelines.secops.postprocessing import (
     record_correlation_body,
 )
 from sigma.pipelines.secops.quoting import _check_value_text, quoted_string
+from sigma.pipelines.secops.registry import FixedPattern, RegistryPath
 from sigma.pipelines.secops.transformations import DropEmptyTextTransformation, StarToExistsTransformation
 from sigma.pipelines.secops.web import URL, UrlPattern, is_url_part
 from sigma.pipelines.secops.yara_l import yara_l_pipeline
@@ -158,6 +159,9 @@ _LOOKUP_NAME = re.compile(r"(?P<table>[A-Za-z0-9_]+)(?:\.(?P<column>[A-Za-z0-9_]
 #   searched for as it is written:
 #   SecOpsBackend._url_condition, through _regex_body, between the fixed pattern text of a UrlPattern
 #   (sigma/pipelines/secops/web.py);
+# - a value on the path of a registry key and value that a product stores in two fields (#215):
+#   SecOpsBackend._registry_condition, through _regex_body, between the fixed pattern text (FixedPattern) of a
+#   RegistryPath (sigma/pipelines/secops/registry.py), or through convert_value_re for a |re pattern;
 # - a |re pattern: SecOpsBackend.convert_value_re, which keeps each backslash pair as written,
 #   puts a backslash before a / or " that isn't already escaped, and adds a (?i) style prefix
 #   for the |i, |m and |s flags;
@@ -424,8 +428,9 @@ class _Field:
     An _AllOf uses the bare name, because its two comparisons must be about the same value. AGENTS.md ("Repeated
     fields") lists what else does.
 
-    modified() is the only code that writes "all" or "any". A field that holds one value never gets them: in a rule
-    SecOps answers "cannot apply any/all on non-repeated fields" (#55).
+    modified() is the only code that writes "all" or "any" in a query. (metadata_field in yara_l_sections.py writes
+    "any" in a condition in front of the query.) A field that holds one value never gets them: in a rule SecOps answers
+    "cannot apply any/all on non-repeated fields" (#55).
     """
 
     name: str
@@ -867,6 +872,8 @@ class SecOpsBackend(TextQueryBackend):
     - In a proxy or web server rule, most conditions on a part of the URL are written as a pattern for the whole URL
       (#228, #229). So is a uri or c-uri that follows the host in a rule for Zeek's HTTP log (#129). The secops_udm
       pipeline decides what each looks for (web.py), and _url_condition writes it.
+    - With an EDR pipeline, a registry path is written as one pattern for the key and the name of the value, joined with
+      strings.concat (#215). registry.py decides what it looks for, and _registry_condition writes it.
     - A correlation rule (#97) is converted to a YARA-L rule with a match: section (see convert_correlation_rule):
       every type but value_percentile (a temporal type only for the conditions _temporal_condition in
       correlation.py accepts). The backend doesn't write one as a UDM search, so the default format refuses it.
@@ -882,11 +889,11 @@ class SecOpsBackend(TextQueryBackend):
       convert_condition_not and convert_condition_field_eq_val methods, so a subclass that overrides those hooks
       doesn't change how a rule is converted.
     - The one backend option is prepend_metadata (sigma-cli's -O prepend_metadata=false): False leaves the
-      metadata.log_type, metadata.product_event_type (the kind of Zeek log) and metadata.event_type conditions out,
-      True writes them. It wins over the argument of secops_udm_pipeline() and over the state an earlier pipeline
-      step set, and does nothing without that pipeline, which writes the conditions. Without it, the pipeline
-      decides. Any other keyword argument is a TypeError, so a subclass with options of its own must handle them
-      before it calls super().__init__().
+      metadata.log_type, metadata.product_event_type (the kind of Zeek log) and metadata.event_type conditions out, and
+      the one on the name an EDR product gives the event, and True writes them. It wins over the argument of
+      secops_udm_pipeline() and over the state an earlier pipeline step set, and does nothing without that pipeline,
+      which writes the conditions. Without it, the pipeline decides. Any other keyword argument is a TypeError, so a
+      subclass with options of its own must handle them before it calls super().__init__().
     """
 
     name: ClassVar[str] = "Google SecOps UDM backend"
@@ -1400,8 +1407,8 @@ class SecOpsBackend(TextQueryBackend):
         for position in slot.positions:
             base = asked.rules[position].rule
             metadata: list[str] = []
-            # The base rule's own log types, kind of log and event types, written under the same condition as for the
-            # rule itself: the prepend_metadata value in the state its conversion kept.
+            # The base rule's own metadata conditions, written under the same condition as for the rule itself: the
+            # prepend_metadata value in the state its conversion kept.
             if base.get_conversion_states()[0].processing_state.get("prepend_metadata") is True:
                 metadata = PrependMetadataPostprocessingTransformation.metadata_conditions(base, slot.number)
             queries = self._slot_queries(base, slot.number)
@@ -1943,11 +1950,12 @@ class SecOpsBackend(TextQueryBackend):
         a timestamp, bytes or a field of another such type goes to _refused_condition, which raises. A number or a
         comparison on a string field (or a grouped field whose members are all strings) goes to
         _number_on_string_field. For other fields: strings, numbers, regular expressions, comparisons, null and
-        exists become a _Comparison, CIDR values a _FunctionCall, and field references a _FieldComparison
-        (_field_comparison). The other types keep pySigma's writers, which return plain text or raise: a boolean raises
-        SigmaFeatureNotSupportedByBackendError (pySigma raises it since 2.4.1), because the backend defines no template
-        for it, and a query expression returns its text. An expansion never gets here:
-        _field_written writes it as an OR of its values, each of which comes back here.
+        exists become a _Comparison (so do a UrlPattern and a RegistryPath, patterns that the pipeline made), CIDR
+        values a _FunctionCall, and field references a _FieldComparison (_field_comparison). The other types keep
+        pySigma's writers, which return plain text or raise: a boolean raises SigmaFeatureNotSupportedByBackendError
+        (pySigma raises it since 2.4.1), because the backend defines no template for it, and a query expression returns
+        its text. An expansion never gets here: _field_written writes it as an OR of its values, each of which comes
+        back here.
         """
         value = cond.value
         # A timestamp part is a SigmaNumber, including inside a comparison such as |hour|gt. Writing just its
@@ -1969,6 +1977,8 @@ class SecOpsBackend(TextQueryBackend):
         field = self._field_of(cond.field)
         if isinstance(value, UrlPattern):
             return self._url_condition(field, value, getattr(cond, "source", None))
+        if isinstance(value, RegistryPath):
+            return self._registry_condition(cond, value, state)
         if isinstance(value, (SigmaNumber, SigmaCompareExpression)) and (
             value_kind(strip_event_variable(cond.field), self.udm_schema) == "string"
         ):
@@ -2024,6 +2034,37 @@ class SecOpsBackend(TextQueryBackend):
         joined = f"({'|'.join(texts)})" if len(texts) > 1 else "".join(texts)
         literal = _regex_literal(value.before + joined + value.after, source)
         return _Comparison(field, "!=" if value.absent else "=", literal, value.nocase)
+
+    def _registry_condition(
+        self, cond: ConditionFieldEqualsValueExpression, value: RegistryPath, state: ConversionState
+    ) -> _Comparison:
+        """Write a condition on a registry path that a product stores in two fields, the key and the name of the value.
+
+        This is the only place that writes strings.concat. It joins the two with a backslash between them, as Sigma
+        rules write a path. registry.py decides what to look for. Only the values in it are a rule's text, and they are
+        written by _regex_body or convert_value_re, like any other value.
+        """
+        source = getattr(cond, "source", None)
+        prefix = "" if self._in_search(cond.field) else EVENT_VARIABLE_PREFIX
+        key, name = (self.escape_and_quote_field(field) for field in (cond.field, prefix + value.name_field))
+        # Neither field can hold several values, and SecOps accepts "any" and "all" only in front of a field.
+        separator = quoted_string("\\")
+        joined = _Field(f"strings.concat({key}, {separator}, {name})", False, self._in_search(cond.field))
+        if isinstance(value.pattern, SigmaRegularExpression):
+            pattern = self.convert_value_re(value.pattern, state)
+            nocase = SigmaRegularExpressionFlag.IGNORECASE in value.pattern.flags
+        else:
+            pattern = "|".join("".join(map(self._registry_text, row)) for row in value.pattern)
+            nocase = value.nocase
+        return _Comparison(joined, "=", _regex_literal(pattern, source), nocase)
+
+    @staticmethod
+    def _registry_text(piece: FixedPattern | SigmaString) -> str:
+        """The pattern for one piece of a RegistryPath. A "*" at an end of a piece is one inside the rule's value."""
+        if isinstance(piece, FixedPattern):
+            return piece.text
+        pattern, leading, trailing = _regex_body(piece)
+        return (".*" if leading else "") + pattern + (".*" if trailing else "")
 
     def _field_comparison(
         self, cond: ConditionFieldEqualsValueExpression, reference: SigmaFieldReference
@@ -2175,8 +2216,9 @@ class SecOpsBackend(TextQueryBackend):
         such as |all gives (convert_and_as_in is false), whose parts are all conditions on one and the same field with a
         string or a number as the value. Since 2.6.0 it also refuses a timestamp part, which is a number. Wildcards are
         allowed (in_expressions_allow_wildcards). So a list with null, a |re pattern, a |cidr value, an expansion or any
-        other type of value, such as a UrlPattern (web.py), is written as its separate conditions, each through
-        _field_written. So is a list with "*" alone, which is exists: true by then (StarToExistsTransformation, #187).
+        other type of value, such as a UrlPattern (web.py) or a RegistryPath (registry.py), is written as its separate
+        conditions, each through _field_written. So is a list with "*" alone, which is exists: true by then
+        (StarToExistsTransformation, #187).
         On top of that, the same happens in these cases:
 
         - a value is a timestamp part, which _field_condition rejects;

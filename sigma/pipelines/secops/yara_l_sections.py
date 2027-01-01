@@ -9,6 +9,7 @@ the metadata conditions written by PrependMetadataPostprocessingTransformation):
 - event_variable() writes an event variable, $event<N>;
 - event_lines() writes the lines of the events: section from the metadata conditions (are_metadata_conditions) and the
   query, and decides which of them need parentheses (#102);
+- metadata_field() writes the field of a metadata condition;
 - event_field() writes a field of an event outside the query, $event<N>.<field>;
 - variable_name() writes the name of an outcome variable, and placeholder_name() the name of a match variable;
 - risk_score_line() writes the $risk_score line, from the fixed table RISK_SCORES;
@@ -74,7 +75,8 @@ _GROUP_PREFIX = "group_"
 METADATA_NAMES: Mapping[str, re.Pattern[str]] = MappingProxyType(
     {
         "metadata.log_type": re.compile(r"[A-Z0-9_]+"),
-        "metadata.product_event_type": re.compile(r"[a-z0-9_]+"),
+        "metadata.product_event_type": re.compile(r"[A-Za-z0-9_]+"),
+        "security_result.summary": re.compile(r"[A-Za-z0-9_]+"),
         "metadata.event_type": re.compile(r"[A-Z0-9_]+"),
     }
 )
@@ -83,7 +85,13 @@ writes one, and are_metadata_conditions() reads the written text with it."""
 
 METADATA_FIELDS = tuple(METADATA_NAMES)
 """The fields of the metadata conditions, which are written in front of a rule's query, in the order they are written:
-the log types of the rule's product (#114), the kind of that product's log (#129), and the rule's event types."""
+the log types of the rule's product (#114), the kind of that product's log (#129) or the name a product gives the event
+(#215), and the rule's event types."""
+
+REPEATED_METADATA_FIELDS = frozenset({"security_result.summary"})
+"""The fields of the metadata conditions that can hold several values. SecOps needs "any" in front of one in a rule to
+look at the whole list, and rejects "any" in front of any other field (#55). tests/test_yara_l_sections.py compares this
+with the UDM field schema."""
 
 MAX_RULE_CHARACTERS = 1_000_000
 """The longest YARA-L rule SecOps accepts, in characters. A tenant rejected a longer one with "compilation error
@@ -185,9 +193,15 @@ def event_variable(n: int) -> str:
     return f"$event{n}"
 
 
+def metadata_field(variable: str, field: str) -> str:
+    """Write a field of METADATA_NAMES for an event variable, with "any" in front when it can hold several values."""
+    return f"{'any ' if field in REPEATED_METADATA_FIELDS else ''}{variable}.{field}"
+
+
 def _is_condition_on(variable: str, field: str, text: str) -> bool:
-    """Whether text is exactly '<variable>.<field> = "NAME"', or several of these joined by " OR "."""
-    one = re.escape(f"{variable}.{field}") + f' = "{METADATA_NAMES[field].pattern}"'
+    """Whether text is exactly '<variable>.<field> = "NAME"', or several of these joined by " OR ". A field that can
+    hold several values must have "any" in front (metadata_field), and no other field may."""
+    one = re.escape(metadata_field(variable, field)) + f' = "{METADATA_NAMES[field].pattern}"'
     return re.fullmatch(f"{one}(?: OR {one})*", text) is not None
 
 

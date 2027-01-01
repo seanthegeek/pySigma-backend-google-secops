@@ -14,9 +14,10 @@ by AttackIQ as `pysigma-backend-secops`.
   `pipeline.vars.backend_<name>` needs its value under `vars:` in the pipeline file instead
   ([#117](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/117)).
 - The event types the pipeline stores on a converted rule (`rule.custom_attributes["event_types"]`) are a sorted
-  list, and the attribute is missing when there are none. 1.0.0 stored a Python `set`, also an empty one, so Python
-  code that expects a set needs updating. `to_dict()` saves a list or nothing, and a rule saved after a conversion
-  to the default format isn't refused for its saved `event_types` when it is converted again
+  list, and the attribute is missing when there are none, or when the query also has a condition on a product's own
+  name for the event, as in `pipe_created` rules with `secops_defender`. 1.0.0 stored a Python `set`, also an empty
+  one, so Python code that expects a set needs updating. `to_dict()` saves a list or nothing, and a rule saved after a
+  conversion to the default format isn't refused for its saved `event_types` when it is converted again
   ([#189](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/189)).
 - The README is an overview. Installation, usage, event types, field mappings, field values, enum fields, numeric
   and boolean fields, and limitations are pages under `docs/`.
@@ -471,7 +472,8 @@ by AttackIQ as `pysigma-backend-secops`.
   ([#40](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/40),
   [#102](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/102)):
   - the event-type line has none for a single event type, and keeps them for several, which are joined with `OR`. The
-    same goes for the log type line of a rule that names a product. The line for the kind of Zeek log never has them;
+    same goes for the log type line of a rule that names a product. The lines for the kind of Zeek log and for an EDR
+    product's name for the event never have them;
   - the query line has none only when the backend wrote it from the rule's condition and knows its text has no `OR`
     outside parentheses. It keeps them when the text has one (such as an `OR` of two selections, or a `|windash` or
     `|base64offset` value on its own), when the backend can't tell (a query expression that isn't part of an `and`),
@@ -823,9 +825,9 @@ by AttackIQ as `pysigma-backend-secops`.
   first product: a rule with `product: github` gets `metadata.log_type = "GITHUB"` in front of its query, and `action`,
   `actor`, `actor_ip`, `actor_location.country_code`, `user`, `org`, `repo`, `user_agent`, `oauth_application` and
   `hashed_token` are mapped. `prepend_metadata=false` leaves out the log type condition, the condition on the
-  kind of log that a Zeek rule has, and the event type filter. Rules for operating systems, categories and services get
-  no log type condition. The mappings follow Google's parser page. See
-  [Products](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/products.md).
+  kind of log that a Zeek rule has, the one on the name an EDR product gives the event, and the event type filter. Rules
+  for operating systems, categories and services get no log type condition. The mappings follow Google's parser page.
+  See [Products](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/products.md).
 - Rules for OneLogin, Cisco Duo and FortiGate search only that product's logs and have their fields mapped
   ([#132](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/132),
   [#130](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/130)): `product: onelogin` with
@@ -921,11 +923,19 @@ by AttackIQ as `pysigma-backend-secops`.
   [Sysmon](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/sysmon.md).
 - The `secops_defender` pipeline, for events recorded by Microsoft Defender for Endpoint
   ([#215](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/215)). It maps the fields that Google's
-  parser for Defender stores in other places than `secops_udm` looks in, such as `IntegrityLevel` in process
-  creations, and searches `Image` there in both fields that the parser may store it in. A field that Defender doesn't
-  log, or logs in another form than Sigma rules expect, such as `TargetObject` in registry rules, is an error that says
-  why. Use it together with `secops_udm` (`-p secops_defender -p secops_udm`), and not with `secops_sysmon`. The
-  mappings follow Google's parser page and haven't been checked on real Defender events. See
+  parser for Defender stores in other places than `secops_udm` looks in, such as `IntegrityLevel` in process creations,
+  and searches `Image` there in both fields that the parser may store it in. In registry rules, a condition on
+  `TargetObject` or `NewName` searches the key and the name of the value as one path, joined with `strings.concat`, in
+  every spelling of the root (`HKLM`, `HKEY_LOCAL_MACHINE` and others) and with `ControlSet001` for `CurrentControlSet`.
+  `Details` searches `DWORD (0x00000004)` as `4` and `(Empty)` as no data. A field that Defender doesn't log, or logs in
+  another form than Sigma rules expect, such as `LogonId`, is an error that says why. The pipeline searches the event
+  types that Google's parser gives Defender's events, on every operating system. Rules in the categories
+  `create_remote_thread`, `pipe_created` and `wmi_event` also search for Defender's own name for the event, such as
+  `security_result.summary = "NamedPipeEvent"`, because the parser gives their event type to more than 20 kinds of
+  event. Rules in the categories `raw_access_thread`, `process_tampering` and `file_executable_detected` are errors,
+  because Defender has no such event. A rule's own `event_types` wins over all three. Use it together with `secops_udm`
+  (`-p secops_defender -p secops_udm`), and not with `secops_sysmon`. The mappings follow Google's parser page and
+  haven't been checked on real Defender events. See
   [EDR pipelines](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/edr-pipelines.md).
 - `not` in front of a data table or reference list lookup, which a pipeline's `query_expression_placeholders` step
   writes for a `|expand` placeholder, is converted on a field that holds one value
@@ -936,8 +946,8 @@ by AttackIQ as `pysigma-backend-secops`.
   with any other text, `not` in front of a lookup is an error. See
   [Data table and reference list lookups](docs/data-tables.md).
 - The backend option `prepend_metadata`, so sigma-cli can leave out the `metadata.event_type` filter, the
-  `metadata.log_type` condition and the condition on the kind of Zeek log with `-O prepend_metadata=false`. It wins over
-  the argument of `secops_udm_pipeline()`
+  `metadata.log_type` condition and the conditions on the kind of Zeek log and on an EDR product's name for the event
+  with `-O prepend_metadata=false`. It wins over the argument of `secops_udm_pipeline()`
   ([#117](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/117),
   [#114](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/114),
   [#129](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/129)).
@@ -947,11 +957,11 @@ by AttackIQ as `pysigma-backend-secops`.
   referenced rule, any one of them, or a mix such as `a and (b or c)`, and `temporal_ordered` also converts
   `a and not b`: no `b` within the timespan after `a`, or before it, as the order of the rules says
   ([#173](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/173)). `value_percentile`, `not` in
-  `temporal`, "at least 2 of 3", `or` between anything but rule names, correlations of correlations,
-  group-by fields that stand for several UDM fields (such as `ComputerName`) or for a part of the URL (such as
-  `cs-uri-stem`), more than 20 group-by entries, processing pipelines that rearrange a rule's `fields` or refuse unknown
-  names, and the `default` format are refused.
-  See [Correlation rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/correlation-rules.md).
+  `temporal`, "at least 2 of 3", `or` between anything but rule names, correlations of correlations, group-by fields
+  that stand for several UDM fields (such as `ComputerName`, or `TargetObject` with `secops_defender`) or for a part of
+  the URL (such as `cs-uri-stem`), more than 20 group-by entries, processing pipelines that rearrange a rule's `fields`
+  or refuse unknown names, and the `default` format are refused. See
+  [Correlation rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/correlation-rules.md).
 - Map fields with a key, such as `additional.fields["key"]` and `target.labels["key"]`, can be used in rules,
   correlation rules and your own pipelines, in both formats
   ([#111](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/111)). They are written as text fields
