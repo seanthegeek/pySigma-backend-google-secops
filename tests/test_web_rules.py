@@ -773,7 +773,7 @@ def _only(rules: SigmaCollection) -> SigmaRule:
     return rule
 
 
-# The conditions that are searched for as they are written. pySigma can't save an empty list, with any field.
+# The conditions that are searched for as they are written.
 SAVED = {shape for shape, (_, _, query, _) in SHAPES.items() if r"^([" not in query and r"\?" not in query}
 
 

@@ -29,7 +29,7 @@ from sigma.pipelines.secops.transformations import _ExistsFromStar
 from sigma.pipelines.secops.web import UrlPattern
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import QueryExpressionPlaceholderTransformation
-from sigma.rule import SigmaRule
+from sigma.rule import SigmaDetectionItem, SigmaRule
 from sigma.types import (
     SigmaBool,
     SigmaCasedString,
@@ -44,9 +44,9 @@ from sigma.types import (
     SigmaRegularExpression,
     SigmaString,
     SigmaTimestampPart,
-    SigmaType,
 )
 from tests.correlation_helpers import collection, correlation, expected_rule, new_backend
+from tests.pysigma_versions import encoded_strings, value_types
 from tests.query_oracle import Event, Scalar, UnsupportedQuery, compile_query, disagreements, query_line, sigma_matches
 from tests.random_rules import ALIASES, compare_many
 from tests.repeated_fields import REPEATED as REPEATED_FIELDS
@@ -511,14 +511,32 @@ OTHER_TYPES = [UrlPattern]
 _NAME = re.compile(r"(?P<word>\b(?:any|all) )?(?P<name>\$event1\.(?P<field>[a-z0-9_.]+))")
 
 
-def _value_types(root: type) -> set[type]:
-    return {found for sub in root.__subclasses__() for found in {sub, *_value_types(sub)}}
+# pySigma 2.6.0's strings with encoded bytes (tests/pysigma_versions.py), which no parsed rule keeps, so each is put in
+# place of the value after parsing.
+ENCODED_VALUES = encoded_strings("a")
 
 
 def test_every_value_type_is_listed():
-    # Not the types that other tests define.
-    ours = {value_type for value_type in _value_types(SigmaType) if value_type.__module__.startswith("sigma.")}
-    assert ours == {*EVERY_TYPE, *REFUSED_TYPES, *OTHER_TYPES}
+    assert set(value_types()) == {*EVERY_TYPE, *REFUSED_TYPES, *OTHER_TYPES, *ENCODED_VALUES}
+
+
+@pytest.mark.parametrize("value_type", ENCODED_VALUES, ids=lambda t: t.__name__)
+def test_a_string_with_encoded_bytes_has_any_or_all(value_type: type):
+    nocase = "" if issubclass(value_type, SigmaCasedString) else " nocase"
+    for condition, line in (
+        ("sel", f'any $event1.{REPEATED} = "a"{nocase}'),
+        ("not sel", f'all $event1.{REPEATED} != "a"{nocase}'),
+    ):
+        rules = SigmaCollection.from_yaml(RULE.format(sel=f"{REPEATED}: x", condition=condition))
+        [rule] = rules.rules
+        assert isinstance(rule, SigmaRule)
+        item = rule.detection.detections["sel"].detection_items[0]
+        assert isinstance(item, SigmaDetectionItem)
+        item.value = [ENCODED_VALUES[value_type]]
+        assert SecOpsBackend(secops_udm_pipeline()).convert(rules, "yara_l") == [
+            'rule sigma_repeated {\n  meta:\n    rule_name = "Repeated"\n\n  events:\n'
+            f"    {line}\n\n  condition:\n    $event1\n}}"
+        ]
 
 
 @pytest.mark.parametrize(

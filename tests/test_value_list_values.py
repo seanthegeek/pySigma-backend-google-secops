@@ -25,6 +25,7 @@ from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaPlaceh
 from sigma.pipelines.secops import secops_udm_pipeline
 from sigma.rule import SigmaRule
 from sigma.types import SigmaNumber
+from tests.pysigma_versions import PYSIGMA_2_6_OR_NEWER
 from tests.query_oracle import Event, disagreements, query_line
 from tests.repeated_fields import any_value, every_value, search_text
 
@@ -382,7 +383,6 @@ LISTS_WITH_A_BAD_NUMBER: dict[str, dict | list] = {
     "cased": [{"F|cased": "Abc"}, {"F": "B"}],
     "line break": {"F": ["a\nb", "B"]},
     "placeholder": [{"F|expand": "%foo%"}, {"F": "B"}],
-    "timestamp part": [{"F|hour": 1}, {"F": "B"}],
     "cased line break": [{"F|cased": "a\nb"}, {"F": "B"}],
 }
 
@@ -413,6 +413,22 @@ def test_a_number_rejected_alone_is_rejected_in_a_list_with_the_same_error(
     for name, section in LISTS_WITH_A_BAD_NUMBER.items():
         detection = {"sel": _with_number(_named(section, field), value), "other": OTHER}
         assert _error(detection, condition, output_format) == message(field), name
+
+
+@FORMATS
+@pytest.mark.parametrize("condition", ["sel", "not sel", "sel and other", "not sel or other"])
+@pytest.mark.parametrize("field", [FIELD, "metadata.product_event_type", "hostname", "process_id", "hash"])
+@pytest.mark.parametrize("number", BAD_NUMBERS)
+def test_a_bad_number_in_a_list_with_a_timestamp_part(number: str, field: str, condition: str, output_format: str):
+    # Before pySigma 2.6.0, the list is one that could be written as a value list, so its numbers are checked first and
+    # the number's error is given in either order. Since 2.6.0, pySigma has a list with a timestamp part written value
+    # by value, so the first value that can't be written gives the error.
+    value, message = BAD_NUMBERS[number]
+    part, bad = {field + "|hour": 1}, {field: value}
+    timestamp = "The SecOps backend doesn't support the timestamp modifier |hour"
+    part_first = timestamp if PYSIGMA_2_6_OR_NEWER else message(field)
+    assert _error({"sel": [part, bad], "other": OTHER}, condition, output_format) == part_first
+    assert _error({"sel": [bad, part], "other": OTHER}, condition, output_format) == message(field)
 
 
 def test_the_error_for_a_number_has_the_numbers_own_location():

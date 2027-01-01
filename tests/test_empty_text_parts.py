@@ -221,7 +221,7 @@ def test_an_md5_value_with_an_empty_part_after_another_value_of_a_list():
 
 
 class _EmptyTheSlashForm(DetectionItemTransformation):
-    """Empties the text "/a" inside an expansion, which pySigma's own string steps leave alone."""
+    """Empties the text "/a" inside an expansion, which pySigma's own string steps leave alone before 2.6.0."""
 
     def apply_detection_item(self, detection_item: SigmaDetectionItem) -> None:
         for expansion in detection_item.value:
