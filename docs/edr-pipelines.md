@@ -333,7 +333,7 @@ registry events get a `REGISTRY_` type by the kind of operation, and names only 
 
 A rule in one of these categories is an error, whatever its fields, so sigma-cli's `-s` option skips it.
 
-- **`pipe_created`:** on Windows, Falcon is known to log named pipes only in detections.
+- **`pipe_created`:** apart from SMB pipes, Falcon is known to log named pipes on Windows only in detections.
 - **`create_stream_hash`:** Falcon logs only the mark of a downloaded file, and not the content or the hash of a stream.
 - **`raw_access_thread`, `process_tampering`:** no source describes what Falcon logs in place of Sysmon's values.
 - **`registry_rename`:** Falcon logs no event for a renamed registry key.
@@ -387,10 +387,11 @@ describes. "Page" is the parser's page, and "events" means checked on real event
   into [numbers](field-values.md#integritylevel). A SID such as `S-1-16-12288` finds nothing.
 - **`LogonId` is converted,** because Falcon writes it as a decimal number, and the system account's as `SYSTEM`. Text
   that isn't a number, such as `null`, is searched as it is. A number that isn't a logon ID is an error, and so is a
-  value with a wildcard, a `|re` pattern or `|cased`. It can't be compared with another field.
+  value with a wildcard, a `|expand` placeholder, a `|re` pattern or `|cased`. It can't be compared with another field.
 - **Import hashes** in `Hashes` (`IMPHASH=`) are searched there too. The field is filled only when SecOps adds data from
   VirusTotal, which Google's page about enrichment says depends on the license. It was checked on process events only.
-  Values are read as under [Hashes](field-values.md#hashes).
+  Values are read as under [Hashes](field-values.md#hashes). In a `driver_load` rule an import hash finds nothing in the
+  events that were checked, because they have the driver in `principal.process.file`.
 - **`OriginalFileName`, `Description`, `Product` and `Company` of a loaded module** are where SecOps has the module
   itself, which was checked. Whether they are filled wasn't.
 
@@ -491,15 +492,19 @@ After a conversion, pySigma's `to_dict()` can't save a rule with a value that wa
 
 ### Registry rules with Falcon
 
-The key, the name of the value and its data are in separate fields. All of this was checked on real events.
+The key, the name of the value and its data are in separate fields. What was checked on real events is the form of a key
+under `HKLM\`, the name of a value, the two fields for the data and the empty name of a key's default value. The keys of
+users and the form of a `QWORD` weren't.
 
 - **`TargetObject` is searched as the key and the name of the value joined to one text,** as described in
   [Registry keys and values](#registry-keys-and-values). What it says about roots, `CurrentControlSet`, lists, `|cased`,
   `|re`, `null`, and what can't be converted is true here too. Falcon writes a key as
-  `\REGISTRY\MACHINE\SYSTEM\ControlSet001\...`, and the rule's `HKLM\` and `HKU\` find that spelling.
+  `\REGISTRY\MACHINE\SYSTEM\ControlSet001\...`, and the rule's `HKLM\` finds that spelling. In the same way, `HKU\`
+  finds `\REGISTRY\USER\`.
 - **`(Default)` at the end of a path also finds a value without a name,** because Falcon writes the default value of a
   key that way.
-- **`HKCU` is looked for as written.** Falcon's keys of a user start with `\REGISTRY\USER\` and the user's SID.
+- **`HKCU` is looked for as written.** If Falcon writes the keys of a user in the same form, with `\REGISTRY\USER\` and
+  the user's SID, it finds nothing.
 
 `Details` is searched in `additional.fields["RegStringValue"]`, or for a number in Sysmon's form in
 `additional.fields["RegNumericValue"]`:
@@ -512,7 +517,7 @@ The key, the name of the value and its data are in separate fields. All of this 
 | `(Empty)` | events where neither is set | both |
 
 - **A plain number such as `1` is searched only in the text field,** which also held the number of a `DWORD`.
-- **Whether a `QWORD` is written as a decimal number wasn't checked.**
+- **Whether a `QWORD` is written as a decimal number isn't known.**
 - The other values are read as described in [Registry data](#registry-data), and the same ones are errors.
 - **The data of an `AsepValueUpdate` event in `Data1` isn't searched.** The page moves it from
   `target.registry.registry_value_data` to `additional.fields["Data1"]`.
@@ -565,10 +570,10 @@ map the field in a pipeline of your own. Outside a condition these fields aren't
   the start of that process.
 - **For an incoming connection, the program isn't found.** The page puts the program that accepts a connection in
   `target.process`, and `Image` searches `principal.process`.
-- **Some older events aren't found,** because the page gives them another type or field before the change:
-  `ExecutableDeleted` and `RegGenericKeyUpdate` events had the type `GENERIC_EVENT`, and a `FileRenameInfo` event had
-  the old name of the file in `target.file.names`. For the same reason, `TargetFilename` in a `file_rename` rule can
-  find that old name.
+- **Some older events aren't found,** because the page gives them another type or field before the change. For example,
+  `ExecutableDeleted` and `RegGenericKeyUpdate` events had the type `GENERIC_EVENT`, `RegCrowdstrikeValueUpdate` events
+  had `REGISTRY_UNCATEGORIZED`, and a `FileRenameInfo` event had the old name of the file in `target.file.names`. For
+  the same reason, `TargetFilename` in a `file_rename` rule can find that old name.
 - **`wmi_event` rules find only events that bind a filter to a consumer.** Sysmon also logs a new filter and a new
   consumer.
 - **A connection can lack the name of its destination.** A rule on `DestinationHostname` misses those connections, and

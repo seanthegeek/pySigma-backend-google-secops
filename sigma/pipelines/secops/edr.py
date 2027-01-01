@@ -734,8 +734,9 @@ CROWDSTRIKE = EdrProduct(
         # The page: "DriverLoad | CompanyName | target.user.company_name |", so the new version has it nowhere.
         RefusedFields(("Description", "Product", "Company"), _FALCON_UNKNOWN, _in("driver_load")),
         # The page has "UnsignedModuleLoad | SignatureState | additional.fields.SignatureState |
-        # target.file.signature_info.sigcheck.verification_message", for that event alone. The dictionary has numbers
-        # such as ImageSignatureLevel for ClassifiedModuleLoad.
+        # target.file.signature_info.sigcheck.verification_message", and the same for SignInfo,
+        # SignInfoWithCertAndContext and SignInfoWithContext, but for no other event about a module or a driver. The
+        # dictionary has numbers such as ImageSignatureLevel for ClassifiedModuleLoad.
         RefusedFields(("Signed", "Signature", "SignatureStatus"), _FALCON_OTHER_FORM, _in("image_load", "driver_load")),
         # DestinationHostname has no row in either table, because `secops_udm` maps it to `target.hostname`. The page:
         # "NetworkConnectIP4, NetworkConnectIP6 | RemoteHost | If ConnectionDirection is equal to 0, then the
@@ -822,8 +823,14 @@ CROWDSTRIKE = EdrProduct(
         LoggedEvents(_in("wmi_event"), _in(), ("WmiFilterConsumerBindingEtw",)),
     ),
     not_logged=(
-        # The dictionary has no NamedPipe event for Windows, and NamedPipeDetectInfo for detections.
-        NotLogged(_in("pipe_created"), "on Windows, Falcon is known to log named pipes only in detections"),
+        # The dictionary has no NamedPipe event for Windows, which the page has, and NamedPipeDetectInfo for detections.
+        # Its other events about pipes on Windows are about SMB:
+        # SmbClientNamedPipeConnectEtw, "when a machine connects to a remote SMB named pipe", and
+        # SmbServerLocalNamedPipeOpenedEtw, which it doesn't describe.
+        NotLogged(
+            _in("pipe_created"),
+            "apart from SMB pipes, Falcon is known to log named pipes on Windows only in detections",
+        ),
         # The dictionary has MotwWritten, with the fields of a mark of the web.
         NotLogged(
             _in("create_stream_hash"),
@@ -836,10 +843,11 @@ CROWDSTRIKE = EdrProduct(
         ),
         NotLogged(_in("registry_rename"), _NO_RENAMES_BY_FALCON),
     ),
-    # No rows. Checked on real events: the key is written as \REGISTRY\MACHINE\SYSTEM\ControlSet001\..., the default
-    # value of a key has an empty name, RegStringValue has the text, and also the number of a DWORD, and RegNumericValue
-    # has the number in decimal text. Only AsepValueUpdate has Data1, which isn't searched: "AsepValueUpdate | Data1 |
-    # target.registry.registry_value_data | additional.fields.Data1".
+    # No rows. Checked on real events: a machine key is written as \REGISTRY\MACHINE\SYSTEM\ControlSet001\..., the
+    # default value of a key has an empty name, RegStringValue has the text, and also the number of a DWORD, and
+    # RegNumericValue has the number in decimal text. The keys of users and a QWORD weren't checked. Only
+    # AsepValueUpdate has Data1, which isn't searched: "AsepValueUpdate | Data1 | target.registry.registry_value_data |
+    # additional.fields.Data1".
     registry=RegistryFields(
         key="target.registry.registry_key",
         name="target.registry.registry_value_name",

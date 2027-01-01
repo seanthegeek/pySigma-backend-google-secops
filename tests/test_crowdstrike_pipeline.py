@@ -528,6 +528,14 @@ def test_other_pipelines_keep_their_import_hash_field(other: Any, output_format:
         )
 
 
+def test_the_import_hash_field_of_an_earlier_pipeline_does_not_stay():
+    """One rule object, first only with Falcon's pipeline, which leaves the value for secops_udm, and then with
+    Defender's, which has no field of its own for import hashes."""
+    rules = SigmaCollection.from_dicts([_rule("process_creation", {"Hashes": "IMPHASH=aa"})])
+    assert SecOpsBackend(secops_crowdstrike_pipeline()).convert(rules) == ['Hashes = "IMPHASH=aa" nocase']
+    assert SecOpsBackend(secops_defender_pipeline() + _udm()).convert(rules) == [f'{SYSMON_IMPORT_HASH} = "aa" nocase']
+
+
 def test_a_rule_file_cannot_choose_the_import_hash_field():
     """pySigma puts every unknown key of a rule file into custom_attributes."""
     rule = _rule("process_creation", {"Hashes": "IMPHASH=aa"}) | {"_secops_import_hash_field": "principal.hostname"}
@@ -651,7 +659,7 @@ EVENTS: dict[str, tuple[list[str], list[str]]] = {
     "wmi_event": ([], ["WmiFilterConsumerBindingEtw"]),
 }
 NOT_LOGGED_REASONS = {
-    "pipe_created": "on Windows, Falcon is known to log named pipes only in detections",
+    "pipe_created": "apart from SMB pipes, Falcon is known to log named pipes on Windows only in detections",
     "create_stream_hash": (
         "Falcon logs only the mark of a downloaded file, and not the content or the hash of a stream"
     ),
