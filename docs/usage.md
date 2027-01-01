@@ -167,8 +167,8 @@ a [Zeek](products.md#zeek) rule or the product's name for the event that an [EDR
 event type, then the query. A line is put in parentheses unless it can't have an `OR` outside them:
 
 - The log type line and the event type line have no parentheses when they have a single type. Several types are joined
-  with `OR` and kept in parentheses. The line for the kind of Zeek log or for the name of the event always has a single
-  name, so it never has parentheses.
+  with `OR` and kept in parentheses. The same is true of the line for the kind of Zeek log or
+  for the name of the event.
 - The query line has no parentheses only when the backend has checked that the query it wrote has no `OR` outside
   parentheses. Any other query keeps them, for example when a query callback or another postprocessing step changed
   it.
@@ -353,7 +353,9 @@ Under `not`, or with `|neq`, it is written:
   an error, because its domain and name are in two fields. For Defender's, so is comparing `Image` in a
   `process_creation` rule, because the path can be in
   [either of two fields](edr-pipelines.md#stored-elsewhere), and `TargetObject` or `NewName` in a registry rule, because
-  the path is [split between two](edr-pipelines.md#registry-keys-and-values).
+  the path is [split between two](edr-pipelines.md#registry-keys-and-values). For CrowdStrike Falcon's, comparing
+  `TargetObject`, `LogonId` or a field that is [in either of two](edr-pipelines.md#falcon-fields-stored-elsewhere), such
+  as `TargetFilename`, is an error too.
 - In a proxy or web server rule, comparing a field for a part of the URL, such as `cs-uri-stem`, is an error (see
   [Conditions on the URL](web-and-dns-rules.md#conditions-on-the-url)).
 - In Sigma a field that isn't set equals nothing, so the first form leaves out events where neither field is set, and
@@ -373,8 +375,8 @@ The backend provides the following processing pipelines in `sigma.pipelines.seco
 - `secops_udm_pipeline`: Converts Sigma rules into Google SecOps UDM (Unified Data Model) compatible format.
 - `secops_sysmon_pipeline`: Maps the fields that Google's parser for Sysmon stores elsewhere. Add it in front of
   `secops_udm_pipeline` when Sysmon for Windows recorded the events (see [Sysmon](sysmon.md)).
-- `secops_defender_pipeline`: The same for Microsoft Defender for Endpoint, instead of `secops_sysmon_pipeline` (see
-  [EDR pipelines](edr-pipelines.md)).
+- `secops_defender_pipeline` and `secops_crowdstrike_pipeline`: The same for Microsoft Defender for Endpoint and for
+  CrowdStrike Falcon, instead of `secops_sysmon_pipeline` (see [EDR pipelines](edr-pipelines.md)).
 
 `secops_udm_pipeline` performs the following transformations:
 

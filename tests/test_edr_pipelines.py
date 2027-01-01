@@ -1,4 +1,5 @@
-"""The pipelines for endpoint detection and response (EDR) products, so far Microsoft Defender for Endpoint's (#215).
+"""The pipelines for endpoint detection and response (EDR) products: what they share, and Microsoft Defender for
+Endpoint's (#215). CrowdStrike Falcon's own tables are in `test_crowdstrike_pipeline.py`.
 
 The expected fields and reasons are written out here from Google's MICROSOFT_DEFENDER_ENDPOINT page
 (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/microsoft-defender-endpoint) and not read from

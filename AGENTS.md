@@ -19,7 +19,7 @@ since 2025-11-28. These names are easy to mix up:
 | PyPI package (this fork) | `pysigma-backend-google-secops` |
 | PyPI package (AttackIQ's) | `pysigma-backend-secops` |
 | Python modules (both packages) | `sigma.backends.secops`, `sigma.pipelines.secops` |
-| sigma-cli backend and pipelines | `-t secops`, `-p secops_udm`, `-p secops_sysmon` and `-p secops_defender` (this fork only) |
+| sigma-cli backend and pipelines | `-t secops`, `-p secops_udm`, `-p secops_sysmon`, `-p secops_defender` and `-p secops_crowdstrike` (this fork only) |
 
 Both PyPI packages install the same module files, so installing or uninstalling one changes the other. pySigma's
 plugin directory still maps `secops` to AttackIQ's package, so `sigma plugin install secops` installs the old package
@@ -438,7 +438,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       to its members.
     - Refused before those checks, by the pipeline, on either side: a field that is only a part of the URL in a proxy or
       web server rule (`web.py`, #228, #229), and with an EDR pipeline a field that its table refuses or that stands for
-      two UDM fields (`edr.py`, #215).
+      two UDM fields or whose values the product writes in a form of its own (`edr.py`, #215, #214).
     - Refused after those checks: two names for one UDM field (the maintainer's decision). In a `process_creation`
       rule, `ParentImage|fieldref: ParentProcessImage` would compare `principal.process.file.full_path` with itself,
       which finds every event where the field is set. `User|fieldref: User` is refused too, because the backend sees
@@ -517,11 +517,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     (`_own_steps_copied`). `tests/test_output_format_pipelines.py` compares the combined pipeline with the one
     pySigma's method makes. A step that a caller or subclass supplies isn't copied, and neither is a condition someone
     adds to one of this package's steps: everything that uses it shares it. The steps of `secops_udm_pipeline()`,
-    `secops_sysmon_pipeline()` and `secops_defender_pipeline()` aren't copied either, so each thread needs its own
-    backend and its own pipelines. (The Sysmon and EDR steps also keep the mapping of the rule they are working on, and
-    the URL step its field group.) A subclass that overrides `init_processing_pipeline` must call `super()`
-    (`SecOpsBackend`'s method), or its backends share this package's steps and conversions in different threads can
-    fail.
+    `secops_sysmon_pipeline()`, `secops_defender_pipeline()` and `secops_crowdstrike_pipeline()` aren't copied either,
+    so each thread needs its own backend and its own pipelines. (The Sysmon and EDR steps also keep the mapping of the
+    rule they are working on, and the URL step its field group.) A subclass that overrides `init_processing_pipeline`
+    must call `super()` (`SecOpsBackend`'s method), or its backends share this package's steps and conversions in
+    different threads can fail.
   - It does not add the SecOps pipeline by itself (`requires_pipeline = True`). Callers pass
     `secops_udm_pipeline()`, or `-p secops_udm` in sigma-cli.
 - **Design rule for pipelines (the maintainer's decision):** `secops_udm` stays generic. It maps each Sigma field to
@@ -559,7 +559,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   Another is `User` in Sysmon's events: Google's parser stores the two parts of `DOMAIN\name` in two fields, so a
   condition on it is split between them (#109). Another is `Image` in process creation rules with `secops_defender`:
   Google's parser stores it in one of two fields, depending on the event, so a condition on it searches both (#215).
-  Another is `TargetObject` and `NewName` in registry rules with `secops_defender`: Google's parser stores the key and
+  Another is the fields that Google's parser for CrowdStrike Falcon moved in December 2026, such as `TargetFilename`:
+  stored events keep the old field, so with `secops_crowdstrike` a condition searches the old and the new one (#214).
+  Another is `TargetObject` and `NewName` in registry rules with an EDR pipeline: Google's parsers store the key and
   the name of the value in two fields, so a condition searches the two joined (`registry.py`, #215).
   Another is `action` in firewall rules: a word that `firewall.py` knows is searched as a name in
   `security_result.action`, and any other text or number in `security_result.action_details` (#210). The last is
@@ -697,7 +699,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      `|neq`). This step decides where an `IMPHASH=` value goes, in both formats; the field mappings (step 8) send the
      Sigma fields `imphash` and `Imphash` to the same field. The step also runs on `IMPORT_HASH_FIELD` itself, where it
      removes an `IMPHASH=` or `IMPHASH|` prefix, rejects a prefix naming MD5, SHA1, SHA256 or SHA512 (and any unknown
-     `ALGO=`), and never moves or splits the item.
+     `ALGO=`), and never moves or splits the item. The pipeline of an EDR product can name another field for the rule's
+     import hashes (`import_hash_field_of` in `hashes.py`, #214), which then takes the place of `IMPORT_HASH_FIELD` for
+     the values from `hash` and is read in the same way. So far that is `VIRUSTOTAL_IMPORT_HASH_FIELD`
+     (`target.process.file.pe_file.imphash`) for CrowdStrike Falcon. In any other rule it is a field like any other.
 
   When `prepend_metadata` is true (the default), a postprocessing step adds the metadata conditions in front of each
   query, joined to it with AND: first `metadata.log_type = ...` when the rule's log source is in `PRODUCT_SOURCES`
@@ -798,8 +803,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     `exclusion_of`, which put it on the rule object as a plain attribute while the postprocessing steps run and read it
     there. It imports nothing from the backend;
   - `hashes.py`: `IMPORT_HASH_FIELD`, `KNOWN_ALGORITHMS`, and `with_hash_algorithm` and `hash_algorithm`, which
-    record and read the algorithm of a hash value as a plain attribute of the value (#110). It imports nothing from
-    the backend;
+    record and read the algorithm of a hash value as a plain attribute of the value (#110). Also
+    `VIRUSTOTAL_IMPORT_HASH_FIELD`, and `record_import_hash_field` and `import_hash_field_of`, which record and read a
+    rule's own field for import hashes as a plain attribute of the rule (#214). It imports nothing from the backend;
   - `sysmon.py`: `secops_sysmon_pipeline()` and the one step it shares with `secops_udm` (#109), made by
     `sysmon_items(named)`. `SYSMON_FIELDS` is the only list of the fields that Google's WINDOWS_SYSMON page stores
     elsewhere, each with the quote it rests on and the Sysmon events it is about. A field can have several rows, for
@@ -831,34 +837,45 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       split next to other fields can't be saved, as with a mixed `Hashes` list. Neither can some lists with `|all` or
       `|neq`, which become several groups joined with AND.
   - `edr.py`: the pipelines of endpoint detection and response (EDR) products (#215), so far
-    `secops_defender_pipeline()` for Microsoft Defender for Endpoint. One step (`EdrFieldMappingTransformation`) does
-    the work for every product. Each product has one table (`EdrProduct`), which has only what differs from
-    `secops_udm`: `stored`, the fields that Google's page for its parser stores elsewhere, `refused`, those that a
-    condition can't use, with the reason, `events`, the UDM event types of the product's events, `not_logged`, the
-    categories for which it has no event, whose rules are refused as a whole, and `registry`, the fields of its registry
-    events. Each row names the Sigma categories it is
-    about and has the quote it rests on in a comment, or says that the page has none. The step builds its mapping for
-    each rule from the rows for the rule's category, and changes nothing when it runs a second time.
+    `secops_defender_pipeline()` for Microsoft Defender for Endpoint and `secops_crowdstrike_pipeline()` for CrowdStrike
+    Falcon (#214). One step (`EdrFieldMappingTransformation`) does the work for every product. Each product has one
+    table (`EdrProduct`), which has only what differs from `secops_udm`: `stored`, the fields that Google's page for its
+    parser stores elsewhere, `refused`, those that a condition can't use, with the reason, `events`, the UDM event types
+    of the product's events, `not_logged`, the categories for which it has no event, whose rules are refused as a whole,
+    `registry`, the fields of its registry events, and `import_hash`, the field of its import hashes when it isn't
+    Sysmon's. Each row names the Sigma categories it is about and has the quote it rests on in a comment, or says that
+    the page has none. The step builds its mapping for each rule from the rows for the rule's category, and changes
+    nothing when it runs a second time.
     - `IsEndpointRuleCondition` accepts a rule with one of the table's categories that doesn't say what recorded the
       events: `names_recorder` (`event_types.py`) is true for a rule with any `service`, or with a product in
       `PRODUCT_SOURCES`.
-    - A `stored` row with `or_udm` is about a field that the parser stores in either of two UDM fields (so far `Image`
-      in `process_creation` rules for Defender). `_in_either_field` writes a condition on it for both: joined with OR,
-      but with AND for one that asks whether the field isn't set, which pySigma's own mapping to a list of fields gets
-      wrong. Such a field can't be compared with another one, a rule's `fields` get both names, and the correlation
-      code refuses the two names itself (`_checked_udm_field`). pySigma can't save a rule in which it is next to
-      another condition in one selection, or some of its lists with `|all` or `|neq`. `tests/test_edr_pipelines.py`
-      compares random conditions on it with the queries.
+    - A `stored` row with `or_udm` is about a field that the parser stores in either of two UDM fields (`Image` in
+      `process_creation` rules for Defender, and the fields that the parser for Falcon moved). `_in_either_field` writes
+      a condition on it for both: joined with OR, but with AND for one that asks whether the field isn't set, which
+      pySigma's own mapping to a list of fields gets wrong. Such a field can't be compared with another one, a rule's
+      `fields` get both names, and the correlation code refuses the two names itself (`_checked_udm_field`). pySigma
+      can't save a rule in which it is next to another condition in one selection, or some of its lists with `|all` or
+      `|neq`. `tests/test_edr_pipelines.py` and `tests/test_crowdstrike_pipeline.py` compare random conditions on one
+      with the queries.
+    - A `stored` row with `read` is about a field whose values the product writes in a form of its own, so far `LogonId`
+      for Falcon (`_read_logon_id`): decimal text, and `SYSTEM` for the system account's 0x3e7. `_read_item` replaces
+      each value with the ones to look for, any of which is enough. `null` and the other values that only ask whether
+      the field is set stay, and any other value that can't be read is refused. No number is made from text with more
+      digits than a uint64 has.
     - `registry` (`RegistryFields`) names the fields for the path, for the old path of a rename and for the data, the
       categories, and what differs between products: the field for numbers, and `default_is_unnamed`, for a parser that
       stores the default value of a key with an empty name. `registry.py` reads the values. In a rule's `fields` a path
-      becomes the names of the key and the value's name, so the correlation code refuses it as it refuses `Image`. No
-      product has another field for numbers or an unnamed default value yet, only an artificial one in the tests.
+      becomes the names of the key and the value's name, so the correlation code refuses it as it refuses `Image`. A
+      product without `old_key` and `old_name` logs no renames (Falcon). Then a rule that is only about renames is
+      refused as a whole, and the table refuses `NewName`.
+    - `import_hash`: the step records the field on every rule it runs on (`record_import_hash_field` in `hashes.py`, a
+      plain attribute), and step 15 of `secops_udm` moves the `IMPHASH=` values there.
     - A refused field is an error only in a condition, compared fields (`|fieldref`) included. In a rule's `fields` and
       in a correlation rule it gets the name `secops_udm` gives it.
     - Each category has one row in `events` or in `not_logged`. A row in `events` also has the product's own names of
-      the events (`names`) when the page gives their type to many others too, and `event_name_field` is the UDM field
-      that has those names: `metadata.product_event_type`, or `security_result.summary` for Defender.
+      the events (`names`) when the page gives their type to many others too, or names alone when the type isn't known
+      or differs between versions of the parser. `event_name_field` is the UDM field that has those names:
+      `metadata.product_event_type`, or `security_result.summary` for Defender.
     - The step only records the choice, as a `RecordedEvents` in a plain attribute of the rule
       (`record_events_of_recorder`, `event_types.py`). `SetRuleEventSourceTransformation` puts it in the rule's
       `EventSource`, and `metadata_conditions` writes it. So `prepend_metadata=False` leaves out the names too.
@@ -868,8 +885,11 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       without the names, and converting the saved rule would then find every event of the type. The same pipelines find
       both again. A saved rule that is converted without the EDR pipeline gets the types `secops_udm` picks.
     - A pipeline adds no log type condition.
-    - `tests/test_edr_pipelines.py` has its own list of the rows, so change both, and compares the tables on
-      `docs/edr-pipelines.md` with the code.
+    - Google's page for Falcon's parser lists only what a change in December 2026 moved. A comment in the table says for
+      each row whether it rests on that page, on a check of real events or on SecOps filling in the process from the
+      event about its start ("enrichment").
+    - `tests/test_edr_pipelines.py` and `tests/test_crowdstrike_pipeline.py` have their own lists of the rows, so change
+      both, and compare the tables on `docs/edr-pipelines.md` with the code.
   - `registry.py`: what a condition on a registry path or on registry data looks for when an EDR product's parser stores
     the key and the name of the value in two fields (#215). `edr.py` calls it for the rules whose category is in the
     product's `RegistryFields`. `secops_udm` and `secops_sysmon` don't use it.
@@ -1650,10 +1670,11 @@ These rules come from bugs that reviews found in this package.
 ### Public entry points
 
 - `SecOpsBackend.convert()` and `SecOpsBackend.convert_rule()`, with `secops_udm_pipeline()` applied, alone or after
-  `secops_sysmon_pipeline()` or `secops_defender_pipeline()` (`sigma/backends/secops/secops.py`,
-  `sigma/pipelines/secops/secops.py`, `sigma/pipelines/secops/sysmon.py`, `sigma/pipelines/secops/edr.py`).
-- `sigma convert -t secops -p secops_udm <rule>` in sigma-cli, with or without `-p secops_sysmon` or
-  `-p secops_defender`, in both output formats.
+  `secops_sysmon_pipeline()`, `secops_defender_pipeline()` or `secops_crowdstrike_pipeline()`
+  (`sigma/backends/secops/secops.py`, `sigma/pipelines/secops/secops.py`, `sigma/pipelines/secops/sysmon.py`,
+  `sigma/pipelines/secops/edr.py`).
+- `sigma convert -t secops -p secops_udm <rule>` in sigma-cli, with or without `-p secops_sysmon`,
+  `-p secops_defender` or `-p secops_crowdstrike`, in both output formats.
 
 ### Supported versions
 
@@ -1674,7 +1695,8 @@ These rules come from bugs that reviews found in this package.
   added up over its base rules (`_check_look_up_size`), and only the first `MAX_LOOKED_UP_FIELDS` (100) of its own
   `fields` are looked up. Each look-up is one pipeline run on a copy of the base rule, one for each reference from a
   correlation rule. The access mask step makes no number from hexadecimal text with more significant digits than a
-  uint64 has (`ConvertAccessMaskTransformation`), because Python can't write an int of more than 4300 digits as text.
+  uint64 has (`ConvertAccessMaskTransformation`), and the reader of logon IDs (`_logon_id` in `edr.py`) none from longer
+  text, because Python can't write an int of more than 4300 digits as text.
 - **Regular expressions:** pySigma 2.x compiles every rule regex with the RE2 engine by default (`SigmaPolicy`),
   which rejects syntax RE2 doesn't support, such as lookarounds and backreferences. RE2 doesn't reject patterns that
   would backtrack heavily in other engines; those pass through to the query unchanged. The one place this package

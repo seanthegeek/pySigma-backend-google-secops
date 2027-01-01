@@ -49,8 +49,8 @@ log for the `metadata.product_event_type = ...` condition (`product_event_types`
 
 Google's parser for an endpoint detection and response (EDR) product gives some events other types than these tables.
 The pipeline of such a product (`edr.py`) records the types for a rule, and the product's own names for the events when
-the types cover many others too, with `record_events_of_recorder`. `SetRuleEventSourceTransformation` uses them in place
-of the ones `resolve_event_types` gives (#215). The field groups stay.
+the types cover many others too or aren't known, with `record_events_of_recorder`. `SetRuleEventSourceTransformation`
+uses them in place of the ones `resolve_event_types` gives (#215). The field groups stay.
 """
 
 import json
@@ -85,8 +85,8 @@ class EventNames:
 
 @dataclass(frozen=True)
 class RecordedEvents:
-    """The events of one product that a rule is about: their UDM event types and, where those have other events too,
-    their names (#215)."""
+    """The events of one product that a rule is about: their UDM event types, the names the product gives them, or both
+    (#215)."""
 
     event_types: frozenset[str]
     names: EventNames | None = None

@@ -8,7 +8,7 @@ from sigma.processing.conditions import (
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline, QueryPostprocessingItem
 
 from .firewall import FirewallActionTransformation
-from .hashes import IMPORT_HASH_FIELD
+from .hashes import IMPORT_HASH_FIELD, VIRUSTOTAL_IMPORT_HASH_FIELD
 from .mappings import enum_mappings
 from .network import NetworkCategoryValueTransformation
 from .postprocessing import PrependMetadataPostprocessingTransformation
@@ -169,7 +169,7 @@ def _remove_hash_algo_from_hashes_proc_item() -> ProcessingItem:
         identifier="secops_remove_hash_algo_from_hashes",
         transformation=RemoveHashAlgoFromValueTransformation(),
         field_name_conditions=[
-            IncludeFieldCondition(["hash", IMPORT_HASH_FIELD]),
+            IncludeFieldCondition(["hash", IMPORT_HASH_FIELD, VIRUSTOTAL_IMPORT_HASH_FIELD]),
         ],
     )
 

@@ -5,11 +5,13 @@ parser for an endpoint detection and response (EDR) product stores some fields i
 `secops_udm` pipeline uses, and gives some events another event type. An EDR pipeline maps those fields to where that
 parser stores them, searches the event types it uses, rewrites the registry paths and data that the product writes in
 another form, and refuses what a query can't find
-([#215](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/215)).
+([#215](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/215),
+[#214](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/214)).
 
 | Product | Pipeline |
 | --- | --- |
 | [Microsoft Defender for Endpoint](#microsoft-defender-for-endpoint) | `secops_defender` |
+| [CrowdStrike Falcon](#crowdstrike-falcon) | `secops_crowdstrike` |
 
 ## When to add one
 
@@ -19,8 +21,9 @@ Add the pipeline of the product that recorded your endpoint events, in front of 
 sigma convert -t secops -p secops_defender -p secops_udm rule.yml
 ```
 
-sigma-cli runs the pipelines in the right order, whichever comes first in the command. In Python, put the EDR pipeline
-first, because it can't find the fields after `secops_udm` has renamed them:
+This example is for Microsoft Defender for Endpoint. sigma-cli runs the pipelines in the right order, whichever comes
+first in the command. In Python, put the EDR pipeline first, because it can't find the fields after `secops_udm` has
+renamed them:
 
 ```python
 from sigma.backends.secops import SecOpsBackend
@@ -269,3 +272,212 @@ skips it.
   kind of Defender event with the type `FILE_READ`.
 - **Defender logs no import hashes.** `imphash` is refused, but an `IMPHASH=` value in `Hashes` is converted and finds
   nothing.
+
+## CrowdStrike Falcon
+
+These mappings follow Google's
+[CS_EDR parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/cs-edr), as last updated on
+2026-12-21 (parser version 27.0), and what was checked on real events
+([#214](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/214)). The page lists only what changed
+between parser releases before and after 10 December 2026.
+
+**Both versions of the parser are covered.** Events keep the mapping they were stored with. So where the page moves a
+field, a query searches the old UDM field and the new one. Most events whose type changes, or isn't known, are found by
+Falcon's own name for them, which stays the same.
+
+In the tables of fields, "all" means every category in the next two sections. Registry rules have
+[a section of their own](#registry-rules-with-falcon). A field that isn't listed anywhere is mapped as `secops_udm` maps
+it. Of those, `Image`, `CommandLine`, `ParentImage` and `ParentCommandLine` in process creation rules, and `ImageLoaded`
+in image load rules, were checked on real events.
+
+### Falcon events that a rule searches
+
+A rule searches a UDM event type or Falcon's names for the events, whatever its operating system, in place of the
+[types that `secops_udm` picks](event-types.md).
+
+| Category | Event types | Falcon's names for the events |
+| --- | --- | --- |
+| `process_creation` | `PROCESS_LAUNCH` | |
+| `file_event` | `FILE_CREATION` | |
+| `file_delete` | `FILE_DELETION` | |
+| `file_change` | | `FileTimestampsModified` |
+| `file_rename` | | `NewExecutableRenamed`, `FileRenameInfo` |
+| `file_access` | | `FileOpenInfo`, `ClassifiedSensitiveFileAccess` |
+| `file_executable_detected` | | `NewExecutableWritten`, `PeFileWritten` |
+| `registry_add` | `REGISTRY_CREATION` | |
+| `registry_delete` | `REGISTRY_DELETION` | |
+| `registry_set` | `REGISTRY_MODIFICATION` | |
+| `registry_event` | `REGISTRY_CREATION`, `REGISTRY_DELETION`, `REGISTRY_MODIFICATION` | |
+| `network_connection` | `NETWORK_CONNECTION` | |
+| `dns_query` | `NETWORK_DNS` | |
+| `image_load` | `PROCESS_MODULE_LOAD` | |
+| `driver_load` | | `DriverLoad` |
+| `create_remote_thread` | | `InjectedThread` |
+| `process_access` | | `PrivilegedProcessHandle`, `SuspiciousPrivilegedProcessHandle`, `PrivilegedProcessHandleFromUnsignedModule`, `LsassHandleFromUnsignedModule`, `FalconProcessHandleOpDetectInfo` |
+| `wmi_event` | | `WmiFilterConsumerBindingEtw` |
+
+The parser stores the name in `metadata.product_event_type`. For example, a `driver_load` rule becomes:
+
+```text
+metadata.product_event_type = "DriverLoad" AND ...
+```
+
+The types were checked on real events, except `REGISTRY_CREATION` and `REGISTRY_DELETION`. The
+[parser's change log](https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/cs-edr-changelog) says that
+registry events get a `REGISTRY_` type by the kind of operation, and names only the numbers that mean
+`REGISTRY_DELETION`. Whether creating or deleting a whole key gives these two types isn't confirmed.
+
+### Categories refused for Falcon
+
+A rule in one of these categories is an error, whatever its fields, so sigma-cli's `-s` option skips it.
+
+- **`pipe_created`:** on Windows, Falcon is known to log named pipes only in detections.
+- **`create_stream_hash`:** Falcon logs only the mark of a downloaded file, and not the content or the hash of a stream.
+- **`raw_access_thread`, `process_tampering`:** no source describes what Falcon logs in place of Sysmon's values.
+- **`registry_rename`:** Falcon logs no event for a renamed registry key.
+
+So is a `registry_event` rule that is only about [renames](field-mappings.md#registry-renames).
+
+### Falcon fields stored elsewhere
+
+"Enrichment" means that SecOps fills in the field from the event about the start of the process, as
+[Google's page about enrichment](https://docs.cloud.google.com/chronicle/docs/event-processing/data-enrichment)
+describes. "Page" is the parser's page, and "events" means checked on real events.
+
+| Sigma field | Category | With `secops_crowdstrike` | Source |
+| --- | --- | --- | --- |
+| `TargetFilename` | `file_event`, `file_change`, `file_rename`, `file_delete`, `file_access`, `file_executable_detected` | `target.file.full_path` or `target.file.names` | events (the first), page (the second) |
+| `FileName` | `file_access` | `target.file.full_path` or `target.file.names` | events (the first), page (the second) |
+| `SourceFilename` | `file_rename` | `src.file.full_path` or `src.file.names` | page |
+| `OriginalFileName` | `file_event`, `file_executable_detected`, `driver_load` | `target.file.exif_info.original_file` or `principal.file.names` | page |
+| `ImageLoaded` | `driver_load` | `principal.process.file.full_path` or `target.process.file.full_path` | events (the first), expected after the change (the second) |
+| `OriginalFileName` | `image_load` | `target.process.file.exif_info.original_file` | events (the place of the module) |
+| `Description` | `image_load` | `target.process.file.exif_info.file_description` | events (the place of the module) |
+| `Product` | `image_load` | `target.process.file.exif_info.product` | events (the place of the module) |
+| `Company` | `image_load` | `target.process.file.exif_info.company` | events (the place of the module) |
+| `IntegrityLevel` | `process_creation` | `additional.fields["integrity_level"]` | events |
+| `LogonId` | `process_creation` | `additional.fields["AuthenticationId"]` | events |
+| `Image` | `file_executable_detected` | `principal.process.file.full_path` | enrichment |
+| `CommandLine` | `file_executable_detected` | `principal.process.command_line` | enrichment |
+| `ParentImage` | all but `process_creation`, `driver_load` | `principal.process.parent_process.file.full_path` | enrichment |
+| `ParentCommandLine` | all but `process_creation`, `driver_load` | `principal.process.parent_process.command_line` | enrichment |
+| `ProcessId` | all but `process_creation`, `driver_load`, `create_remote_thread`, `process_access` | `principal.process.pid` | enrichment |
+| `SourceProcessId` | `create_remote_thread`, `process_access` | `principal.process.pid` | enrichment |
+| `TargetProcessId` | `create_remote_thread`, `process_access` | `target.process.pid` | enrichment |
+| `SourceCommandLine` | `create_remote_thread` | `principal.process.command_line` | enrichment |
+| `SourceParentImage` | `create_remote_thread` | `principal.process.parent_process.file.full_path` | enrichment |
+| `TargetParentProcessId` | `create_remote_thread` | `target.process.parent_process.pid` | enrichment |
+| `QueryName` | `dns_query` | `network.dns.questions.name` or `target.hostname` | page |
+| `Destination` | `wmi_event` | `additional.fields["WmiConsumerCommandLine"]` or `about.process.command_line` | page |
+| `imphash`, `Imphash` | all | `target.process.file.pe_file.imphash` | events |
+
+- **A field with two UDM fields is searched in both.** A condition matches when either field matches, and `null` only
+  when neither is set. Such a field has the same two limits as `Image` with
+  [`secops_defender`](#stored-elsewhere):
+  - It can't be compared with another field (`|fieldref`), and a [correlation rule](correlation-rules.md) can't use it
+    in `group-by`, aliases or `field`, because each needs one field. So a correlation rule grouped by `TargetFilename`
+    or `QueryName` is an error. Write one of the two UDM fields there instead. In a rule's `fields`, it becomes both.
+  - After a conversion, pySigma's `to_dict()` can't save a rule that has another condition next to it in the same
+    selection, or some lists on it with `|all` or `|neq`. It raises an error.
+- **`IntegrityLevel` stays text.** The field holds a name such as `LOW`, so the names and SIDs in a rule aren't turned
+  into [numbers](field-values.md#integritylevel). A SID such as `S-1-16-12288` finds nothing.
+- **`LogonId` is converted,** because Falcon writes it as a decimal number, and the system account's as `SYSTEM`. Any
+  other value than those in the next table is an error, also one with a wildcard, a `|re` pattern or `|cased`. It can't
+  be compared with another field.
+- **Import hashes** in `Hashes` (`IMPHASH=`) are searched there too. The field is filled only when SecOps adds data from
+  VirusTotal, which Google's page about enrichment says depends on the license. It was checked on process events only.
+  Values are read as under [Hashes](field-values.md#hashes).
+- **`OriginalFileName`, `Description`, `Product` and `Company` of a loaded module** are where SecOps has the module
+  itself, which was checked. Whether they are filled wasn't.
+
+| `LogonId` in the rule | What is searched |
+| --- | --- |
+| `0x3e7`, `999` | `SYSTEM` or `999` |
+| `0x3e4`, `996` | `996` |
+| `0x0`, `0` | `0` |
+
+### Registry rules with Falcon
+
+The key, the name of the value and its data are in separate fields. All of this was checked on real events.
+
+- **`TargetObject` is searched as the key and the name of the value joined to one text,** as described in
+  [Registry keys and values](#registry-keys-and-values). What it says about roots, `CurrentControlSet`, lists, `|cased`,
+  `|re`, `null`, and what can't be converted is true here too. Falcon writes a key as
+  `\REGISTRY\MACHINE\SYSTEM\ControlSet001\...`, and the rule's `HKLM\` and `HKU\` find that spelling.
+- **`(Default)` at the end of a path also finds a value without a name,** because Falcon writes the default value of a
+  key that way.
+- **`HKCU` is looked for as written.** Falcon's keys of a user start with `\REGISTRY\USER\` and the user's SID.
+
+`Details` is searched in `additional.fields["RegStringValue"]`, or for a number in Sysmon's form in
+`additional.fields["RegNumericValue"]`:
+
+| `Details` in the rule | What is searched | Field |
+| --- | --- | --- |
+| `DWORD (0x00000004)` | `4` | `additional.fields["RegNumericValue"]` |
+| `QWORD (0x00000001-0x00000005)` | `4294967301` | `additional.fields["RegNumericValue"]` |
+| `1` | `1` | `additional.fields["RegStringValue"]` |
+| `(Empty)` | events where neither is set | both |
+
+- **A plain number such as `1` is searched only in the text field,** which also held the number of a `DWORD`.
+- **Whether a `QWORD` is written as a decimal number wasn't checked.**
+- The other values are read as described in [Registry data](#registry-data), and the same ones are errors.
+- **The data of an `AsepValueUpdate` event in `Data1` isn't searched.** The page moves it from
+  `target.registry.registry_value_data` to `additional.fields["Data1"]`.
+
+### Fields refused for Falcon
+
+A rule with one of these fields in a condition, or compared with another field, is an error, so sigma-cli's `-s` option
+skips it.
+
+| Sigma field | Category | Why |
+| --- | --- | --- |
+| `User` | `process_creation` | Falcon logs the name of a user without the domain, and Sigma rules look for both, as in `NT AUTHORITY\SYSTEM`. Google's parser stores the name in `principal.user.userid` |
+| `User` | all but `process_creation` | No source shows that Falcon logs it for these events and where Google's parser stores it |
+| `ParentUser`, `SourceUser`, `TargetUser` | all | No source shows that Falcon logs it for these events and where Google's parser stores it |
+| `CurrentDirectory`, `LogonGuid`, `TerminalSessionId` | `process_creation` | No source shows that Falcon logs it for these events and where Google's parser stores it |
+| `FileVersion` | `process_creation`, `image_load` | No source shows that Falcon logs it for these events and where Google's parser stores it |
+| `IntegrityLevel`, `LogonId` | all but `process_creation` | No source shows that Falcon logs it for these events and where Google's parser stores it |
+| `ProcessGuid`, `ParentProcessGuid`, `SourceProcessGuid`, `SourceProcessGUID`, `TargetProcessGuid`, `TargetProcessGUID` | all | Falcon doesn't log Sysmon's GUIDs. It has its own IDs of processes |
+| `Provider_Name` | all | Falcon's events don't come from a Windows event provider |
+| `EventID` | all | Falcon's events have no event ID. Google's parser stores the kind of event, such as `ProcessRollup2`, in `metadata.product_event_type` |
+| `Image`, `CommandLine`, `ProcessId`, `ParentImage`, `ParentCommandLine` | `driver_load` | Google's parser for Falcon stores the driver where other events have the program that acts |
+| `Description`, `Product`, `Company` | `driver_load` | No source shows that Falcon logs it for these events and where Google's parser stores it |
+| `Signed`, `Signature`, `SignatureStatus` | `image_load`, `driver_load` | No source shows that Google's parser for Falcon stores it in a form that Sigma rules can be compared with |
+| `DestinationHostname` | `network_connection` | Google's parser would store a host name, but no source shows that Falcon logs one for a connection. A `dns_query` rule can look for the name that the program asked for |
+| `SourceIsIpv6`, `DestinationIsIpv6` | `network_connection` | Falcon has no field for it. It logs a `NetworkConnectIP6` event, and Google's parser stores that name in `metadata.product_event_type` |
+| `SourcePortName`, `DestinationPortName` | `network_connection` | No source shows that Falcon logs it for these events and where Google's parser stores it |
+| `QueryStatus` | `dns_query` | No source shows that Falcon logs it for these events and where Google's parser stores it |
+| `CreationUtcTime`, `PreviousCreationUtcTime` | `file_event`, `file_change`, `file_rename`, `file_delete`, `file_access`, `file_executable_detected` | No source shows that Google's parser for Falcon stores it in a form that Sigma rules can be compared with |
+| `IsExecutable`, `Archived` | `file_delete` | No source shows that Falcon logs it for these events and where Google's parser stores it |
+| `NewName` | `registry_event`, `registry_add`, `registry_set`, `registry_delete`, `registry_rename` | Falcon logs no event for a renamed registry key |
+| `GrantedAccess`, `CallTrace` | `process_access` | The events about process handles that were checked don't have it |
+| `SourceThreadId` | `process_access` | No source shows that Falcon logs it for these events and where Google's parser stores it |
+| `StartModule`, `StartAddress`, `StartFunction`, `NewThreadId` | `create_remote_thread` | No source shows that Google's parser for Falcon stores it in a form that Sigma rules can be compared with |
+| `Operation`, `EventNamespace`, `Name`, `Query`, `Type`, `Consumer`, `Filter` | `wmi_event` | No source shows that Google's parser for Falcon stores it in a form that Sigma rules can be compared with |
+
+[What to do instead](#refused-in-a-condition) is the same as with `secops_defender`: write the UDM field in the rule, or
+map the field in a pipeline of your own. Outside a condition these fields aren't refused.
+
+### Limits with Falcon
+
+- **Falcon logs fewer events than Sysmon.** A
+  [public copy of its event dictionary](https://github.com/straw-hat-kjones/cql-best-practices/blob/main/CrowdStrike%20CQL%20Knowledgebase/Event%20Dictionary/Windows_Events.md)
+  says that module loads are logged only when they are "interesting enough", that a handle is logged when it is to a
+  privileged process "with special access rights", that `FileRenameInfo` is sent only as part of a detection, and that
+  written files without an event for their type are logged only on removable disks. So a rule can find less than it does
+  with Sysmon.
+- **Some events about module loads aren't found by `ImageLoaded`.** The page has the module of
+  `ModuleLoadV3DetectInfo`, `NetworkModuleLoadAttempt` and `SuspiciousCredentialModuleLoad` events in
+  `target.file.full_path` or `target.file.names`.
+- **The parent and the program that acts can be missing.** They are filled by enrichment, which needs the event about
+  the start of that process.
+- **For an incoming connection, the program isn't found.** The page puts the program that accepts a connection in
+  `target.process`, and `Image` searches `principal.process`.
+- **Some older events aren't found,** because the page gives them another type or field before the change:
+  `ExecutableDeleted` and `RegGenericKeyUpdate` events had the type `GENERIC_EVENT`, and a `FileRenameInfo` event had
+  the old name of the file in `target.file.names`. For the same reason, `TargetFilename` in a `file_rename` rule can
+  find that old name.
+- **`wmi_event` rules find only events that bind a filter to a consumer.** Sysmon also logs a new filter and a new
+  consumer.
+- **File paths are searched as they are in the rule.** Falcon writes a path as `\Device\HarddiskVolume3\Windows\...`, so
+  a condition that needs a drive letter, such as `|startswith: 'C:\Windows\'`, finds nothing.

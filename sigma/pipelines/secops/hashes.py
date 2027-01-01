@@ -17,12 +17,21 @@ Google's WINDOWS_SYSMON parser page
 to extract the IMPHASH from the Hashes log field. IMPHASH extracted field is mapped to the
 target.process.file.file_metadata.pe.import_hash UDM field." The grouped ``hash`` field has no import hash member, so
 an import hash value goes to ``IMPORT_HASH_FIELD`` instead (not yet checked on a tenant, #55 M6).
+
+The events of an endpoint product can have it in another field. The product's pipeline (``edr.py``) then records that
+field on the rule with ``record_import_hash_field``, and the hash step uses it in place of ``IMPORT_HASH_FIELD``. It is
+kept as a plain attribute of the rule object, which a rule file can't set.
 """
 
+from sigma.correlations import SigmaCorrelationRule
+from sigma.rule import SigmaRule
 from sigma.types import SigmaString
 
 IMPORT_HASH_FIELD = "target.process.file.file_metadata.pe.import_hash"
 """The UDM field Google's WINDOWS_SYSMON parser writes the IMPHASH value of ``Hashes`` to."""
+
+VIRUSTOTAL_IMPORT_HASH_FIELD = "target.process.file.pe_file.imphash"
+"""The UDM field that has the import hash of a process's file when SecOps adds it from VirusTotal (#214)."""
 
 IMPHASH = "imphash"
 
@@ -31,6 +40,7 @@ KNOWN_ALGORITHMS = frozenset({"md5", "sha1", "sha256", IMPHASH})
 and ``_``. Any other ``ALGO=`` prefix is rejected, and so is ``SHA512|``."""
 
 _ALGORITHM_ATTRIBUTE = "_secops_hash_algorithm"
+_IMPORT_HASH_FIELD_ATTRIBUTE = "_secops_import_hash_field"
 
 
 def with_hash_algorithm(value: SigmaString, algorithm: str) -> SigmaString:
@@ -43,3 +53,13 @@ def hash_algorithm(value: object) -> str | None:
     """The algorithm the hash step recorded on value, or None when it recorded none."""
     algorithm = getattr(value, _ALGORITHM_ATTRIBUTE, None)
     return algorithm if isinstance(value, SigmaString) and algorithm in KNOWN_ALGORITHMS else None
+
+
+def record_import_hash_field(rule: SigmaRule | SigmaCorrelationRule, field: str) -> None:
+    """Record the UDM field that has the import hashes in the events a rule is about."""
+    setattr(rule, _IMPORT_HASH_FIELD_ATTRIBUTE, field)
+
+
+def import_hash_field_of(rule: SigmaRule | SigmaCorrelationRule) -> str:
+    """The field recorded for a rule, or ``IMPORT_HASH_FIELD`` when none was."""
+    return getattr(rule, _IMPORT_HASH_FIELD_ATTRIBUTE, IMPORT_HASH_FIELD)

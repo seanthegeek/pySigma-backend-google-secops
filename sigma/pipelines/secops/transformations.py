@@ -46,7 +46,14 @@ from .event_types import (
     resolve_event_source,
 )
 from .field_types import INTEGER_MAXIMUMS
-from .hashes import IMPHASH, IMPORT_HASH_FIELD, KNOWN_ALGORITHMS, hash_algorithm, with_hash_algorithm
+from .hashes import (
+    IMPHASH,
+    IMPORT_HASH_FIELD,
+    KNOWN_ALGORITHMS,
+    hash_algorithm,
+    import_hash_field_of,
+    with_hash_algorithm,
+)
 from .mappings import (
     CATEGORY_UNMAPPED_FIELD_REASONS,
     LOAD_UNMAPPED_FIELD_REASONS,
@@ -149,12 +156,14 @@ def _compared_name(name: str) -> str:
 
 
 def _sha512_prefix_error(
-    value: SigmaString, name: str, source: SigmaRuleLocation | None, import_hash: bool
+    value: SigmaString, name: str, source: SigmaRuleLocation | None, held_in: str | None
 ) -> SigmaFeatureNotSupportedByBackendError:
-    """The error for a value whose prefix, name followed by "=" or "|", names SHA-512 (_compared_name)."""
+    """The error for a value whose prefix, name followed by "=" or "|", names SHA-512 (_compared_name).
+
+    held_in is as in _stripped_hash_value."""
     reason = (
-        f"its field, {IMPORT_HASH_FIELD}, holds only import hashes (IMPHASH). {_SEARCH_FOR_SHA512}"
-        if import_hash
+        f"its field, {held_in}, holds only import hashes (IMPHASH). {_SEARCH_FOR_SHA512}"
+        if held_in is not None
         else _HASH_HAS_NO_SHA512
     )
     return SigmaFeatureNotSupportedByBackendError(
@@ -173,7 +182,9 @@ def _is_sha512_length(parts: list) -> bool:
     return all(isinstance(part, str) for part in middle) and _SHA512_DIGITS.fullmatch("".join(middle)) is not None
 
 
-def _stripped_hash_value(value: SigmaString, source: SigmaRuleLocation | None, import_hash: bool) -> SigmaString:
+def _stripped_hash_value(
+    value: SigmaString, source: SigmaRuleLocation | None, held_in: str | None, import_hash_field: str
+) -> SigmaString:
     """value without its algorithm prefix, with the algorithm recorded on it; value itself when it has no prefix.
 
     Wildcards in front of the prefix (from |contains or |endswith) and everything after it are kept, as are
@@ -195,8 +206,9 @@ def _stripped_hash_value(value: SigmaString, source: SigmaRuleLocation | None, i
     A value with no text left after the prefix raises too, because only wildcards would be left to write; a
     placeholder (|expand) counts as text, because a later step fills it in.
 
-    import_hash is true for a value of IMPORT_HASH_FIELD, which holds only import hashes: there a prefix that names
-    MD5, SHA1, SHA256 or SHA512 raises too, because that digest is never kept in the field.
+    held_in is the value's field when that holds only import hashes, and None for the hash field. In such a field a
+    prefix that names MD5, SHA1, SHA256 or SHA512 raises too, because that digest is never kept there.
+    import_hash_field is where the rule's import hashes go, for the error message.
     """
     parts = list(value.s)
     lead = 0
@@ -212,7 +224,7 @@ def _stripped_hash_value(value: SigmaString, source: SigmaRuleLocation | None, i
             name = _compared_name("".join([*prefix, before]))
             if len(prefix) == i - lead:
                 if name == "sha512":
-                    raise _sha512_prefix_error(value, "".join([*prefix, before]), source, import_hash)
+                    raise _sha512_prefix_error(value, "".join([*prefix, before]), source, held_in)
                 if name in KNOWN_ALGORITHMS:
                     algorithm = name
             parts = parts[:lead] + ([after] if after else []) + parts[i + 1 :]
@@ -224,19 +236,19 @@ def _stripped_hash_value(value: SigmaString, source: SigmaRuleLocation | None, i
         if match is not None:
             name = _compared_name(match[1])
             if name == "sha512":
-                raise _sha512_prefix_error(value, match[1], source, import_hash)
+                raise _sha512_prefix_error(value, match[1], source, held_in)
             if name not in KNOWN_ALGORITHMS:
                 raise SigmaFeatureNotSupportedByBackendError(
                     f"The hash value {_shown(str(value))} names the algorithm {_shown(match[1])}, which the SecOps "
                     "backend can't search for: UDM keeps MD5, SHA1 and SHA256 digests in the hash fields and the "
-                    "import hash (IMPHASH) in target.process.file.file_metadata.pe.import_hash",
+                    f"import hash (IMPHASH) in {import_hash_field}",
                     source=source,
                 )
             algorithm = name
             rest = first[match.end() :]
             parts = parts[:lead] + ([rest] if rest else []) + parts[lead + 1 :]
             changed = True
-    if not import_hash and algorithm != IMPHASH and _is_sha512_length(parts):
+    if held_in is None and algorithm != IMPHASH and _is_sha512_length(parts):
         raise SigmaFeatureNotSupportedByBackendError(
             f"The hash value {_shown(str(value))} has 128 hex digits to search for, the length of a SHA-512 digest, "
             f"but {_HASH_HAS_NO_SHA512}",
@@ -244,10 +256,10 @@ def _stripped_hash_value(value: SigmaString, source: SigmaRuleLocation | None, i
         )
     if not changed:
         return value
-    if import_hash and algorithm is not None and algorithm != IMPHASH:
+    if held_in is not None and algorithm is not None and algorithm != IMPHASH:
         raise SigmaFeatureNotSupportedByBackendError(
             f"The hash value {_shown(str(value))} names the algorithm {algorithm.upper()!r}, but its field, "
-            f"{IMPORT_HASH_FIELD}, holds only import hashes (IMPHASH)",
+            f"{held_in}, holds only import hashes (IMPHASH)",
             source=source,
         )
     # A placeholder (|expand) stands for text that a later step fills in, so it counts as something to search for.
@@ -435,17 +447,28 @@ class RemoveHashAlgoFromValueTransformation(DetectionItemTransformation):
     directly). There an IMPHASH= or IMPHASH| prefix is removed, a prefix that names MD5, SHA1, SHA256 or SHA512
     raises SigmaFeatureNotSupportedByBackendError, and the item keeps its field.
 
+    The pipeline of an endpoint product can record another field for the import hashes of a rule (edr.py and
+    import_hash_field_of in hashes.py, #214). Everything above is then true of that field too, and it gets the import
+    hashes in place of IMPORT_HASH_FIELD. Without such a record a condition on that field is left as it is.
+
     to_dict() saves a value with a recorded MD5, SHA1 or SHA256 as ALGO=value (_saved_hash_value), so converting the
     saved rule records the algorithm again (#191).
     """
 
+    def apply(self, rule: SigmaRule | SigmaCorrelationRule) -> None:
+        self._import_hash_field = import_hash_field_of(rule)
+        super().apply(rule)
+
     def apply_detection_item(self, detection_item: SigmaDetectionItem) -> SigmaDetection | None:
-        import_hash = detection_item.field == IMPORT_HASH_FIELD
+        import_hash_fields = (IMPORT_HASH_FIELD, self._import_hash_field)
+        if detection_item.field not in ("hash", *import_hash_fields):
+            return None
+        held_in = detection_item.field if detection_item.field in import_hash_fields else None
         values: list[SigmaType] = []
         modified = False
         for value in detection_item.value:
             if isinstance(value, SigmaString):
-                stripped = _stripped_hash_value(value, detection_item.source, import_hash)
+                stripped = _stripped_hash_value(value, detection_item.source, held_in, self._import_hash_field)
                 modified = modified or stripped is not value
                 values.append(stripped)
             else:
@@ -454,22 +477,22 @@ class RemoveHashAlgoFromValueTransformation(DetectionItemTransformation):
             return None
         imphashes = [value for value in values if hash_algorithm(value) == IMPHASH]
         others = [value for value in values if hash_algorithm(value) != IMPHASH]
-        if imphashes and others and not import_hash:
+        if imphashes and others and held_in is None:
             linking = detection_item.value_linking
             if detection_item.negated:
                 linking = ConditionOR if linking is ConditionAND else ConditionAND
             split = SigmaDetection(
                 [
                     self._item_with(detection_item, detection_item.field, others),
-                    self._item_with(detection_item, IMPORT_HASH_FIELD, imphashes),
+                    self._item_with(detection_item, self._import_hash_field, imphashes),
                 ],
                 item_linking=linking,
             )
             return split
         # Changed in place rather than returned, so pySigma keeps to_plain() working for the item; original_value,
         # which to_plain() reads, holds the same values, but with the algorithm prefix a saved rule needs.
-        if imphashes:
-            detection_item.field = IMPORT_HASH_FIELD
+        if imphashes and held_in is None:
+            detection_item.field = self._import_hash_field
         detection_item.value = values
         detection_item.original_value = [_saved_hash_value(value) for value in values]
         self.processing_item_applied(detection_item)
@@ -632,8 +655,8 @@ class SetRuleEventSourceTransformation(PreprocessingTransformation):
     event IDs its condition pins. Those types are checked against the enum too.
 
     When the pipeline of an EDR product recorded the events that the rule is about (`events_of_recorder`, #215), their
-    types replace the ones from the tables, in every pass, and the field groups stay. If they also have names of the
-    product's own, the types aren't put in `event_types`, and both stay on the plain attribute, from which
+    types replace the ones from the tables, in every pass, and the field groups stay. If they have names of the
+    product's own, the types, if any, aren't put in `event_types`, and both stay on the plain attribute, from which
     `metadata_conditions` (postprocessing.py) writes them. `to_dict()` would save the types without the names, and
     converting the saved rule would read them as the rule's own, which finds every other event with these types too.
     Without them the saved rule gets both again from the same pipelines.

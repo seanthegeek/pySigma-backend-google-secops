@@ -7,7 +7,7 @@ query is in parentheses when it could have an `OR` outside them, so that the `OR
 `metadata.event_type = "PROCESS_LAUNCH" AND (... OR ...)`. For a rule that names a [product](products.md) with a log
 type of its own, a `metadata.log_type` condition comes before the event types, and for a [Zeek](products.md#zeek) rule
 also one on the kind of log. With an [EDR pipeline](edr-pipelines.md), some rules get a condition on the product's own
-name for the event.
+name for the event, some of them in place of the event type.
 
 The rule's field mappings (which UDM field each Sigma field becomes) are chosen separately, so a rule that gets no
 filter keeps its field mappings. `resolve_event_types` and
@@ -32,7 +32,8 @@ The field mappings are on [Field mappings](field-mappings.md), and the conversio
    that isn't a UDM event type is an error. For example, `event_types: SERVICE_CREATION` gives most rules only the
    common field mappings, because no field group belongs to that type.
 2. **Otherwise, the types that an [EDR pipeline](edr-pipelines.md) gives the rule's category**, if you use one and it
-   applies to the rule. The field mappings are chosen as below.
+   applies to the rule. Some categories get only the product's name for the event and no type. The field mappings are
+   chosen as below.
 3. **Otherwise, the first of these that applies**, looked up in the tables below. A rule for one of the
    [Zeek logs](products.md#zeek) with mappings of its own gets none of them:
    1. the Windows category, for `product: windows`;
