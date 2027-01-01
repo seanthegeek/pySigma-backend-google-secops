@@ -945,10 +945,12 @@ by AttackIQ as `pysigma-backend-secops`.
   log in a usable form, such as `User`, `DestinationHostname` and rules in the category `pipe_created`. `LogonId` is
   converted to the form that Falcon writes, as `SYSTEM` or `999` for `0x3e7`. Import hashes are searched in
   `target.process.file.pe_file.imphash`. The pipeline searches the event types of Falcon's events or, where the type
-  changes or isn't known, Falcon's own names for them, such as `metadata.product_event_type = "DriverLoad"`. File paths
-  are searched as they are in the rule. Use it together with `secops_udm` (`-p secops_crowdstrike -p secops_udm`), and
-  not with `secops_sysmon` or `secops_defender`. Some of the mappings were checked on real events, and the others follow
-  Google's pages. See
+  changes or isn't known, Falcon's own names for them, such as `metadata.product_event_type = "DriverLoad"`. Falcon logs
+  no drive letters, so in fields that hold a file path, such as `Image`, `C:\Windows\` is searched as
+  `\Device\HarddiskVolume`, a number and `\Windows\`, whatever the letter. Network paths, and `|re` patterns with a
+  drive, are refused there. Use it together with `secops_udm` (`-p secops_crowdstrike -p secops_udm`), and not with
+  `secops_sysmon` or `secops_defender`. Some of the mappings were checked on real events, and the others follow Google's
+  pages. See
   [EDR pipelines](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/edr-pipelines.md).
 - `not` in front of a data table or reference list lookup, which a pipeline's `query_expression_placeholders` step
   writes for a `|expand` placeholder, is converted on a field that holds one value

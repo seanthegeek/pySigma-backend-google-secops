@@ -101,8 +101,9 @@ can't work around them.
   ([#214](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/214)). `TargetFilename`, `QueryName` and
   some others are [in either of two fields](edr-pipelines.md#falcon-fields-stored-elsewhere), so they can't be compared
   with another field, and a correlation rule can't group by them or count their values. Registry paths and data have the
-  same limits as with `secops_defender`. Falcon also logs fewer events than Sysmon (see
-  [Limits with Falcon](edr-pipelines.md#limits-with-falcon)).
+  same limits as with `secops_defender`. In file paths, [any drive letter](edr-pipelines.md#file-paths-with-falcon)
+  finds every volume, and network paths and `|re` patterns with a drive are refused. Falcon also logs fewer events than
+  Sysmon (see [Limits with Falcon](edr-pipelines.md#limits-with-falcon)).
 - **`Image` in a pipe rule needs the `secops_sysmon` pipeline to match Sysmon's events.** With `secops_udm` alone, a
   `category: pipe_created` rule has the `file` mappings, so its `Image` is `principal.process.file.full_path`. Google's
   [WINDOWS_SYSMON parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)

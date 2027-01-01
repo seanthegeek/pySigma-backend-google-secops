@@ -11,7 +11,9 @@ A parser may store one field in either of two UDM fields, depending on the event
 both (`StoredField.or_udm`). The path in a registry event is in two fields at once, the key and the name of the value,
 and a condition on it searches both as one text (`RegistryFields`). `registry.py` says what such a condition looks for,
 and what one on the data of a registry value does. A product can also write a value in another form than Sysmon does
-(`StoredField.read`), or have import hashes in a field of its own (`EdrProduct.import_hash`).
+(`StoredField.read`), or have import hashes in a field of its own (`EdrProduct.import_hash`). For a product that logs
+file paths without drive letters, `EdrProduct.device_paths` has the fields, and `device_paths.py` says what a value with
+a drive letter looks for there.
 
 The event types replace the ones `secops_udm` gives a rule. Where a type has other events too, the rule also gets a
 condition on the product's own name for the event, and where the type isn't known or has changed, that condition alone.
@@ -47,6 +49,7 @@ from sigma.types import (
     SigmaType,
 )
 
+from .device_paths import DevicePathReader
 from .event_types import (
     EventNameField,
     EventNames,
@@ -149,7 +152,8 @@ class EdrProduct:
     `categories` are the Sigma categories its pipeline applies to. Each has one row in `events` or in `not_logged`. A
     field has at most one row for each category. `event_name_field` is the UDM field that has the product's own name of
     an event. `import_hash` is the UDM field that has import hashes (`imphash`, `Imphash` and the `IMPHASH=` values of
-    `Hashes`), or `None` to leave them to `secops_udm`.
+    `Hashes`), or `None` to leave them to `secops_udm`. `device_paths` are the Sigma fields with a file path, in every
+    category, for a product that writes one with the name of a device and not with a drive letter.
     """
 
     name: str
@@ -161,6 +165,7 @@ class EdrProduct:
     event_name_field: EventNameField = "metadata.product_event_type"
     registry: RegistryFields | None = None
     import_hash: str | None = None
+    device_paths: frozenset[str] = frozenset()
 
 
 def _in(*categories: str) -> frozenset[str]:
@@ -190,12 +195,16 @@ def _logon_id(value: SigmaType) -> int | None:
 
 def _read_logon_id(value: SigmaType, subject: str, source: SigmaRuleLocation | None) -> list[SigmaType]:
     """What to look for in place of a value of `LogonId`, for a parser that writes the number in decimal text, and
-    `SYSTEM` for the system account's."""
+    `SYSTEM` for the system account's. Text that isn't a number, such as `null`, is looked for as it is written."""
     value = _without_empty_text(value)
     if _asks_if_set(value):
         return [value]
     number = _logon_id(value)
     if number is None:
+        is_text = type(value) is SigmaString and all(isinstance(part, str) for part in value.s)
+        # Text that starts with a digit is meant as a number, and finds nothing when it isn't one.
+        if is_text and not str(value).lstrip(" +-")[:1].isdigit():
+            return [value]
         # The text of a number isn't shown, because Python refuses to write a huge one.
         shown = f"{_shown(str(value))} isn't a logon ID. " if isinstance(value, SigmaString) else ""
         raise SigmaFeatureNotSupportedByBackendError(
@@ -849,6 +858,20 @@ CROWDSTRIKE = EdrProduct(
     ),
     # Checked on real process events, where SecOps adds it from VirusTotal.
     import_hash=VIRUSTOTAL_IMPORT_HASH_FIELD,
+    # Checked on real events: a path has the form \Device\HarddiskVolume3\..., without a drive letter.
+    device_paths=_in(
+        "Image",
+        "ParentImage",
+        "ParentProcessImage",
+        "GrandparentImage",
+        "SourceImage",
+        "SourceParentImage",
+        "TargetImage",
+        "ImageLoaded",
+        "TargetFilename",
+        "FileName",
+        "SourceFilename",
+    ),
 )
 
 
@@ -1014,6 +1037,10 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
     `NewName`), whose condition becomes one on both fields together (`registry.py`). A field whose values are read
     (`StoredField.read`) can't be compared with another one either, because the product writes it in a form of its own.
 
+    The values of a field in `device_paths` are translated first (`device_paths.py`), whether it has a row in `stored`
+    or not, and the condition then goes to the same UDM fields as any other on it. A value that is already translated
+    isn't changed.
+
     A refused field that the rule only lists in its `fields` isn't an error. It stays as it is, and `secops_udm` maps it
     if it can, as it does with the refused fields of `sysmon.py` that have no UDM field there. The same happens to one
     in a correlation rule's `group-by`, aliases or `field`, because their names are looked up through a base rule's
@@ -1105,6 +1132,12 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
         self._check((detection_item.field, *referenced), detection_item)
         if referenced:
             self._check_comparison((detection_item.field, *referenced), detection_item)
+        if (translated := self._translate_paths(detection_item)) is not None:
+            return translated
+        return self._map(detection_item)
+
+    def _map(self, detection_item: SigmaDetectionItem) -> SigmaDetection | SigmaDetectionItem | None:
+        """Change a condition into one on the UDM field or fields that the product's parser stores the field in."""
         field = detection_item.field
         udm = self.mapping.get(field)
         if self._registry is not None and field is not None and (field in self._paths or field == "Details"):
@@ -1123,6 +1156,31 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
                 self.processing_item_applied(detection_item)
             return new
         return super().apply_detection_item(detection_item)
+
+    def _translate_paths(self, item: SigmaDetectionItem) -> SigmaDetection | None:
+        """Translate the drive letters in the values of a file path, in place.
+
+        A list in which only some values have one becomes two conditions, so that the others stay one list. These are
+        returned, already mapped.
+        """
+        if item.field not in self._product.device_paths:
+            return None
+        reader = DevicePathReader(self._subject(item.field), item.source)
+        groups = reader.read(item.value, any_value=item.value_linking is not ConditionAND)
+        if groups is None:
+            return None
+        if len(groups) == 1:
+            [item.value] = groups
+            # What to_dict() saves, so that it raises an error for a DevicePath.
+            item.original_value = item.value.copy()
+            self.processing_item_applied(item)
+            return None
+        parts: list[SigmaDetectionItem | SigmaDetection] = []
+        for values in groups:
+            # auto_modifiers=False: the values already carry the item's modifiers, which mustn't be applied twice.
+            part = dataclasses.replace(item, value=values, auto_modifiers=False)
+            parts.append(self._map(part) or part)
+        return SigmaDetection(parts, item.source, ConditionAND if item.negated else ConditionOR)
 
     def _record_mapping(self, field: str | None, udm: str | list[str] | None) -> None:
         """As pySigma's own mapping does. Its strict_field_mapping_failure step refuses a field without this."""

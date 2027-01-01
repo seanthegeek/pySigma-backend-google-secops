@@ -344,6 +344,11 @@ LOGON_IDS: dict[str, tuple[dict[str, Any], str, str]] = {
         "sel",
         f'((({IS} != /^SYSTEM$/ nocase AND {IS} != /^999$/ nocase)) OR ({IS} != "996" nocase))',
     ),
+    # Text that isn't a number is looked for as it is written.
+    "text": ({"LogonId": "null"}, "sel", f'{IS} = "null" nocase'),
+    "not text": ({"LogonId": "null"}, "not sel", f'{IS} != "null" nocase'),
+    "text next to a number": ({"LogonId": ["0x3e4", "a", "a-1"]}, "sel", f"{IS} = /^996$|^a$|^a-1$/ nocase"),
+    "the name of the system account": ({"LogonId": "system"}, "sel", f'{IS} = "system" nocase'),
     "null": ({"LogonId": None}, "sel", f'{IS} = ""'),
     "empty text": ({"LogonId": ""}, "sel", f'{IS} = "" nocase'),
     "no values": ({"LogonId": []}, "sel", f'{IS} = ""'),
@@ -368,15 +373,18 @@ WRITE_A_LOGON_ID = (
 @pytest.mark.parametrize(
     ("selection", "shown"),
     [
-        ({"LogonId": "null"}, "'null' isn't a logon ID. "),
-        ({"LogonId": "SYSTEM"}, "'SYSTEM' isn't a logon ID. "),
+        ({"LogonId|contains": "null"}, "'*null*' isn't a logon ID. "),
+        ({"LogonId|cased": "null"}, "'null' isn't a logon ID. "),
+        ({"LogonId": "-1"}, "'-1' isn't a logon ID. "),
+        ({"LogonId": " 0x3e7"}, "' 0x3e7' isn't a logon ID. "),
+        ({"LogonId": "3e7"}, "'3e7' isn't a logon ID. "),
         ({"LogonId": "0999"}, "'0999' isn't a logon ID. "),
         ({"LogonId": "0x"}, "'0x' isn't a logon ID. "),
         ({"LogonId": "0x3e7 "}, "'0x3e7 ' isn't a logon ID. "),
         ({"LogonId": "٩٩٩"}, "'٩٩٩' isn't a logon ID. "),
         ({"LogonId|contains": "3e7"}, "'*3e7*' isn't a logon ID. "),
         ({"LogonId": "0x3e?"}, "'0x3e?' isn't a logon ID. "),
-        ({"LogonId": ["0x3e4", "a"]}, "'a' isn't a logon ID. "),
+        ({"LogonId": ["a", "0x3e4", "0x"]}, "'0x' isn't a logon ID. "),
         ({"LogonId": str(LARGEST + 1)}, f"'{LARGEST + 1}' isn't a logon ID. "),
         ({"LogonId": "9" * 5000}, f"'{'9' * 64}'... isn't a logon ID. "),
         ({"LogonId": "0x1" + "0" * 16}, "'0x10000000000000000' isn't a logon ID. "),
@@ -1100,7 +1108,7 @@ def test_the_pages_table_of_stored_fields():
 
 def test_the_pages_table_of_logon_ids():
     rows = _table("Falcon fields stored elsewhere", "`LogonId` in the rule")
-    assert len(rows) == 3
+    assert len(rows) == 4
     for values, searched in rows:
         texts = _in_code_marks(searched)
         pattern = "|".join(f"^{text}$" for text in texts)

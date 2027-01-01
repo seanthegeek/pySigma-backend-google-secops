@@ -30,7 +30,8 @@ from sigma.conditions import (
 from sigma.conversion.state import ConversionState
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
 from sigma.pipelines.secops import secops_udm_pipeline
-from sigma.pipelines.secops.registry import RegistryPath
+from sigma.pipelines.secops.device_paths import DevicePath
+from sigma.pipelines.secops.registry import FixedPattern, RegistryPath
 from sigma.pipelines.secops.transformations import _ExistsFromStar
 from sigma.pipelines.secops.web import UrlPattern
 from sigma.processing.conditions import IncludeFieldCondition
@@ -924,6 +925,9 @@ REJECTED_WHEN_NEGATED = SigmaQueryExpression
 TESTED_WITH_WEB_RULES = UrlPattern
 # A condition on a registry path for an EDR product: tests/test_registry_rules.py has the negated ones.
 TESTED_WITH_REGISTRY_RULES = RegistryPath
+# A condition on a file path for an EDR product that logs no drive letters: tests/test_device_paths.py has the negated
+# ones.
+TESTED_WITH_DEVICE_PATHS = DevicePath
 # pySigma 2.6.0's strings with encoded bytes (tests/pysigma_versions.py), which no parsed rule keeps, so each is put in
 # place of the value of "Image: a.exe" after parsing. The queries for sel and for not sel.
 ENCODED_VALUES = encoded_strings("abc")
@@ -950,7 +954,7 @@ def test_the_walker_reports_a_type_nobody_handles():
 
 
 def test_every_value_type_is_negated_or_rejected():
-    tested_elsewhere = [TESTED_WITH_WEB_RULES, TESTED_WITH_REGISTRY_RULES]
+    tested_elsewhere = [TESTED_WITH_WEB_RULES, TESTED_WITH_REGISTRY_RULES, TESTED_WITH_DEVICE_PATHS]
     handled = [*NEGATED_BY_SHAPE, *REJECTED, REJECTED_WHEN_NEGATED, *tested_elsewhere, *ENCODED_QUERIES]
     assert _not_covered(value_types(), handled) == []
 
@@ -1011,6 +1015,7 @@ KEYWORD_VALUES: dict[type, SigmaType] = {
     _ExistsFromStar: _ExistsFromStar(True, "*"),
     UrlPattern: UrlPattern("a"),
     RegistryPath: RegistryPath("target.registry.registry_value_name", ((SigmaString("a"),),)),
+    DevicePath: DevicePath(FixedPattern("^a"), (SigmaString("b"),)),
     **encoded_strings("a"),
 }
 KEYWORD_TYPES = _not_covered(value_types(), [REJECTED_WHEN_NEGATED])

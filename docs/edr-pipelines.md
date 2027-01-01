@@ -3,8 +3,8 @@
 Sigma's endpoint rules, such as `category: process_creation`, don't say which product recorded the events. Google's
 parser for an endpoint detection and response (EDR) product stores some fields in other UDM fields than the ones the
 `secops_udm` pipeline uses, and gives some events another event type. An EDR pipeline maps those fields to where that
-parser stores them, searches the event types it uses, rewrites the registry paths and data that the product writes in
-another form, and refuses what a query can't find
+parser stores them, searches the event types it uses, rewrites the file paths, registry paths and data that the product
+writes in another form, and refuses what a query can't find
 ([#215](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/215),
 [#214](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/214)).
 
@@ -381,9 +381,9 @@ describes. "Page" is the parser's page, and "events" means checked on real event
     selection, or some lists on it with `|all` or `|neq`. It raises an error.
 - **`IntegrityLevel` stays text.** The field holds a name such as `LOW`, so the names and SIDs in a rule aren't turned
   into [numbers](field-values.md#integritylevel). A SID such as `S-1-16-12288` finds nothing.
-- **`LogonId` is converted,** because Falcon writes it as a decimal number, and the system account's as `SYSTEM`. Any
-  other value than those in the next table is an error, also one with a wildcard, a `|re` pattern or `|cased`. It can't
-  be compared with another field.
+- **`LogonId` is converted,** because Falcon writes it as a decimal number, and the system account's as `SYSTEM`. Text
+  that isn't a number, such as `null`, is searched as it is. A number that isn't a logon ID is an error, and so is a
+  value with a wildcard, a `|re` pattern or `|cased`. It can't be compared with another field.
 - **Import hashes** in `Hashes` (`IMPHASH=`) are searched there too. The field is filled only when SecOps adds data from
   VirusTotal, which Google's page about enrichment says depends on the license. It was checked on process events only.
   Values are read as under [Hashes](field-values.md#hashes).
@@ -395,6 +395,48 @@ describes. "Page" is the parser's page, and "events" means checked on real event
 | `0x3e7`, `999` | `SYSTEM` or `999` |
 | `0x3e4`, `996` | `996` |
 | `0x0`, `0` | `0` |
+| `null` in quotes | `null` as text |
+
+### File paths with Falcon
+
+Falcon writes a path with the name that Windows gives to the volume, `\Device\HarddiskVolume3\Windows\...`, and not with
+a drive letter. This was checked on real events. So a value that starts with a drive is looked for in that form, at the
+start of the path:
+
+| Modifier | Value in the rule | What is searched |
+| --- | --- | --- |
+| `startswith` | `C:\Windows\` | `/^\\Device\\HarddiskVolume[0-9]+\\Windows\\/ nocase` |
+| `contains` | `:\Users\` | `/^\\Device\\HarddiskVolume[0-9]+\\Users\\/ nocase` |
+| `endswith` | `:\Windows\explorer.exe` | `/^\\Device\\HarddiskVolume[0-9]+\\Windows\\explorer\.exe$/ nocase` |
+| none | `C:\Temp\a.exe` | `/^\\Device\\HarddiskVolume[0-9]+\\Temp\\a\.exe$/ nocase` |
+| none | `?:\Temp\a*.dll` | `/^\\Device\\HarddiskVolume[0-9]+\\Temp\\a.*\.dll$/ nocase` |
+
+The fields with a path are `Image`, `ParentImage`, `ParentProcessImage`, `GrandparentImage`, `SourceImage`,
+`SourceParentImage`, `TargetImage`, `ImageLoaded`, `TargetFilename`, `FileName` and `SourceFilename`.
+
+- **The drive letter is lost.** Falcon doesn't log it, so any letter finds any volume: `D:\Temp\` also finds
+  `C:\Temp\`, and in an exclusion leaves it out.
+- **A list becomes one regular expression** for the values with a drive. The values without one are a second condition,
+  written as they are in any other rule. With `|all`, each value is a condition of its own.
+- **`|cased` is for the rule's own text.** The name of the volume is found in any letter case.
+- **Any other value is searched as it is in the rule,** such as `\cmd.exe`, `/usr/bin/`, `.exe:Zone.Identifier`, one
+  that already starts with `\Device\`, and `|contains: 'C:'`, which can only find the name of a stream.
+- **A volume with another kind of name isn't found,** because only the form above is looked for.
+- **Command lines and registry data keep the drive letter,** and so does a UDM field that the rule names itself.
+
+Each of these is an error, because the query could find nothing, or in an exclusion leave nothing out:
+
+- **A value that starts with two backslashes,** as the path of a network share does, such as `\\127.0.0.1\`. How Falcon
+  writes one isn't known.
+- **A `|re` pattern with a drive,** such as `C:\\Users`: a colon and right after it an escaped backslash. Write the path
+  as Falcon logs it. A drive that is spelled in another way, such as `C:[\\]Users` or `C:.Users`, isn't recognized, and
+  the query finds nothing. Any other `|re` pattern is searched as it is.
+- **A drive without a backslash** at the start of a path, such as `C:/Users` or `|startswith: 'C:'`.
+- **A `|expand` placeholder next to other text,** where the value has a drive or starts with the placeholder. Fill it in
+  with a pipeline that runs before `secops_crowdstrike`. Values that a later pipeline fills in aren't translated, and
+  neither are the paths in a [data table or reference list](data-tables.md): write them as Falcon does.
+
+After a conversion, pySigma's `to_dict()` can't save a rule with a value that was translated. It raises an error.
 
 ### Registry rules with Falcon
 
@@ -479,5 +521,5 @@ map the field in a pipeline of your own. Outside a condition these fields aren't
   find that old name.
 - **`wmi_event` rules find only events that bind a filter to a consumer.** Sysmon also logs a new filter and a new
   consumer.
-- **File paths are searched as they are in the rule.** Falcon writes a path as `\Device\HarddiskVolume3\Windows\...`, so
-  a condition that needs a drive letter, such as `|startswith: 'C:\Windows\'`, finds nothing.
+- **Drive letters aren't told apart,** and paths on a network share can't be searched (see
+  [File paths with Falcon](#file-paths-with-falcon)).
