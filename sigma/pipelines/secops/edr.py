@@ -532,7 +532,8 @@ def _in_either_field(item: SigmaDetectionItem, fields: Iterable[str]) -> SigmaDe
     """The conditions on several UDM fields that mean the same as an item on a field that is stored in one of them.
 
     A value matches when it matches in any of the fields, but the field isn't set only when none of them is. pySigma's
-    own mapping to several fields joins every condition with OR, which is wrong for that.
+    own mapping to several fields joins such a condition with OR, which is wrong for that (since 2.6.0 it joins only
+    those of a `|neq` item with AND).
 
     Each UDM field gets one item with all the values that can be in one list without changing the meaning: in a plain
     list the ordinary values, and with |all those that ask whether the field isn't set. Each other value becomes a group

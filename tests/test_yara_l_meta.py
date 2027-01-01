@@ -381,9 +381,10 @@ ASSIGNED_FIELDS = [
 @pytest.mark.parametrize(("line_break", "code_point"), LINE_BREAKS)
 @pytest.mark.parametrize(("attribute", "key", "stored", "shown"), ASSIGNED_FIELDS)
 def test_line_break_set_after_parsing_is_rejected(attribute, key, stored, shown, line_break, code_point, tmp_path):
-    """#44: pySigma removes line breaks from most fields when it parses a rule, but not from id or
-    level, and a field set on the rule object afterwards isn't cleaned, so the writer rejects
-    line breaks itself. The message names the meta key."""
+    """#44: pySigma removes line breaks from most fields when it parses a rule (since 2.6.0, each one
+    in description or falsepositives becomes a space instead), but not from id or level, and a field
+    set on the rule object afterwards isn't cleaned, so the writer rejects line breaks itself. The
+    message names the meta key."""
     collection = _parse()
     rule = collection.rules[0]
     source = SigmaRuleLocation(tmp_path / "rule.yml")

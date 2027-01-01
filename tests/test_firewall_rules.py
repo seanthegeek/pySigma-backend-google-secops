@@ -33,6 +33,7 @@ from sigma.processing.transformations.base import DetectionItemTransformation, P
 from sigma.rule import SigmaDetectionItem, SigmaRule
 from sigma.types import SigmaBool, SigmaCasedString, SigmaExists, SigmaExpansion, SigmaNull, SigmaString
 from tests.correlation_helpers import CheckedBackend, collection, correlation, expected_rule
+from tests.pysigma_versions import PYSIGMA_2_6_OR_NEWER
 from tests.query_oracle import Event, compile_query, sigma_matches, values_of
 
 FORMATS = pytest.mark.parametrize("output_format", ["default", "yara_l"])
@@ -375,8 +376,9 @@ SHAPES: dict[str, tuple[str, Any, str, str]] = {
         f"{ALLOWED} AND ({BLOCKED})",
     ),
 }
-# pySigma can't save these: an empty list, with any field, and a list that becomes several conditions joined with AND.
-NOT_SAVED = {"no value", "all, words of both kinds", "all, mixed"}
+# pySigma can't save these: a list that becomes several conditions joined with AND, and before 2.6.0 an empty list,
+# with any field.
+NOT_SAVED = {"all, words of both kinds", "all, mixed"} | (set() if PYSIGMA_2_6_OR_NEWER else {"no value"})
 
 
 @FORMATS

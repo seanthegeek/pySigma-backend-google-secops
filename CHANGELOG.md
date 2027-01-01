@@ -14,9 +14,10 @@ by AttackIQ as `pysigma-backend-secops`.
   `pipeline.vars.backend_<name>` needs its value under `vars:` in the pipeline file instead
   ([#117](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/117)).
 - The event types the pipeline stores on a converted rule (`rule.custom_attributes["event_types"]`) are a sorted
-  list, and the attribute is missing when there are none. 1.0.0 stored a Python `set`, also an empty one, so Python
-  code that expects a set needs updating. `to_dict()` saves a list or nothing, and a rule saved after a conversion
-  to the default format isn't refused for its saved `event_types` when it is converted again
+  list, and the attribute is missing when there are none, or when the query also has a condition on a product's own
+  name for the event, as in `pipe_created` rules with `secops_defender`. 1.0.0 stored a Python `set`, also an empty
+  one, so Python code that expects a set needs updating. `to_dict()` saves a list or nothing, and a rule saved after a
+  conversion to the default format isn't refused for its saved `event_types` when it is converted again
   ([#189](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/189)).
 - The README is an overview. Installation, usage, event types, field mappings, field values, enum fields, numeric
   and boolean fields, and limitations are pages under `docs/`.
@@ -554,10 +555,11 @@ by AttackIQ as `pysigma-backend-secops`.
   (`"Detects \"svchost\" renamed"`, and `C:\Users` becomes `C:\\Users`). This also covers `level`, which pySigma
   doesn't check when a rule is parsed with `collect_errors=True`, and an `id` set on a rule object. A value containing
   a line break (any character in the list above) now raises `SigmaFeatureNotSupportedByBackendError`, whose message
-  names the meta key (`Meta value for 'severity' ...`). pySigma removes line breaks from
-  the other fields when it reads a rule file, but not from `level` or from a field set on a rule object after parsing
-  (an `id` of `abc" x` followed by a line break would start a new line of the rule); a parsed rule's invalid `id` is
-  dropped by pySigma 2.4.1 and later.
+  names the meta key (`Meta value for 'severity' ...`). When pySigma reads a rule file, it
+  removes line breaks from the other fields (since 2.6.0, each one in `description` or `falsepositives` becomes a space
+  instead), but not from `level`. Nor does it change a field set on a rule object after parsing (an `id` of `abc" x`
+  followed by a line break would start a new line of the rule); a parsed rule's invalid `id` is dropped by pySigma
+  2.4.1 and later.
   The `meta:` block of 594 of the 1,889 YARA-L rules converted from SigmaHQ's rules changes, mostly in
   `description`. Google documents these escapes for quoted strings in searches and YARA-L expressions, but not for
   the `meta:` section, but a SecOps tenant accepts `\"` and `\\` in `meta:` strings, reading them back as `"` and

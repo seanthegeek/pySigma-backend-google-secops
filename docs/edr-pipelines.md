@@ -178,7 +178,8 @@ path in `target.registry`, so it doesn't find the old name of a renamed key.
   because each needs one field. Write `target.registry.registry_key` there to group by the key.
 
 In a rule's `fields`, `TargetObject` and `NewName` become the names of both fields. After a conversion, pySigma's
-`to_dict()` can't save a rule with a condition on a path, and raises an error.
+`to_dict()` can't save a rule with a condition on a path, and raises an error, unless the condition asks only whether
+the key is set.
 
 ### Registry data
 

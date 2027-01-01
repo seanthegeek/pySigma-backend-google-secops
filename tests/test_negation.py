@@ -53,6 +53,7 @@ from sigma.types import (
     SigmaTimestampPart,
     SigmaType,
 )
+from tests.pysigma_versions import all_subclasses, encoded_strings, value_types
 from tests.query_oracle import (
     SAMPLES,
     Event,
@@ -893,20 +894,6 @@ def _not_covered(types: Iterable[type], covered: Iterable[type]) -> list[type]:
     return sorted((t for t in types if t not in covered_set), key=lambda t: t.__name__)
 
 
-def _all_subclasses(root: type) -> list[type]:
-    """Every class derived from root, directly or not."""
-    found: list[type] = []
-    for sub in root.__subclasses__():
-        found.append(sub)
-        found.extend(_all_subclasses(sub))
-    return found
-
-
-def _value_types() -> list[type]:
-    """The subclasses of SigmaType that pySigma and this package define, not those that other tests define."""
-    return [t for t in _all_subclasses(SigmaType) if t.__module__.startswith("sigma.")]
-
-
 # How each Sigma value type is handled when negated: a shape in SHAPES that is written with the opposite meaning,
 # or an expected error.
 NEGATED_BY_SHAPE: dict[type, str] = {
@@ -937,6 +924,15 @@ REJECTED_WHEN_NEGATED = SigmaQueryExpression
 TESTED_WITH_WEB_RULES = UrlPattern
 # A condition on a registry path for an EDR product: tests/test_registry_rules.py has the negated ones.
 TESTED_WITH_REGISTRY_RULES = RegistryPath
+# pySigma 2.6.0's strings with encoded bytes (tests/pysigma_versions.py), which no parsed rule keeps, so each is put in
+# place of the value of "Image: a.exe" after parsing. The queries for sel and for not sel.
+ENCODED_VALUES = encoded_strings("abc")
+ENCODED_QUERIES: dict[type, tuple[str, str]] = {
+    value_type: ('IMG = "abc"', 'IMG != "abc"')
+    if issubclass(value_type, SigmaCasedString)
+    else ('IMG = "abc" nocase', 'IMG != "abc" nocase')
+    for value_type in ENCODED_VALUES
+}
 
 
 def test_the_walker_reports_a_type_nobody_handles():
@@ -948,14 +944,24 @@ def test_the_walker_reports_a_type_nobody_handles():
 
     class New(Base): ...
 
-    assert _all_subclasses(Base) == [Handled, Nested, New]
-    assert _not_covered(_all_subclasses(Base), [Handled]) == [Nested, New]
-    assert _not_covered(_all_subclasses(Base), [Handled, Nested, New]) == []
+    assert all_subclasses(Base) == [Handled, Nested, New]
+    assert _not_covered(all_subclasses(Base), [Handled]) == [Nested, New]
+    assert _not_covered(all_subclasses(Base), [Handled, Nested, New]) == []
 
 
 def test_every_value_type_is_negated_or_rejected():
-    handled = [*NEGATED_BY_SHAPE, *REJECTED, REJECTED_WHEN_NEGATED, TESTED_WITH_WEB_RULES, TESTED_WITH_REGISTRY_RULES]
-    assert _not_covered(_value_types(), handled) == []
+    tested_elsewhere = [TESTED_WITH_WEB_RULES, TESTED_WITH_REGISTRY_RULES]
+    handled = [*NEGATED_BY_SHAPE, *REJECTED, REJECTED_WHEN_NEGATED, *tested_elsewhere, *ENCODED_QUERIES]
+    assert _not_covered(value_types(), handled) == []
+
+
+@FORMATS
+@pytest.mark.parametrize("value_type", ENCODED_QUERIES, ids=lambda t: t.__name__)
+def test_a_string_with_encoded_bytes_is_written_and_negated(value_type: type, output_format: str):
+    for condition, query in zip(("sel", "not sel"), ENCODED_QUERIES[value_type], strict=True):
+        collection = _with_value(SHAPES["plain string"], ENCODED_VALUES[value_type], condition)
+        backend = SecOpsBackend(secops_udm_pipeline())
+        assert backend.convert(collection, output_format) == [_expected(query, output_format)], condition
 
 
 @pytest.mark.parametrize("value_type", NEGATED_BY_SHAPE, ids=lambda t: t.__name__)
@@ -1005,20 +1011,26 @@ KEYWORD_VALUES: dict[type, SigmaType] = {
     _ExistsFromStar: _ExistsFromStar(True, "*"),
     UrlPattern: UrlPattern("a"),
     RegistryPath: RegistryPath("target.registry.registry_value_name", ((SigmaString("a"),),)),
+    **encoded_strings("a"),
 }
-KEYWORD_TYPES = _not_covered(_value_types(), [REJECTED_WHEN_NEGATED])
+KEYWORD_TYPES = _not_covered(value_types(), [REJECTED_WHEN_NEGATED])
 
 
 def _keyword_rule(value_type: type, condition: str) -> SigmaCollection:
     """A rule whose "sel" section is one keyword of value_type."""
     if value_type in KEYWORD_SELS:
         return SigmaCollection.from_yaml(_rule(KEYWORD_SELS[value_type], condition))
-    collection = SigmaCollection.from_yaml(_rule("- placeholder", condition))
+    return _with_value("- placeholder", KEYWORD_VALUES[value_type], condition)
+
+
+def _with_value(sel: str, value: SigmaType, condition: str) -> SigmaCollection:
+    """The parsed rule with the "sel" section sel, with value put in place of its first item's values."""
+    collection = SigmaCollection.from_yaml(_rule(sel, condition))
     rule = collection.rules[0]
     assert isinstance(rule, SigmaRule)
     item = rule.detection.detections["sel"].detection_items[0]
     assert isinstance(item, SigmaDetectionItem)
-    item.value = [KEYWORD_VALUES[value_type]]
+    item.value = [value]
     return collection
 
 
