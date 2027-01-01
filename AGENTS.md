@@ -146,7 +146,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       correlation section comes only from that. pySigma still reads the section: its method for a correlation rule reads
       `type` and `condition` to choose which of its methods to call, all of which call
       `convert_correlation_rule_from_template`, and its `check_correlation_referenced_queries_length` reads
-      `referenced_rules` to add up the lengths of the base queries.
+      `referenced_rules` to add up the lengths of the base queries. Since pySigma 2.6.0, the method also reads
+      `referenced_rules` to refuse a correlation rule that refers to a rule with an invalid detection, and resolving the
+      rule references, which `convert()` does, reads `aliases`.
     - `_check_converted` refuses a base rule that failed to convert, has no query, or whose stored queries aren't what
       the backend writes for it (a callback changed or dropped one), and one with a data table exclusion (#195).
       `convert_rule` clears a rule's earlier result first, so a failed conversion can't leave an old one behind.
@@ -403,13 +405,13 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     values is written as one list (by `_list_written`) or value by value (each value through `_field_written`). The
     values of one expansion aren't sent there: `_field_written` always writes them one by one. This is the complete list
     of the cases in which it has a whole list written value by value:
-    - pySigma's own method, which it asks first, says no (its text is the same in 2.4.1 and 2.5.0). With this backend's
-      settings that is an AND, such as `|all` gives (`convert_and_as_in` is false); parts that aren't all conditions on
-      one and the same field; or a value that isn't a string or a number, such as `null`, a `|re` pattern, a `|cidr`
-      value, `|exists` (which `*` alone is by then, see `output_format_processing_pipeline` below), an expansion, a
-      `UrlPattern` (`web.py`) or a query expression. Strings with other wildcards are allowed
+    - pySigma's own method, which it asks first, says no. With this backend's settings that is an AND, such as `|all`
+      gives (`convert_and_as_in` is false); parts that aren't all conditions on one and the same field; a value that
+      isn't a string or a number, such as `null`, a `|re` pattern, a `|cidr` value, `|exists` (which `*` alone is by
+      then, see `output_format_processing_pipeline` below), an expansion, a `UrlPattern` (`web.py`) or a query
+      expression; or, since pySigma 2.6.0, a timestamp part. Strings with other wildcards are allowed
       (`in_expressions_allow_wildcards`);
-    - a value is a timestamp part, which is then rejected;
+    - a value is a timestamp part, which is then rejected. Only pySigma before 2.6.0 lets one get this far;
     - some values are `|cased` and some aren't, a number counting as not cased (#29). One regular expression has one
       case rule, so each value keeps its own by itself. Inline `(?i:...)` groups aren't used, because no tenant check
       has shown that SecOps accepts them;
@@ -545,7 +547,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   unmapped and refused with the reason (`UNMAPPED_FIELD_REASONS` in `mappings.py`, #109). No Sigma field maps to a list
   of UDM fields by default, because pySigma turns a list into an OR of the alternatives in every rule that uses the
   field (`FieldMappingTransformationBase.apply_detection_item` in pySigma 2.4.1's
-  `sigma/processing/transformations/base.py` builds a `SigmaDetection` with `item_linking=ConditionOR`). A condition on
+  `sigma/processing/transformations/base.py` builds a `SigmaDetection` with `item_linking=ConditionOR`; since 2.6.0 the
+  alternatives of a `|neq` item are joined with AND). A condition on
   `metadata.log_type` for rules that don't name the product belongs in the user's own pipeline
   (`docs/custom-pipelines.md`). One exception, also the maintainer's decision: in YARA-L the backend writes a grouped
   alias (`hash`, `user` and the others) as an OR of its member fields. The alias is Google's own and that OR is what it

@@ -2171,11 +2171,11 @@ class SecOpsBackend(TextQueryBackend):
     ) -> bool:
         """Decide whether to write an OR or AND of one field's values as one value list.
 
-        pySigma's version (the same in 2.4.1 and 2.5.0) is asked first. With this backend's settings it allows one list
-        only for an OR, never an AND such as |all gives (convert_and_as_in is false), whose parts are all conditions on
-        one and the same field with a string or a number as the value. Wildcards are allowed
-        (in_expressions_allow_wildcards). So a list with null, a |re pattern, a |cidr value, an expansion or any other
-        type of value, such as a UrlPattern (web.py), is written as its separate conditions, each through
+        pySigma's version is asked first. With this backend's settings it allows one list only for an OR, never an AND
+        such as |all gives (convert_and_as_in is false), whose parts are all conditions on one and the same field with a
+        string or a number as the value. Since 2.6.0 it also refuses a timestamp part, which is a number. Wildcards are
+        allowed (in_expressions_allow_wildcards). So a list with null, a |re pattern, a |cidr value, an expansion or any
+        other type of value, such as a UrlPattern (web.py), is written as its separate conditions, each through
         _field_written. So is a list with "*" alone, which is exists: true by then (StarToExistsTransformation, #187).
         On top of that, the same happens in these cases:
 
@@ -2215,12 +2215,13 @@ class SecOpsBackend(TextQueryBackend):
         field = args[0].field
         if value_kind(strip_event_variable(field), self.udm_schema) == "string":
             for arg in args:
-                # A timestamp part is a SigmaNumber too, but always a whole number that a float holds exactly
-                # (SigmaTimestampModifier in pySigma's sigma/modifiers.py), so it passes and is rejected below.
+                # Before pySigma 2.6.0 a timestamp part gets here too, as a SigmaNumber, but it is always a whole number
+                # that a float holds exactly (SigmaTimestampModifier in pySigma's sigma/modifiers.py), so it passes and
+                # is rejected below.
                 if isinstance(arg.value, SigmaNumber):
                     self._string_field_number_text(arg.value, field, getattr(arg, "source", None))
-        # pySigma accepts timestamp parts as numbers in a list. Send each condition to _field_condition so it
-        # can reject the modifier before the list becomes a regular expression, also under NOT.
+        # pySigma before 2.6.0 accepts timestamp parts as numbers in a list. Send each condition to _field_condition so
+        # it can reject the modifier before the list becomes a regular expression, also under NOT.
         if any(isinstance(arg.value, SigmaTimestampPart) for arg in args):
             return False
         if len({isinstance(arg.value, SigmaCasedString) for arg in args}) > 1:

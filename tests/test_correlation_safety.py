@@ -435,17 +435,6 @@ def _alias(name: Any, mapping: Any) -> SigmaCorrelationFieldAlias:
         (_setter("group_by", [["principal.ip"]]), "group-by must be a list of field names, but has a list"),
         (_setter("group_by", "principal.ip"), "group-by must be a list of field names, not str"),
         (_setter("group_by", {"principal.ip": 1}), "group-by must be a list of field names, not dict"),
-        (_setter("aliases", {"a": 1}), "The aliases must be Sigma field aliases, not dict"),
-        (_setter("aliases", None), "The aliases must be Sigma field aliases, not NoneType"),
-        (_setter("aliases", _aliases("b")), "An alias must be a Sigma field alias, not str"),
-        (
-            _setter("aliases", _aliases(_alias(5, {}))),
-            "An alias must be a string, not int",
-        ),
-        (
-            _setter("aliases", _aliases(_alias("a", {"login": "b"}))),
-            "The alias 'a' has a rule name that isn't a string",
-        ),
         (_setter("condition", "login"), "The condition must compare a number, not be a str"),
         (_setter("timespan", "5m"), "The timespan must be a Sigma timespan, not str"),
         (_setter("type", "event_count) }"), "'event_count) }' isn't a Sigma correlation type"),
@@ -490,6 +479,34 @@ def _alias(name: Any, mapping: Any) -> SigmaCorrelationFieldAlias:
 )
 def test_a_value_of_the_wrong_type_is_refused(change: Callable[[SigmaCorrelationRule], Any], message: str):
     assert _error(change) == (SigmaTransformationError, message)
+
+
+# Since pySigma 2.6.0, resolving a correlation rule's references reads its aliases, and convert() resolves them again,
+# so it fails there with an AttributeError on most of these. So the rules are converted one by one.
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (_setter("aliases", {"a": 1}), "The aliases must be Sigma field aliases, not dict"),
+        (_setter("aliases", None), "The aliases must be Sigma field aliases, not NoneType"),
+        (_setter("aliases", _aliases("b")), "An alias must be a Sigma field alias, not str"),
+        (
+            _setter("aliases", _aliases(_alias(5, {}))),
+            "An alias must be a string, not int",
+        ),
+        (
+            _setter("aliases", _aliases(_alias("a", {"login": "b"}))),
+            "The alias 'a' has a rule name that isn't a string",
+        ),
+    ],
+)
+def test_aliases_of_the_wrong_type_are_refused(change: Callable[[SigmaCorrelationRule], Any], message: str):
+    rules = collection(LOGIN, correlation())
+    backend = new_backend()
+    backend.convert_rule(rules.rules[0], "yara_l")
+    change(correlation_of(rules))
+    with pytest.raises(SigmaError) as excinfo:
+        backend.convert_correlation_rule(correlation_of(rules), "yara_l")
+    assert (type(excinfo.value), str(excinfo.value)) == (SigmaTransformationError, message)
 
 
 @pytest.mark.parametrize(
