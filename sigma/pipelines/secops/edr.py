@@ -1280,7 +1280,7 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
             if field in self._readers:
                 raise SigmaFeatureNotSupportedByBackendError(
                     f"{field} can't be compared with another field in the category {self._category} when "
-                    f"{self._product.name} recorded the events, because the product writes it in a form of its own",
+                    f"{self._product.name} recorded the events, because its values are converted for these events",
                     source=detection_item.source,
                 )
             if field == "User" and self._accounts is not None:

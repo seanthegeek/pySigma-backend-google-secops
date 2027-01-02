@@ -458,7 +458,7 @@ def test_a_logon_id_cannot_be_compared():
     for selection in ({"LogonId|fieldref": "principal.hostname"}, {"principal.hostname|fieldref": "LogonId"}):
         assert _error(_rule("process_creation", selection)) == (
             "LogonId can't be compared with another field in the category process_creation when CrowdStrike Falcon "
-            "recorded the events, because the product writes it in a form of its own"
+            "recorded the events, because its values are converted for these events"
         )
 
 
