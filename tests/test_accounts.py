@@ -24,6 +24,7 @@ from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import (
     FieldMappingTransformation,
     ReplaceStringTransformation,
+    StrictFieldMappingFailure,
     ValueListPlaceholderTransformation,
 )
 from sigma.processing.transformations.base import DetectionItemTransformation
@@ -314,6 +315,16 @@ def test_an_unknown_kind_of_text_is_refused():
 
     message = _error(_rule({"User": "a"}), pipeline=ProcessingPipeline([ProcessingItem(Replace())]) + _both())
     assert message.startswith(REFUSED) and message.endswith(CAN)
+
+
+@FORMATS
+def test_pysigmas_strict_mapping_step_accepts_the_user(output_format: str):
+    """The step refuses a rule with a field that no mapping step recorded as mapped."""
+    strict = ProcessingPipeline([ProcessingItem(StrictFieldMappingFailure())])
+    rule = _rule({"User": ["root", r"NT AUTHORITY\SYSTEM"]})
+    assert _convert(rule, output_format, _both() + strict) == _expected(
+        '({s} = "S-1-5-18" nocase OR {n} = "root" nocase)', output_format
+    )
 
 
 def test_a_later_step_can_ask_whether_this_one_ran_on_a_condition():

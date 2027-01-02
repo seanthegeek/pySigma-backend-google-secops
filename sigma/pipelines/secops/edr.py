@@ -5,7 +5,8 @@ Sigma's endpoint rules, such as `category: process_creation`, don't say which pr
 says so by adding that product's pipeline in front of `secops_udm`. Each product has one table (`EdrProduct`), which
 holds only what differs: the fields that Google's page for its parser stores elsewhere, those that a condition can't
 use, with the reason, the fields of registry events, the UDM event types of the product's events, and the categories for
-which it has no event. One step (`EdrFieldMappingTransformation`) does the work for every table.
+which it has no event, or none that is confirmed. One step (`EdrFieldMappingTransformation`) does the work for every
+table.
 
 A parser may store one field in either of two UDM fields, depending on the event. A condition on such a field searches
 both (`StoredField.or_udm`). The path in a registry event is in two fields at once, the key and the name of the value,
@@ -108,10 +109,11 @@ class RegistryFields:
     """Where the product's parser stores what Sigma's registry rules look for, in rules of these Sigma categories.
 
     `key` and `name` hold the path (`TargetObject`, and `NewName` after a rename), and `old_key` and `old_name` the path
-    before a rename (`TargetObject` in a rule that is only about renames). Both are `None` for a product that logs no
-    renames. Then a rule that is only about renames is refused, and `NewName` needs a row in `refused`. `data` holds the
-    data of the value (`Details`), and `numbers` the data when it is a number, as decimal digits. It can be the same
-    field. With `default_is_unnamed`, the default value of a key has an empty name, where Sysmon writes "(Default)".
+    before a rename (`TargetObject` in a rule that is only about renames). Both are `None` for a product without a
+    confirmed event for renames. Then a rule that is only about renames is refused, and `NewName` needs a row in
+    `refused`. `data` holds the data of the value (`Details`), and `numbers` the data when it is a number, as decimal
+    digits. It can be the same field. With `default_is_unnamed`, the default value of a key has an empty name, where
+    Sysmon writes "(Default)".
     """
 
     key: str
@@ -140,8 +142,8 @@ class LoggedEvents:
 
 @dataclass(frozen=True)
 class NotLogged:
-    """Sigma categories for which the product has no event of its own, so their rules are refused, and why. The reason
-    is the end of an error message."""
+    """Sigma categories for which the product has no event of its own, or none that is confirmed, so their rules are
+    refused, and why. The reason is the end of an error message."""
 
     categories: frozenset[str]
     reason: str
@@ -170,6 +172,10 @@ class EdrProduct:
     import_hash: str | None = None
     device_paths: frozenset[str] = frozenset()
     accounts: AccountFields | None = None
+
+
+# Why a rule that is only about renames is refused when a product's `registry` has no fields for the old path.
+_NO_RENAMES = "this pipeline has no confirmed event for a renamed registry key"
 
 
 def _in(*categories: str) -> frozenset[str]:
@@ -617,11 +623,8 @@ _FALCON_FILES = _in(
 _FALCON_ACTING = _ALL - _in("process_creation", "driver_load")
 _TWO_PROCESSES = _in("create_remote_thread", "process_access")
 
-_NO_RENAMES_BY_FALCON = "Falcon logs no event for a renamed registry key"
-_FALCON_UNKNOWN = "no source shows that Falcon logs it for these events and where Google's parser stores it"
-_FALCON_OTHER_FORM = (
-    "no source shows that Google's parser for Falcon stores it in a form that Sigma rules can be compared with"
-)
+_FALCON_NO_FIELD = "this pipeline has no confirmed field for it in these events"
+_FALCON_OTHER_FORM = "this pipeline has no confirmed field that has it in the form Sigma rules use"
 
 CROWDSTRIKE = EdrProduct(
     name="CrowdStrike Falcon",
@@ -699,14 +702,21 @@ CROWDSTRIKE = EdrProduct(
         ),
     ),
     refused=(
-        # In a process creation `accounts` has the fields for User.
-        RefusedFields(("User",), _FALCON_UNKNOWN, _ALL - {"process_creation"}),
-        RefusedFields(("ParentUser", "SourceUser", "TargetUser"), _FALCON_UNKNOWN, _ALL),
+        # In a process creation `accounts` has the fields for User. For some events of the other categories there are
+        # sources. The page: "PeFileWritten | FileOperatorSid | target.user.windows_sid | principal.user.windows_sid",
+        # and the same for about 50 other events about a written file. The dictionary has UserName for some file and
+        # registry events, such as PeFileWritten and RegGenericValueUpdate. It is refused all the same: a rule searches
+        # more events than those with the SID, and the page says where the name goes only for a few others, such as
+        # BITSJobCreated, and not for these.
+        RefusedFields(("User",), _FALCON_NO_FIELD, _ALL - {"process_creation"}),
+        RefusedFields(("ParentUser", "SourceUser", "TargetUser"), _FALCON_NO_FIELD, _ALL),
         # The dictionary has SessionId for ProcessRollup2, without a row on the page, and none of the others. It has no
         # FileVersion for ProcessRollup2 or ClassifiedModuleLoad.
-        RefusedFields(("CurrentDirectory", "LogonGuid", "TerminalSessionId"), _FALCON_UNKNOWN, _in("process_creation")),
-        RefusedFields(("FileVersion",), _FALCON_UNKNOWN, _in("process_creation", "image_load")),
-        RefusedFields(("IntegrityLevel", "LogonId"), _FALCON_UNKNOWN, _ALL - {"process_creation"}),
+        RefusedFields(
+            ("CurrentDirectory", "LogonGuid", "TerminalSessionId"), _FALCON_NO_FIELD, _in("process_creation")
+        ),
+        RefusedFields(("FileVersion",), _FALCON_NO_FIELD, _in("process_creation", "image_load")),
+        RefusedFields(("IntegrityLevel", "LogonId"), _FALCON_NO_FIELD, _ALL - {"process_creation"}),
         RefusedFields(
             (
                 "ProcessGuid",
@@ -716,13 +726,13 @@ CROWDSTRIKE = EdrProduct(
                 "TargetProcessGuid",
                 "TargetProcessGUID",
             ),
-            "Falcon doesn't log Sysmon's GUIDs. It has its own IDs of processes",
+            "these GUIDs are made by Sysmon. Falcon has its own IDs of processes",
             _ALL,
         ),
-        RefusedFields(("Provider_Name",), "Falcon's events don't come from a Windows event provider", _ALL),
+        RefusedFields(("Provider_Name",), _FALCON_NO_FIELD, _ALL),
         RefusedFields(
             ("EventID",),
-            "Falcon's events have no event ID. Google's parser stores the kind of event, such as ProcessRollup2, in "
+            "Falcon tells its events apart by name, such as ProcessRollup2. Google's parser stores the name in "
             "metadata.product_event_type",
             _ALL,
         ),
@@ -731,8 +741,8 @@ CROWDSTRIKE = EdrProduct(
             "Google's parser for Falcon stores the driver where other events have the program that acts",
             _in("driver_load"),
         ),
-        # The page: "DriverLoad | CompanyName | target.user.company_name |", so the new version has it nowhere.
-        RefusedFields(("Description", "Product", "Company"), _FALCON_UNKNOWN, _in("driver_load")),
+        # The page: "DriverLoad | CompanyName | target.user.company_name |", so the page gives it no new field.
+        RefusedFields(("Description", "Product", "Company"), _FALCON_NO_FIELD, _in("driver_load")),
         # The page has "UnsignedModuleLoad | SignatureState | additional.fields.SignatureState |
         # target.file.signature_info.sigcheck.verification_message", and the same for SignInfo,
         # SignInfoWithCertAndContext and SignInfoWithContext, but for no other event about a module or a driver. The
@@ -743,18 +753,18 @@ CROWDSTRIKE = EdrProduct(
         # target.hostname UDM field is set to RemoteHost." Checked on real events: a connection can have the name there.
         RefusedFields(
             ("SourceIsIpv6", "DestinationIsIpv6"),
-            "Falcon has no field for it. It logs a NetworkConnectIP6 event, and Google's parser stores that name in "
+            "Falcon logs a connection over IPv6 as a NetworkConnectIP6 event, and Google's parser stores that name in "
             "metadata.product_event_type",
             _in("network_connection"),
         ),
-        RefusedFields(("SourcePortName", "DestinationPortName"), _FALCON_UNKNOWN, _in("network_connection")),
+        RefusedFields(("SourcePortName", "DestinationPortName"), _FALCON_NO_FIELD, _in("network_connection")),
         # The dictionary has QueryStatus for DnsRequest, and neither the page nor the change log says where it goes.
-        RefusedFields(("QueryStatus",), _FALCON_UNKNOWN, _in("dns_query")),
+        RefusedFields(("QueryStatus",), _FALCON_NO_FIELD, _in("dns_query")),
         # The page: "FileTimestampsModified | CreateTime | target.resource.attribute.creation_time |
         # additional.fields.CreateTime". That is Unix time, where Sysmon has the date as text.
         RefusedFields(("CreationUtcTime", "PreviousCreationUtcTime"), _FALCON_OTHER_FORM, _FALCON_FILES),
-        RefusedFields(("IsExecutable", "Archived"), _FALCON_UNKNOWN, _in("file_delete")),
-        RefusedFields(("NewName",), _NO_RENAMES_BY_FALCON, _REGISTRY),
+        RefusedFields(("IsExecutable", "Archived"), _FALCON_NO_FIELD, _in("file_delete")),
+        RefusedFields(("NewName",), _NO_RENAMES, _REGISTRY),
         # The dictionary has DesiredAccess for PrivilegedProcessHandle. The events that were checked have neither an
         # access mask nor a call stack.
         RefusedFields(
@@ -762,7 +772,7 @@ CROWDSTRIKE = EdrProduct(
             "the events about process handles that were checked don't have it",
             _in("process_access"),
         ),
-        RefusedFields(("SourceThreadId",), _FALCON_UNKNOWN, _in("process_access")),
+        RefusedFields(("SourceThreadId",), _FALCON_NO_FIELD, _in("process_access")),
         # The dictionary has ThreadStartAddress, TargetThreadModule and TargetThreadId for InjectedThread. The page has
         # no row for them.
         RefusedFields(
@@ -792,8 +802,8 @@ CROWDSTRIKE = EdrProduct(
         LoggedEvents(_in("image_load"), _in("PROCESS_MODULE_LOAD")),
         # The change log: "metadata.event_type: Updated metadata.event_type to REGISTRY_* based on the value of the raw
         # log field RegOperationType for all registry-related events." Only REGISTRY_MODIFICATION is checked on real
-        # events. The change log names REGISTRY_DELETION for the values 2 and 102. Nothing says which value gives
-        # REGISTRY_CREATION. The page: "RegGenericKeyUpdate | GENERIC_EVENT | REGISTRY_MODIFICATION".
+        # events. The change log names REGISTRY_DELETION for the values 2 and 102. It doesn't say which value
+        # gives REGISTRY_CREATION. The page: "RegGenericKeyUpdate | GENERIC_EVENT | REGISTRY_MODIFICATION".
         LoggedEvents(_in("registry_add"), _in("REGISTRY_CREATION")),
         LoggedEvents(_in("registry_delete"), _in("REGISTRY_DELETION")),
         LoggedEvents(_in("registry_set"), _in("REGISTRY_MODIFICATION")),
@@ -824,24 +834,25 @@ CROWDSTRIKE = EdrProduct(
     ),
     not_logged=(
         # The dictionary has no NamedPipe event for Windows, which the page has, and NamedPipeDetectInfo for detections.
-        # Its other events about pipes on Windows are about SMB:
-        # SmbClientNamedPipeConnectEtw, "when a machine connects to a remote SMB named pipe", and
-        # SmbServerLocalNamedPipeOpenedEtw, which it doesn't describe.
+        # It also has events about the pipes of SMB: SmbClientNamedPipeConnectEtw, "when a machine connects to a remote
+        # SMB named pipe", and SmbServerLocalNamedPipeOpenedEtw, which it doesn't describe.
         NotLogged(
             _in("pipe_created"),
-            "apart from SMB pipes, Falcon is known to log named pipes on Windows only in detections",
+            "this pipeline has no confirmed event for a new named pipe",
         ),
         # The dictionary has MotwWritten, with the fields of a mark of the web.
         NotLogged(
             _in("create_stream_hash"),
-            "Falcon logs only the mark of a downloaded file, and not the content or the hash of a stream",
+            "this pipeline has no confirmed event with the content or the hash of a stream",
         ),
         # SuspiciousRawDiskRead and ProcessInjection have other values than Sysmon.
         NotLogged(
             _in("raw_access_thread", "process_tampering"),
-            "no source describes what Falcon logs in place of Sysmon's values",
+            "this pipeline has no confirmed fields for the values that Sysmon logs",
         ),
-        NotLogged(_in("registry_rename"), _NO_RENAMES_BY_FALCON),
+        # The dictionary has REG_RENAME_KEY (7) among the values of RegOperationType. Neither the page nor the
+        # change log says which type such an event gets.
+        NotLogged(_in("registry_rename"), _NO_RENAMES),
     ),
     # No rows. Checked on real events: a machine key is written as \REGISTRY\MACHINE\SYSTEM\ControlSet001\..., the
     # default value of a key has an empty name, RegStringValue has the text, and also the number of a DWORD, and
@@ -1022,10 +1033,6 @@ def _read_item(
         return SigmaDetection([new])
 
     return SigmaDetection([one(group) for group in groups], item.source, ConditionOR if item.negated else ConditionAND)
-
-
-# Why a rule that is only about renames is refused when a product's `registry` has no fields for the old path.
-_NO_RENAMES = "it logs no event for a renamed registry key"
 
 
 class EdrFieldMappingTransformation(FieldMappingTransformation):

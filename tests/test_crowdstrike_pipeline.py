@@ -599,7 +599,7 @@ def test_a_path_as_falcon_writes_it():
         assert compile_query(_convert(_rule("registry_set", {"TargetObject": text})))(event) is expected, text
 
 
-NO_RENAMES = "it logs no event for a renamed registry key"
+NO_RENAMES = "this pipeline has no confirmed event for a renamed registry key"
 
 
 @pytest.mark.parametrize("selection", [{"EventType": "RenameKey"}, {"EventType": "RenameKey", "TargetObject": "a"}])
@@ -659,13 +659,11 @@ EVENTS: dict[str, tuple[list[str], list[str]]] = {
     "wmi_event": ([], ["WmiFilterConsumerBindingEtw"]),
 }
 NOT_LOGGED_REASONS = {
-    "pipe_created": "apart from SMB pipes, Falcon is known to log named pipes on Windows only in detections",
-    "create_stream_hash": (
-        "Falcon logs only the mark of a downloaded file, and not the content or the hash of a stream"
-    ),
-    "raw_access_thread": "no source describes what Falcon logs in place of Sysmon's values",
-    "process_tampering": "no source describes what Falcon logs in place of Sysmon's values",
-    "registry_rename": "Falcon logs no event for a renamed registry key",
+    "pipe_created": "this pipeline has no confirmed event for a new named pipe",
+    "create_stream_hash": "this pipeline has no confirmed event with the content or the hash of a stream",
+    "raw_access_thread": "this pipeline has no confirmed fields for the values that Sysmon logs",
+    "process_tampering": "this pipeline has no confirmed fields for the values that Sysmon logs",
+    "registry_rename": NO_RENAMES,
 }
 
 
@@ -743,22 +741,22 @@ def test_a_saved_rule_finds_the_same_events(category: str):
 
 # --- The fields a condition can't use -------------------------------------------------------------------------------
 
-UNKNOWN = "no source shows that Falcon logs it for these events and where Google's parser stores it"
-OTHER_FORM = "no source shows that Google's parser for Falcon stores it in a form that Sigma rules can be compared with"
+NO_FIELD = "this pipeline has no confirmed field for it in these events"
+OTHER_FORM = "this pipeline has no confirmed field that has it in the form Sigma rules use"
 GUIDS = ["ProcessGuid", "ParentProcessGuid", "SourceProcessGuid", "SourceProcessGUID", "TargetProcessGuid"]
 GUIDS += ["TargetProcessGUID"]
 REFUSED: list[tuple[list[str], list[str], str]] = [
-    (["User"], _all_but("process_creation"), UNKNOWN),
-    (["ParentUser", "SourceUser", "TargetUser"], CATEGORIES, UNKNOWN),
-    (["CurrentDirectory", "LogonGuid", "TerminalSessionId"], ["process_creation"], UNKNOWN),
-    (["FileVersion"], ["process_creation", "image_load"], UNKNOWN),
-    (["IntegrityLevel", "LogonId"], _all_but("process_creation"), UNKNOWN),
-    (GUIDS, CATEGORIES, "Falcon doesn't log Sysmon's GUIDs. It has its own IDs of processes"),
-    (["Provider_Name"], CATEGORIES, "Falcon's events don't come from a Windows event provider"),
+    (["User"], _all_but("process_creation"), NO_FIELD),
+    (["ParentUser", "SourceUser", "TargetUser"], CATEGORIES, NO_FIELD),
+    (["CurrentDirectory", "LogonGuid", "TerminalSessionId"], ["process_creation"], NO_FIELD),
+    (["FileVersion"], ["process_creation", "image_load"], NO_FIELD),
+    (["IntegrityLevel", "LogonId"], _all_but("process_creation"), NO_FIELD),
+    (GUIDS, CATEGORIES, "these GUIDs are made by Sysmon. Falcon has its own IDs of processes"),
+    (["Provider_Name"], CATEGORIES, NO_FIELD),
     (
         ["EventID"],
         CATEGORIES,
-        "Falcon's events have no event ID. Google's parser stores the kind of event, such as ProcessRollup2, in "
+        "Falcon tells its events apart by name, such as ProcessRollup2. Google's parser stores the name in "
         "metadata.product_event_type",
     ),
     (
@@ -766,25 +764,25 @@ REFUSED: list[tuple[list[str], list[str], str]] = [
         ["driver_load"],
         "Google's parser for Falcon stores the driver where other events have the program that acts",
     ),
-    (["Description", "Product", "Company"], ["driver_load"], UNKNOWN),
+    (["Description", "Product", "Company"], ["driver_load"], NO_FIELD),
     (["Signed", "Signature", "SignatureStatus"], ["image_load", "driver_load"], OTHER_FORM),
     (
         ["SourceIsIpv6", "DestinationIsIpv6"],
         ["network_connection"],
-        "Falcon has no field for it. It logs a NetworkConnectIP6 event, and Google's parser stores that name in "
+        "Falcon logs a connection over IPv6 as a NetworkConnectIP6 event, and Google's parser stores that name in "
         "metadata.product_event_type",
     ),
-    (["SourcePortName", "DestinationPortName"], ["network_connection"], UNKNOWN),
-    (["QueryStatus"], ["dns_query"], UNKNOWN),
+    (["SourcePortName", "DestinationPortName"], ["network_connection"], NO_FIELD),
+    (["QueryStatus"], ["dns_query"], NO_FIELD),
     (["CreationUtcTime", "PreviousCreationUtcTime"], FILES, OTHER_FORM),
-    (["IsExecutable", "Archived"], ["file_delete"], UNKNOWN),
-    (["NewName"], REGISTRY, "Falcon logs no event for a renamed registry key"),
+    (["IsExecutable", "Archived"], ["file_delete"], NO_FIELD),
+    (["NewName"], REGISTRY, NO_RENAMES),
     (
         ["GrantedAccess", "CallTrace"],
         ["process_access"],
         "the events about process handles that were checked don't have it",
     ),
-    (["SourceThreadId"], ["process_access"], UNKNOWN),
+    (["SourceThreadId"], ["process_access"], NO_FIELD),
     (["StartModule", "StartAddress", "StartFunction", "NewThreadId"], ["create_remote_thread"], OTHER_FORM),
     (
         ["Operation", "EventNamespace", "Name", "Query", "Type", "Consumer", "Filter"],

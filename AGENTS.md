@@ -844,12 +844,12 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     Falcon (#214). One step (`EdrFieldMappingTransformation`) does the work for every product. Each product has one
     table (`EdrProduct`), which has only what differs from `secops_udm`: `stored`, the fields that Google's page for its
     parser stores elsewhere, `refused`, those that a condition can't use, with the reason, `events`, the UDM event types
-    of the product's events, `not_logged`, the categories for which it has no event, whose rules are refused as a whole,
-    `registry`, the fields of its registry events, `import_hash`, the field of its import hashes when it isn't Sysmon's,
-    `device_paths`, the Sigma fields with a file path that the product writes with the name of a device, and `accounts`,
-    the two fields for the user of a new process. Each row names the Sigma categories it is about and has the quote it
-    rests on in a comment, or says that the page has none. The step builds its mapping for each rule from the rows for
-    the rule's category, and changes nothing when it runs a second time.
+    of the product's events, `not_logged`, the categories for which it has no event or none that is confirmed, whose
+    rules are refused as a whole, `registry`, the fields of its registry events, `import_hash`, the field of its import
+    hashes when it isn't Sysmon's, `device_paths`, the Sigma fields with a file path that the product writes with the
+    name of a device, and `accounts`, the two fields for the user of a new process. Each row names the Sigma categories
+    it is about and has the quote it rests on in a comment, or says that the page has none. The step builds its mapping
+    for each rule from the rows for the rule's category, and changes nothing when it runs a second time.
     - `IsEndpointRuleCondition` accepts a rule with one of the table's categories that doesn't say what recorded the
       events: `names_recorder` (`event_types.py`) is true for a rule with any `service`, or with a product in
       `PRODUCT_SOURCES`.
@@ -876,8 +876,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       categories, and what differs between products: the field for numbers, and `default_is_unnamed`, for a parser that
       stores the default value of a key with an empty name. `registry.py` reads the values. In a rule's `fields` a path
       becomes the names of the key and the value's name, so the correlation code refuses it as it refuses `Image`. A
-      product without `old_key` and `old_name` logs no renames (Falcon). Then a rule that is only about renames is
-      refused as a whole, and the table refuses `NewName`.
+      product without `old_key` and `old_name` has no confirmed event for renames (Falcon). Then a rule that is only
+      about renames is refused as a whole, and the table refuses `NewName`.
     - `import_hash`: the step records the field on every rule it runs on (`record_import_hash_field` in `hashes.py`, a
       plain attribute), and step 15 of `secops_udm` moves the `IMPHASH=` values there.
     - A refused field is an error only in a condition, compared fields (`|fieldref`) included. In a rule's `fields` and

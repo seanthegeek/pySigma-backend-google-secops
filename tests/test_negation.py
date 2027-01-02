@@ -925,8 +925,8 @@ REJECTED_WHEN_NEGATED = SigmaQueryExpression
 TESTED_WITH_WEB_RULES = UrlPattern
 # A condition on a registry path for an EDR product: tests/test_registry_rules.py has the negated ones.
 TESTED_WITH_REGISTRY_RULES = RegistryPath
-# A condition on a file path for an EDR product that logs no drive letters: tests/test_device_paths.py has the negated
-# ones.
+# A condition on a file path for an EDR product that logs the names of devices: tests/test_device_paths.py has the
+# negated ones.
 TESTED_WITH_DEVICE_PATHS = DevicePath
 # pySigma 2.6.0's strings with encoded bytes (tests/pysigma_versions.py), which no parsed rule keeps, so each is put in
 # place of the value of "Image: a.exe" after parsing. The queries for sel and for not sel.

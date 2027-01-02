@@ -476,16 +476,19 @@ def test_other_pipelines_keep_the_drive(pipeline: Any, output_format: str):
 
 NOT_CONVERTED = "can't be converted when CrowdStrike Falcon recorded the events: "
 IN_A_RE = (
-    "it logs no drive letters, and a drive in a regular expression can't be translated. Write the path as it is "
-    r"logged, such as \\Device\\HarddiskVolume[0-9]+\\Windows, or without the drive"
+    "its paths have the name of a device in place of a drive letter, and a drive in a regular expression can't be "
+    r"translated. Write the path as it is logged, such as \\Device\\HarddiskVolume[0-9]+\\Windows, or without the drive"
 )
 SHARE_IN_A_RE = (
-    "it logs no path with two backslashes in a row, and a network path in a regular expression can't be translated. "
-    r"Write the path as it is logged, such as \\Device\\Mup\\server\\share"
+    r"its network paths start with \Device\Mup\, and a network path in a regular "
+    r"expression can't be translated. Write the path as it is logged, such as \\Device\\Mup\\server\\share"
 )
 NO_HOST = " starts with two backslashes, as the path of a network share does, but has no name of a host after them"
-PREFIX = r" starts with \\?\ or \\.\, or may, and how the product writes such a path isn't known"
-ALONE = "it logs no drive letters, and {} can't be translated, because it has no backslash after the drive"
+PREFIX = r" starts with \\?\ or \\.\, or may, and this pipeline has no confirmed form for such a path"
+ALONE = (
+    "its paths have the name of a device in place of a drive letter, and {} can't be translated, because it has no "
+    "backslash after the drive"
+)
 PLACEHOLDER = (
     "where the value {} is looked for depends on the text of its placeholder: fill it in with a pipeline that runs "
     "before this one"

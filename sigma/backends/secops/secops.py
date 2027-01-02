@@ -879,8 +879,8 @@ class SecOpsBackend(TextQueryBackend):
       pipeline decides what each looks for (web.py), and _url_condition writes it.
     - With an EDR pipeline, a registry path is written as one pattern for the key and the name of the value, joined with
       strings.concat (#215). registry.py decides what it looks for, and _registry_condition writes it.
-    - With the EDR pipeline of a product that logs no drive letters, a file path with one is written as a pattern for
-      the path on any volume, and one on a network share as a pattern for the form the product logs (#214).
+    - With the EDR pipeline of a product that logs paths by the names of devices, one with a drive is written as a
+      pattern for the path on any volume, and one on a network share as a pattern for the form the product logs (#214).
       device_paths.py decides what it looks for, and _device_path_condition writes it.
     - A correlation rule (#97) is converted to a YARA-L rule with a match: section (see convert_correlation_rule):
       every type but value_percentile (a temporal type only for the conditions _temporal_condition in

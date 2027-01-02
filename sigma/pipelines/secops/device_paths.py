@@ -9,13 +9,15 @@ looks for there. `edr.py` says for which products, and in which fields.
 - **A drive** is one letter, a "?" or nothing, and then `:\`, at the start of the value or after a "*" there. It stands
   for any volume, and it is looked for at the start of the path, because a drive is nowhere else.
 - **A network path** is two backslashes and the name of a host, at the start of the value or after a "*" there. The two
-  backslashes stand for `\Device\Mup\`, at the start of the path, for the same reason. Microsoft's page about the
-  Multiple UNC Provider (MUP), the part of Windows that handles such paths, calls it "the MUP device object
-  (\Device\Mup)" (https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/mup-changes-in-microsoft-windows-vista,
-  read 2027-01-01).
+  backslashes stand for `\Device\Mup\`, at the start of the path, for the same reason. MUP is the Multiple UNC Provider,
+  "a system-supplied, kernel-mode component responsible for handling UNC paths", which are network paths
+  (https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/support-for-unc-naming-and-mup, read 2027-01-01).
+  Another page has "the MUP device object (\Device\Mup)"
+  (https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/mup-changes-in-microsoft-windows-vista, read
+  2027-01-01).
 - **`\\?\` and `\\.\`** aren't hosts but Windows' prefixes for other forms of a path. How the product writes those isn't
-  known, so they are refused. A "?" that isn't escaped is a wildcard in Sigma, so `\\` and one such "?" are refused too,
-  unless text that isn't a backslash follows, which makes it a longer name.
+  confirmed, so they are refused. A "?" that isn't escaped is a wildcard in Sigma, so `\\` and one such "?" are refused
+  too, unless text that isn't a backslash follows, which makes it a longer name.
 - **A |re pattern** with a colon and then an escaped backslash looks for a drive, and one with two escaped backslashes
   in a row looks for a network path, so both are refused. Any other spelling isn't recognized, and the pattern is looked
   for as it is written, like any other |re pattern.
@@ -208,8 +210,8 @@ class DevicePathReader:
         if alone is not None and not open_start and characters + alone.end() == 2:
             _refuse(
                 self.subject,
-                f"it logs no drive letters, and {_shown(str(value))} can't be translated, because it has no backslash "
-                "after the drive",
+                "its paths have the name of a device in place of a drive letter, and "
+                f"{_shown(str(value))} can't be translated, because it has no backslash after the drive",
                 self.source,
             )
         drive = _DRIVE.match(first)
@@ -226,15 +228,16 @@ class DevicePathReader:
         if device is _Device.VOLUME:
             _refuse(
                 self.subject,
-                "it logs no drive letters, and a drive in a regular expression can't be translated. Write the path as "
-                r"it is logged, such as \\Device\\HarddiskVolume[0-9]+\\Windows, or without the drive",
+                "its paths have the name of a device in place of a drive letter, and a drive in a regular expression "
+                r"can't be translated. Write the path as it is logged, such as \\Device\\HarddiskVolume[0-9]+\\Windows,"
+                " or without the drive",
                 self.source,
             )
         if device is _Device.NETWORK:
             _refuse(
                 self.subject,
-                "it logs no path with two backslashes in a row, and a network path in a regular expression can't be "
-                r"translated. Write the path as it is logged, such as \\Device\\Mup\\server\\share",
+                r"its network paths start with \Device\Mup\, and a network path in a regular expression can't "
+                r"be translated. Write the path as it is logged, such as \\Device\\Mup\\server\\share",
                 self.source,
             )
 
@@ -254,8 +257,8 @@ class DevicePathReader:
         ):
             _refuse(
                 self.subject,
-                f"{_shown(str(value))} starts with \\\\?\\ or \\\\.\\, or may, and how the product writes such a "
-                "path isn't known",
+                f"{_shown(str(value))} starts with \\\\?\\ or \\\\.\\, or may, and this pipeline has no "
+                "confirmed form for such a path",
                 self.source,
             )
 

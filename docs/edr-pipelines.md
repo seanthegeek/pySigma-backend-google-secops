@@ -333,10 +333,10 @@ registry events get a `REGISTRY_` type by the kind of operation, and names only 
 
 A rule in one of these categories is an error, whatever its fields, so sigma-cli's `-s` option skips it.
 
-- **`pipe_created`:** apart from SMB pipes, Falcon is known to log named pipes on Windows only in detections.
-- **`create_stream_hash`:** Falcon logs only the mark of a downloaded file, and not the content or the hash of a stream.
-- **`raw_access_thread`, `process_tampering`:** no source describes what Falcon logs in place of Sysmon's values.
-- **`registry_rename`:** Falcon logs no event for a renamed registry key.
+- **`pipe_created`:** this pipeline has no confirmed event for a new named pipe.
+- **`create_stream_hash`:** this pipeline has no confirmed event with the content or the hash of a stream.
+- **`raw_access_thread`, `process_tampering`:** this pipeline has no confirmed fields for the values that Sysmon logs.
+- **`registry_rename`:** this pipeline has no confirmed event for a renamed registry key.
 
 So is a `registry_event` rule that is only about [renames](field-mappings.md#registry-renames).
 
@@ -428,7 +428,7 @@ Only `S-1-5-18` was checked on real events.
 - **`null`, empty text and `|exists`** ask whether `principal.user.userid` is set.
 - **Anything else is an error,** for rules about any operating system: a name with another domain, such as `CORP\alice`,
   any other wildcard, such as `|contains: TrustedInstaller`, a `|re` pattern and a `|expand` placeholder. A part of a
-  name could be a part of the domain, which the events don't have. With `|cased`, only a whole name can be used, because
+  name could be a part of the domain, which neither field has. With `|cased`, only a whole name can be used, because
   a SID doesn't say in which letter case Windows shows the name.
 - **A list can search both fields.** Then the two conditions are joined with `OR`, or with `|all` with `AND`. After a
   conversion, pySigma's `to_dict()` can't save a rule that has another condition next to such a list in the same
@@ -440,7 +440,7 @@ Only `S-1-5-18` was checked on real events.
 
 Falcon writes a path with the name that Windows gives to the volume, `\Device\HarddiskVolume3\Windows\...`, and not with
 a drive letter. A file on a network share, `\\server\share\...`, is `\Device\Mup\server\share\...`, with the name of
-the [part of Windows](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/mup-changes-in-microsoft-windows-vista)
+the [part of Windows](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/support-for-unc-naming-and-mup)
 that handles network paths. Both were checked on real events. So a value that starts with a drive or with two
 backslashes is looked for in that form, at the start of the path:
 
@@ -460,7 +460,7 @@ In a Sigma rule, `\\` stands for one backslash, so the two at the start of a net
 The fields with a path are `Image`, `ParentImage`, `ParentProcessImage`, `GrandparentImage`, `SourceImage`,
 `SourceParentImage`, `TargetImage`, `ImageLoaded`, `TargetFilename`, `FileName` and `SourceFilename`.
 
-- **The drive letter is lost.** Falcon doesn't log it, so any letter finds any volume: `D:\Temp\` also finds
+- **The drive letter is lost.** The paths don't have it, so any letter finds any volume: `D:\Temp\` also finds
   `C:\Temp\`, and in an exclusion leaves it out.
 - **A path with a drive letter is looked for only on local volumes.** In Windows, a letter can also stand for a network
   share. How Falcon writes a path that a program opened with such a letter wasn't checked.
@@ -475,8 +475,8 @@ The fields with a path are `Image`, `ParentImage`, `ParentProcessImage`, `Grandp
 Each of these is an error, because the query could find nothing, or in an exclusion leave nothing out:
 
 - **A path that starts with `\\?\` or `\\.\`,** which are Windows' prefixes for other forms of a path and not hosts. How
-  Falcon writes those isn't known. A `?` is a wildcard in Sigma, so two backslashes and one `?` are an error too, unless
-  more of the name follows, as in `\\\\?erver\share`.
+  Falcon writes those wasn't checked. A `?` is a wildcard in Sigma, so two backslashes and one `?` are an error too,
+  unless more of the name follows, as in `\\\\?erver\share`.
 - **Two backslashes without the name of a host after them,** as in `|endswith: '\\\\'`, or with a third backslash.
 - **A `|re` pattern with a drive or a network path,** such as `C:\\Users`, a colon and right after it an escaped
   backslash, or `^\\\\server`, two escaped backslashes in a row. Write the path as Falcon logs it. One that is spelled
@@ -517,7 +517,7 @@ users and the form of a `QWORD` weren't.
 | `(Empty)` | events where neither is set | both |
 
 - **A plain number such as `1` is searched only in the text field,** which also held the number of a `DWORD`.
-- **Whether a `QWORD` is written as a decimal number isn't known.**
+- **Whether a `QWORD` is written as a decimal number wasn't checked.**
 - The other values are read as described in [Registry data](#registry-data), and the same ones are errors.
 - **The data of an `AsepValueUpdate` event in `Data1` isn't searched.** The page moves it from
   `target.registry.registry_value_data` to `additional.fields["Data1"]`.
@@ -529,27 +529,27 @@ skips it.
 
 | Sigma field | Category | Why |
 | --- | --- | --- |
-| `User` | all but `process_creation` | No source shows that Falcon logs it for these events and where Google's parser stores it |
-| `ParentUser`, `SourceUser`, `TargetUser` | all | No source shows that Falcon logs it for these events and where Google's parser stores it |
-| `CurrentDirectory`, `LogonGuid`, `TerminalSessionId` | `process_creation` | No source shows that Falcon logs it for these events and where Google's parser stores it |
-| `FileVersion` | `process_creation`, `image_load` | No source shows that Falcon logs it for these events and where Google's parser stores it |
-| `IntegrityLevel`, `LogonId` | all but `process_creation` | No source shows that Falcon logs it for these events and where Google's parser stores it |
-| `ProcessGuid`, `ParentProcessGuid`, `SourceProcessGuid`, `SourceProcessGUID`, `TargetProcessGuid`, `TargetProcessGUID` | all | Falcon doesn't log Sysmon's GUIDs. It has its own IDs of processes |
-| `Provider_Name` | all | Falcon's events don't come from a Windows event provider |
-| `EventID` | all | Falcon's events have no event ID. Google's parser stores the kind of event, such as `ProcessRollup2`, in `metadata.product_event_type` |
+| `User` | all but `process_creation` | This pipeline has no confirmed field for it in these events |
+| `ParentUser`, `SourceUser`, `TargetUser` | all | This pipeline has no confirmed field for it in these events |
+| `CurrentDirectory`, `LogonGuid`, `TerminalSessionId` | `process_creation` | This pipeline has no confirmed field for it in these events |
+| `FileVersion` | `process_creation`, `image_load` | This pipeline has no confirmed field for it in these events |
+| `IntegrityLevel`, `LogonId` | all but `process_creation` | This pipeline has no confirmed field for it in these events |
+| `ProcessGuid`, `ParentProcessGuid`, `SourceProcessGuid`, `SourceProcessGUID`, `TargetProcessGuid`, `TargetProcessGUID` | all | These GUIDs are made by Sysmon. Falcon has its own IDs of processes |
+| `Provider_Name` | all | This pipeline has no confirmed field for it in these events |
+| `EventID` | all | Falcon tells its events apart by name, such as `ProcessRollup2`. Google's parser stores the name in `metadata.product_event_type` |
 | `Image`, `CommandLine`, `ProcessId`, `ParentImage`, `ParentCommandLine` | `driver_load` | Google's parser for Falcon stores the driver where other events have the program that acts |
-| `Description`, `Product`, `Company` | `driver_load` | No source shows that Falcon logs it for these events and where Google's parser stores it |
-| `Signed`, `Signature`, `SignatureStatus` | `image_load`, `driver_load` | No source shows that Google's parser for Falcon stores it in a form that Sigma rules can be compared with |
-| `SourceIsIpv6`, `DestinationIsIpv6` | `network_connection` | Falcon has no field for it. It logs a `NetworkConnectIP6` event, and Google's parser stores that name in `metadata.product_event_type` |
-| `SourcePortName`, `DestinationPortName` | `network_connection` | No source shows that Falcon logs it for these events and where Google's parser stores it |
-| `QueryStatus` | `dns_query` | No source shows that Falcon logs it for these events and where Google's parser stores it |
-| `CreationUtcTime`, `PreviousCreationUtcTime` | `file_event`, `file_change`, `file_rename`, `file_delete`, `file_access`, `file_executable_detected` | No source shows that Google's parser for Falcon stores it in a form that Sigma rules can be compared with |
-| `IsExecutable`, `Archived` | `file_delete` | No source shows that Falcon logs it for these events and where Google's parser stores it |
-| `NewName` | `registry_event`, `registry_add`, `registry_set`, `registry_delete`, `registry_rename` | Falcon logs no event for a renamed registry key |
+| `Description`, `Product`, `Company` | `driver_load` | This pipeline has no confirmed field for it in these events |
+| `Signed`, `Signature`, `SignatureStatus` | `image_load`, `driver_load` | This pipeline has no confirmed field that has it in the form Sigma rules use |
+| `SourceIsIpv6`, `DestinationIsIpv6` | `network_connection` | Falcon logs a connection over IPv6 as a `NetworkConnectIP6` event, and Google's parser stores that name in `metadata.product_event_type` |
+| `SourcePortName`, `DestinationPortName` | `network_connection` | This pipeline has no confirmed field for it in these events |
+| `QueryStatus` | `dns_query` | This pipeline has no confirmed field for it in these events |
+| `CreationUtcTime`, `PreviousCreationUtcTime` | `file_event`, `file_change`, `file_rename`, `file_delete`, `file_access`, `file_executable_detected` | This pipeline has no confirmed field that has it in the form Sigma rules use |
+| `IsExecutable`, `Archived` | `file_delete` | This pipeline has no confirmed field for it in these events |
+| `NewName` | `registry_event`, `registry_add`, `registry_set`, `registry_delete`, `registry_rename` | This pipeline has no confirmed event for a renamed registry key |
 | `GrantedAccess`, `CallTrace` | `process_access` | The events about process handles that were checked don't have it |
-| `SourceThreadId` | `process_access` | No source shows that Falcon logs it for these events and where Google's parser stores it |
-| `StartModule`, `StartAddress`, `StartFunction`, `NewThreadId` | `create_remote_thread` | No source shows that Google's parser for Falcon stores it in a form that Sigma rules can be compared with |
-| `Operation`, `EventNamespace`, `Name`, `Query`, `Type`, `Consumer`, `Filter` | `wmi_event` | No source shows that Google's parser for Falcon stores it in a form that Sigma rules can be compared with |
+| `SourceThreadId` | `process_access` | This pipeline has no confirmed field for it in these events |
+| `StartModule`, `StartAddress`, `StartFunction`, `NewThreadId` | `create_remote_thread` | This pipeline has no confirmed field that has it in the form Sigma rules use |
+| `Operation`, `EventNamespace`, `Name`, `Query`, `Type`, `Consumer`, `Filter` | `wmi_event` | This pipeline has no confirmed field that has it in the form Sigma rules use |
 
 [What to do instead](#refused-in-a-condition) is the same as with `secops_defender`: write the UDM field in the rule, or
 map the field in a pipeline of your own. Outside a condition these fields aren't refused. In `process_creation` rules,
@@ -557,7 +557,7 @@ map the field in a pipeline of your own. Outside a condition these fields aren't
 
 ### Limits with Falcon
 
-- **Falcon logs fewer events than Sysmon.** A
+- **Falcon logs some kinds of events only in certain cases.** A
   [public copy of its event dictionary](https://github.com/straw-hat-kjones/cql-best-practices/blob/main/CrowdStrike%20CQL%20Knowledgebase/Event%20Dictionary/Windows_Events.md)
   says that module loads are logged only when they are "interesting enough", that a handle is logged when it is to a
   privileged process "with special access rights", that `FileRenameInfo` is sent only as part of a detection, and that
@@ -577,6 +577,6 @@ map the field in a pipeline of your own. Outside a condition these fields aren't
 - **`wmi_event` rules find only events that bind a filter to a consumer.** Sysmon also logs a new filter and a new
   consumer.
 - **A connection can lack the name of its destination.** A rule on `DestinationHostname` misses those connections, and
-  how many have a name isn't known. A `dns_query` rule can look for the name that the program asked for.
+  how many have a name wasn't checked. A `dns_query` rule can look for the name that the program asked for.
 - **Drive letters aren't told apart,** and a path with one isn't looked for on network shares (see
   [File paths with Falcon](#file-paths-with-falcon)).

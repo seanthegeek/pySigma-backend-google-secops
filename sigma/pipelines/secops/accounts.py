@@ -1,4 +1,4 @@
-r"""What a condition on the user of a new process means for an endpoint product that logs no domains (#214).
+r"""What a condition on the user of a new process means for an endpoint product that stores the name alone (#214).
 
 Sysmon writes a user as `DOMAIN\name`, and Sigma rules look for that text or a part of it. Such a product stores the
 name alone in one UDM field and the security identifier (SID), Windows' ID of an account, in another. So `NT
@@ -8,7 +8,7 @@ says what a value of `User` looks for there. `edr.py` says for which products, a
 - **A system account of Windows**, in one of the spellings in `SYSTEM_ACCOUNTS`, is looked for by its SID.
 - **A whole name without a backslash**, such as `root`, is looked for as it is written, in the field of the name.
 - **Whether there is a user** (`null`, an empty text, `|exists` and "*" alone) is asked of the field of the name.
-- **Anything else** is refused. A part of a name could be a part of the domain, which the events don't have.
+- **Anything else** is refused. A part of a name could be a part of the domain, which neither field has.
 """
 
 from dataclasses import dataclass, replace
@@ -17,7 +17,7 @@ from sigma.conditions import ConditionAND, ConditionOR
 from sigma.exceptions import SigmaRuleLocation
 from sigma.modifiers import SigmaAllModifier, SigmaNegateModifier
 from sigma.rule import SigmaDetection, SigmaDetectionItem
-from sigma.types import Placeholder, SigmaCasedString, SigmaNull, SigmaNumber, SigmaString, SigmaType, SpecialChars
+from sigma.types import Placeholder, SigmaCasedString, SigmaNumber, SigmaString, SigmaType, SpecialChars
 
 from .firewall import _asks_if_set
 from .registry import _refuse
@@ -106,7 +106,7 @@ def read_user(item: SigmaDetectionItem, fields: AccountFields, subject: str) -> 
 
     `subject` is the start of an error message: the field and the product.
     """
-    values = [_without_empty_text(value) for value in item.value or [SigmaNull()]]
+    values = [_without_empty_text(value) for value in item.value]
     read = [(value, _sids_of(value, subject, item.source)) for value in values]
     groups = list(dict.fromkeys(sids for _, sids in read if sids is not None))
     if not groups:
