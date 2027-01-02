@@ -313,45 +313,78 @@ def test_integrity_levels_stay_text(output_format: str):
 
 IS = "{e}" + LOGON
 LARGEST = 2**64 - 1
+# The numbers that CrowdStrike's event dictionary names, in the forms that a rule can have them in, and what is
+# searched.
+NAMED_LOGON_IDS: dict[str, tuple[list[str | int], str]] = {
+    "INVALID_LUID": (["0x0", "0X0", "0", 0], "/^INVALID_LUID$|^0$/"),
+    "NETWORK_SERVICE": (["0x3e4", "0X3E4", "996", 996], "/^NETWORK_SERVICE$|^996$/"),
+    "LOCAL_SERVICE": (["0x3e5", "0X3E5", "997", 997], "/^LOCAL_SERVICE$|^997$/"),
+    "SYSTEM": (["0x3e7", "0X3E7", "999", 999], "/^SYSTEM$|^999$/"),
+}
 LOGON_IDS: dict[str, tuple[dict[str, Any], str, str]] = {
-    "system": ({"LogonId": "0x3e7"}, "sel", f"{IS} = /^SYSTEM$|^999$/ nocase"),
-    "system in capitals": ({"LogonId": "0X3E7"}, "sel", f"{IS} = /^SYSTEM$|^999$/ nocase"),
-    "system in decimal": ({"LogonId": 999}, "sel", f"{IS} = /^SYSTEM$|^999$/ nocase"),
-    "system as decimal text": ({"LogonId": "999"}, "sel", f"{IS} = /^SYSTEM$|^999$/ nocase"),
     "not system": ({"LogonId": "0x3e7"}, "not sel", f"({IS} != /^SYSTEM$/ nocase AND {IS} != /^999$/ nocase)"),
     "neq system": ({"LogonId|neq": "0x3e7"}, "sel", f"({IS} != /^SYSTEM$/ nocase AND {IS} != /^999$/ nocase)"),
-    "hex": ({"LogonId": "0x3e4"}, "sel", f'{IS} = "996" nocase'),
-    "leading zeros": ({"LogonId": "0x" + "0" * 5000 + "3e4"}, "sel", f'{IS} = "996" nocase'),
-    "zero": ({"LogonId": 0}, "sel", f'{IS} = "0" nocase'),
-    "zero in hex": ({"LogonId": "0x0"}, "sel", f'{IS} = "0" nocase'),
+    "not zero": ({"LogonId": 0}, "not sel", f"({IS} != /^INVALID_LUID$/ nocase AND {IS} != /^0$/ nocase)"),
+    "not network service": (
+        {"LogonId": "0x3e4"},
+        "not sel",
+        f"({IS} != /^NETWORK_SERVICE$/ nocase AND {IS} != /^996$/ nocase)",
+    ),
+    "neq local service": (
+        {"LogonId|neq": 997},
+        "sel",
+        f"({IS} != /^LOCAL_SERVICE$/ nocase AND {IS} != /^997$/ nocase)",
+    ),
+    "leading zeros": (
+        {"LogonId": "0x" + "0" * 5000 + "3e4"},
+        "sel",
+        f"{IS} = /^NETWORK_SERVICE$|^996$/ nocase",
+    ),
+    "no name in hex": ({"LogonId": "0x3e7a1"}, "sel", f'{IS} = "255905" nocase'),
+    "no name in decimal": ({"LogonId": "255905"}, "sel", f'{IS} = "255905" nocase'),
+    "no name as a number": ({"LogonId": 255905}, "sel", f'{IS} = "255905" nocase'),
+    "not one without a name": ({"LogonId": "0x3e7a1"}, "not sel", f'{IS} != "255905" nocase'),
+    # The numbers next to the ones with a name.
+    "995": ({"LogonId": 995}, "sel", f'{IS} = "995" nocase'),
+    "998": ({"LogonId": "0x3e6"}, "sel", f'{IS} = "998" nocase'),
+    "1000": ({"LogonId": "0x3e8"}, "sel", f'{IS} = "1000" nocase'),
     "largest": ({"LogonId": "0xffffffffffffffff"}, "sel", f'{IS} = "{LARGEST}" nocase'),
     "largest in decimal": ({"LogonId": str(LARGEST)}, "sel", f'{IS} = "{LARGEST}" nocase'),
     "above 2^53": ({"LogonId": str(2**53)}, "sel", f'{IS} = "{2**53}" nocase'),
-    "list": ({"LogonId": ["0x3e7", "0x3e4", 996, 5]}, "sel", f"{IS} = /^SYSTEM$|^999$|^996$|^5$/ nocase"),
-    "list with null": (
-        {"LogonId": ["0x3e4", None]},
+    "list": (
+        {"LogonId": ["0x3e7", "0x3e4", 996, 5, "997", 0]},
         "sel",
-        f'({IS} = "996" nocase OR {IS} = "")',
+        f"{IS} = /^SYSTEM$|^999$|^NETWORK_SERVICE$|^996$|^5$|^LOCAL_SERVICE$|^997$|^INVALID_LUID$|^0$/ nocase",
+    ),
+    "not a list": (
+        {"LogonId": ["0x3e4", 5]},
+        "not sel",
+        f"({IS} != /^NETWORK_SERVICE$/ nocase AND {IS} != /^996$/ nocase AND {IS} != /^5$/ nocase)",
+    ),
+    "list with null": (
+        {"LogonId": ["5", None]},
+        "sel",
+        f'({IS} = "5" nocase OR {IS} = "")',
     ),
     "all": (
         {"LogonId|all": ["0x3e7", "0x3e4"]},
         "sel",
-        f'{IS} = /^SYSTEM$|^999$/ nocase AND {IS} = "996" nocase',
+        f"{IS} = /^SYSTEM$|^999$/ nocase AND {IS} = /^NETWORK_SERVICE$|^996$/ nocase",
     ),
-    "all without system": (
-        {"LogonId|all": ["0x3e4", "5"]},
+    "all without a name": (
+        {"LogonId|all": ["0x6", "5"]},
         "sel",
-        f'{IS} = "996" nocase AND {IS} = "5" nocase',
+        f'{IS} = "6" nocase AND {IS} = "5" nocase',
     ),
     "all neq": (
-        {"LogonId|all|neq": ["0x3e7", "0x3e4"]},
+        {"LogonId|all|neq": ["0x3e7", "0x6"]},
         "sel",
-        f'((({IS} != /^SYSTEM$/ nocase AND {IS} != /^999$/ nocase)) OR ({IS} != "996" nocase))',
+        f'((({IS} != /^SYSTEM$/ nocase AND {IS} != /^999$/ nocase)) OR ({IS} != "6" nocase))',
     ),
     # Text that isn't a number is looked for as it is written.
     "text": ({"LogonId": "null"}, "sel", f'{IS} = "null" nocase'),
     "not text": ({"LogonId": "null"}, "not sel", f'{IS} != "null" nocase'),
-    "text next to a number": ({"LogonId": ["0x3e4", "a", "a-1"]}, "sel", f"{IS} = /^996$|^a$|^a-1$/ nocase"),
+    "text next to a number": ({"LogonId": ["0x6", "a", "a-1"]}, "sel", f"{IS} = /^6$|^a$|^a-1$/ nocase"),
     "the name of the system account": ({"LogonId": "system"}, "sel", f'{IS} = "system" nocase'),
     "null": ({"LogonId": None}, "sel", f'{IS} = ""'),
     "empty text": ({"LogonId": ""}, "sel", f'{IS} = "" nocase'),
@@ -359,6 +392,15 @@ LOGON_IDS: dict[str, tuple[dict[str, Any], str, str]] = {
     "exists": ({"LogonId|exists": True}, "sel", f'{IS} != ""'),
     "star": ({"LogonId": "*"}, "sel", f'{IS} != ""'),
 }
+
+
+@FORMATS
+@pytest.mark.parametrize("name", NAMED_LOGON_IDS)
+def test_logon_ids_with_a_name(name: str, output_format: str):
+    values, pattern = NAMED_LOGON_IDS[name]
+    for value in values:
+        query = _convert(_rule("process_creation", {"LogonId": value}), output_format)
+        assert query == _expected(f"{IS} = {pattern} nocase", output_format), value
 
 
 @FORMATS
@@ -423,7 +465,13 @@ def test_a_logon_id_cannot_be_compared():
 def test_random_conditions_on_logon_ids():
     """The query finds an event exactly when the rule matches the number that the event stands for."""
     rng = random.Random(214)
-    written = {999: ["SYSTEM", "999"], 996: ["996"], 0: ["0"]}
+    written = {
+        999: ["SYSTEM", "999"],
+        997: ["LOCAL_SERVICE", "997"],
+        996: ["NETWORK_SERVICE", "996"],
+        0: ["INVALID_LUID", "0"],
+        5: ["5"],
+    }
     seen: Counter[bool] = Counter()
     for _ in range(200):
         numbers = [rng.choice(list(written)) for _ in range(rng.randint(1, 3))]
@@ -1044,9 +1092,9 @@ def test_a_correlation_rule_grouped_by_fields_with_a_row():
 @pytest.mark.parametrize(
     ("selection", "saved"),
     [
-        ({"LogonId": ["0x3e7", "0x3e4"]}, {LOGON: ["SYSTEM", "999", "996"]}),
+        ({"LogonId": ["0x3e7", "0x3e4"]}, {LOGON: ["SYSTEM", "999", "NETWORK_SERVICE", "996"]}),
         ({"LogonId|neq": "0x3e7"}, {f"{LOGON}|neq": ["SYSTEM", "999"]}),
-        ({"LogonId|all": ["0x3e4", "5"]}, {f"{LOGON}|all": ["996", "5"]}),
+        ({"LogonId|all": ["0x6", "5"]}, {f"{LOGON}|all": ["6", "5"]}),
         ({"LogonId|all": ["0x3e7", "5"]}, [{LOGON: ["SYSTEM", "999"]}, {LOGON: "5"}]),
         ({"Hashes": "IMPHASH=aa", "IntegrityLevel": "High"}, None),
     ],
@@ -1109,7 +1157,7 @@ def test_the_pages_table_of_stored_fields():
 
 def test_the_pages_table_of_logon_ids():
     rows = _table("Falcon fields stored elsewhere", "`LogonId` in the rule")
-    assert len(rows) == 4
+    assert len(rows) == 6
     for values, searched in rows:
         texts = _in_code_marks(searched)
         pattern = "|".join(f"^{text}$" for text in texts)

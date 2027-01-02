@@ -11,11 +11,12 @@ table.
 A parser may store one field in either of two UDM fields, depending on the event. A condition on such a field searches
 both (`StoredField.or_udm`). The path in a registry event is in two fields at once, the key and the name of the value,
 and a condition on it searches both as one text (`RegistryFields`). `registry.py` says what such a condition looks for,
-and what one on the data of a registry value does. A product can also write a value in another form than Sysmon does
-(`StoredField.read`), or have import hashes in a field of its own (`EdrProduct.import_hash`). For a product that logs
-file paths by the names of devices, `EdrProduct.device_paths` has the fields, and `device_paths.py` says what a value
-with a drive letter or the path of a network share looks for there. For one that logs the user of a new process without
-the domain, `EdrProduct.accounts` has the UDM fields, and `accounts.py` says what a condition on `User` looks for.
+and what one on the data of a registry value does. The stored events can also have a value in another form than Sigma
+rules do (`StoredField.read`), or import hashes in a field of the product's own (`EdrProduct.import_hash`). For a
+product whose stored events have file paths with the names of devices, `EdrProduct.device_paths` has the fields, and
+`device_paths.py` says what a value with a drive letter or the path of a network share looks for there. For one whose
+stored events have the user of a new process without the domain, `EdrProduct.accounts` has the UDM fields, and
+`accounts.py` says what a condition on `User` looks for.
 
 The event types replace the ones `secops_udm` gives a rule. Where a type has other events too, the rule also gets a
 condition on the product's own name for the event, and where the type isn't known or has changed, that condition alone.
@@ -83,8 +84,8 @@ class StoredField:
     """A Sigma field that the product's parser stores in `udm`, in rules of these Sigma categories.
 
     With `or_udm` the parser stores it in one of the two, depending on the event, so a condition searches both
-    (`_in_either_field`). `read` is for a field whose values the product writes in another form than Sigma rules do. A
-    field has at most one of the two.
+    (`_in_either_field`). `read` is for a field whose values are stored in another form than Sigma rules have. A field
+    has at most one of the two.
     """
 
     sigma: str
@@ -157,8 +158,9 @@ class EdrProduct:
     field has at most one row for each category. `event_name_field` is the UDM field that has the product's own name of
     an event. `import_hash` is the UDM field that has import hashes (`imphash`, `Imphash` and the `IMPHASH=` values of
     `Hashes`), or `None` to leave them to `secops_udm`. `device_paths` are the Sigma fields with a file path, in every
-    category, for a product that writes one with the name of a device and not with a drive letter. `accounts` has the
-    fields for the user of a new process, for a product that stores the name without a domain next to the SID.
+    category, for a product whose stored events have one with the name of a device and not with a drive letter.
+    `accounts` has the fields for the user of a new process, for a product whose stored events have the name without a
+    domain next to the SID.
     """
 
     name: str
@@ -184,8 +186,9 @@ def _in(*categories: str) -> frozenset[str]:
 
 # The largest logon ID: Windows gives it 64 bits.
 _MAX_LOGON_ID = INTEGER_MAXIMUMS["uint64"]
-# The logon ID of the system account, 0x3e7.
-_SYSTEM_LOGON_ID = 999
+# The logon IDs that the events can have as a name. The comment at `LogonId` in `CROWDSTRIKE` has the source. Only
+# SYSTEM is checked on real events, so each of these is looked for by its name and by its number.
+_LOGON_ID_NAMES = {0: "INVALID_LUID", 996: "NETWORK_SERVICE", 997: "LOCAL_SERVICE", 999: "SYSTEM"}
 
 
 def _logon_id(value: SigmaType) -> int | None:
@@ -204,8 +207,8 @@ def _logon_id(value: SigmaType) -> int | None:
 
 
 def _read_logon_id(value: SigmaType, subject: str, source: SigmaRuleLocation | None) -> list[SigmaType]:
-    """What to look for in place of a value of `LogonId`, for a parser that writes the number in decimal text, and
-    `SYSTEM` for the system account's. Text that isn't a number, such as `null`, is looked for as it is written."""
+    """What to look for in place of a value of `LogonId`, for a parser that stores the number as decimal text, or as one
+    of the names in `_LOGON_ID_NAMES`. Text that isn't a number, such as `null`, is looked for as it is written."""
     value = _without_empty_text(value)
     if _asks_if_set(value):
         return [value]
@@ -222,7 +225,7 @@ def _read_logon_id(value: SigmaType, subject: str, source: SigmaRuleLocation | N
             "0x3e7, without wildcards or a modifier that changes the value",
             source=source,
         )
-    names = ["SYSTEM"] if number == _SYSTEM_LOGON_ID else []
+    names = [_LOGON_ID_NAMES[number]] if number in _LOGON_ID_NAMES else []
     return [SigmaString(text) for text in (*names, str(number))]
 
 
@@ -667,7 +670,11 @@ CROWDSTRIKE = EdrProduct(
         StoredField("Product", "target.process.file.exif_info.product", _in("image_load")),
         StoredField("Company", "target.process.file.exif_info.company", _in("image_load")),
         # No row. Both are checked on real events: the level is a name such as LOW, and the logon ID is decimal text,
-        # but SYSTEM for the logon ID 999 (0x3e7).
+        # but SYSTEM for the logon ID 999 (0x3e7). The dictionary has more names among the values of AuthenticationId,
+        # for ProcessRollup2 and others: "INVALID_LUID (0)", "NETWORK_SERVICE (996)", "LOCAL_SERVICE (997)", "SYSTEM
+        # (999)" and "RESERVED_LUID_MAX (1000)". (In this copy they are in the row of UserSid.) How the first three are
+        # stored wasn't checked, so they are searched by name and by number. The last one's name says that it is the end
+        # of a range.
         StoredField("IntegrityLevel", 'additional.fields["integrity_level"]', _in("process_creation")),
         StoredField("LogonId", 'additional.fields["AuthenticationId"]', _in("process_creation"), read=_read_logon_id),
         # Enrichment. `secops_udm` maps the program that acts in the other categories, but this one has no mappings of
@@ -1048,7 +1055,7 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
     a rule's `fields` it becomes both names, so a correlation rule that groups by it or counts its values is an error:
     the correlation code finds two names where it needs one. The same is true of a registry path (`TargetObject` and
     `NewName`), whose condition becomes one on both fields together (`registry.py`). A field whose values are read
-    (`StoredField.read`) can't be compared with another one either, because the product writes it in a form of its own.
+    (`StoredField.read`) can't be compared with another one either, because they are stored in a form of their own.
 
     The values of a field in `device_paths` are translated first (`device_paths.py`), whether it has a row in `stored`
     or not, and the condition then goes to the same UDM fields as any other on it. A value that is already translated

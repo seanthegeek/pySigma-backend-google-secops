@@ -438,7 +438,7 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       to its members.
     - Refused before those checks, by the pipeline, on either side: a field that is only a part of the URL in a proxy or
       web server rule (`web.py`, #228, #229), and with an EDR pipeline a field that its table refuses or that stands for
-      two UDM fields or whose values the product writes in a form of its own (`edr.py`, #215, #214).
+      two UDM fields or whose values are stored in a form of their own (`edr.py`, #215, #214).
     - Refused after those checks: two names for one UDM field (the maintainer's decision). In a `process_creation`
       rule, `ParentImage|fieldref: ParentProcessImage` would compare `principal.process.file.full_path` with itself,
       which finds every event where the field is set. `User|fieldref: User` is refused too, because the backend sees
@@ -846,10 +846,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     parser stores elsewhere, `refused`, those that a condition can't use, with the reason, `events`, the UDM event types
     of the product's events, `not_logged`, the categories for which it has no event or none that is confirmed, whose
     rules are refused as a whole, `registry`, the fields of its registry events, `import_hash`, the field of its import
-    hashes when it isn't Sysmon's, `device_paths`, the Sigma fields with a file path that the product writes with the
-    name of a device, and `accounts`, the two fields for the user of a new process. Each row names the Sigma categories
-    it is about and has the quote it rests on in a comment, or says that the page has none. The step builds its mapping
-    for each rule from the rows for the rule's category, and changes nothing when it runs a second time.
+    hashes when it isn't Sysmon's, `device_paths`, the Sigma fields with a file path that the events have with the name
+    of a device, and `accounts`, the two fields for the user of a new process. Each row names the Sigma categories it is
+    about and has the quote it rests on in a comment, or says that the page has none. The step builds its mapping for
+    each rule from the rows for the rule's category, and changes nothing when it runs a second time.
     - `IsEndpointRuleCondition` accepts a rule with one of the table's categories that doesn't say what recorded the
       events: `names_recorder` (`event_types.py`) is true for a rule with any `service`, or with a product in
       `PRODUCT_SOURCES`.
@@ -861,11 +861,13 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       can't save a rule in which it is next to another condition in one selection, or some of its lists with `|all` or
       `|neq`. `tests/test_edr_pipelines.py` and `tests/test_crowdstrike_pipeline.py` compare random conditions on one
       with the queries.
-    - A `stored` row with `read` is about a field whose values the product writes in a form of its own, so far `LogonId`
-      for Falcon (`_read_logon_id`): decimal text, and `SYSTEM` for the system account's 0x3e7. `_read_item` replaces
-      each value with the ones to look for, any of which is enough. `null` and the other values that only ask whether
-      the field is set stay, and any other value that can't be read is refused. No number is made from text with more
-      digits than a uint64 has. `LogonId` text that isn't meant as a number, such as `null`, stays too.
+    - A `stored` row with `read` is about a field whose values are stored in a form of their own, so far `LogonId` for
+      Falcon (`_read_logon_id`): decimal text, and `SYSTEM` for the system account's 0x3e7. `_LOGON_ID_NAMES` is the
+      only list of the numbers that are searched by name and by number. Only `SYSTEM` was checked on real events, and
+      the other names are from CrowdStrike's event dictionary. `_read_item` replaces each value with the ones to look
+      for, any of which is enough. `null` and the other values that only ask whether the field is set stay, and any
+      other value that can't be read is refused. No number is made from text with more digits than a uint64 has.
+      `LogonId` text that isn't meant as a number, such as `null`, stays too.
     - The values of a field in `device_paths` are translated first (`_translate_paths`, with `device_paths.py`), and
       then mapped like any other. A list in which only some values have a device becomes two conditions, so that the
       others stay one list. No pipeline but `secops_crowdstrike` has such fields.
@@ -921,8 +923,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       refuses `Binary Data` and any part of a number.
     - `tests/test_registry_rules.py` compares random paths, in every spelling and split into key and value name at each
       place, with the queries, and the tables on `docs/edr-pipelines.md` with the code.
-  - `accounts.py`: what a condition on the user of a new process looks for when an EDR product logs the name without a
-    domain (#214). `edr.py` calls it for the categories in the product's `AccountFields`.
+  - `accounts.py`: what a condition on the user of a new process looks for when an EDR product's stored events have
+    the name without a domain (#214). `edr.py` calls it for the categories in the product's `AccountFields`.
     - `SYSTEM_ACCOUNTS` is the only list of the values that stand for a system account of Windows, each with the
       security identifiers (SIDs) it is searched as. No text of such a value reaches the query.
     - A whole name without a backslash and a value that only asks whether there is a user go to the field of the name.
@@ -931,9 +933,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       which pySigma can't always save.
     - `tests/test_accounts.py` has its own list of the values, so change both, compares the table on
       `docs/edr-pipelines.md` with it, and compares random conditions with the queries.
-  - `device_paths.py`: what a condition on a file path looks for when an EDR product logs `\Device\HarddiskVolume3\...`
-    where Sigma rules have `C:\...`, and `\Device\Mup\server\...` for `\\server\...` (#214). `edr.py` calls it for the
-    fields in the product's `device_paths`.
+  - `device_paths.py`: what a condition on a file path looks for when an EDR product's stored events have
+    `\Device\HarddiskVolume3\...` where Sigma rules have `C:\...`, and `\Device\Mup\server\...` for `\\server\...`
+    (#214). `edr.py` calls it for the fields in the product's `device_paths`.
     - A drive is one letter, a `?` or nothing, and then `:\`, at the start of a value or after a `*` there. A network
       path is two backslashes and the name of a host, in the same place. `DevicePathReader` turns the values with one of
       them into a `DevicePath`: for each kind of device the fixed pattern, tied to the start of the path with `^`, and
@@ -1770,9 +1772,9 @@ These rules come from bugs that reviews found in this package.
   - a value on the path of a registry key and value that a product stores in two fields (#215):
     `SecOpsBackend._registry_condition`, through `_regex_body`, between the fixed pattern text (`FixedPattern`) of a
     `RegistryPath` (`sigma/pipelines/secops/registry.py`), or through `convert_value_re` for a `|re` pattern;
-  - a value with a drive or the path of a network share, on a file path that a product logs by the names of devices
-    (#214): `SecOpsBackend._device_path_condition`, through `_regex_body` and `_anchored`, after the fixed pattern text
-    (`FixedPattern`) of a `DevicePath` (`sigma/pipelines/secops/device_paths.py`);
+  - a value with a drive or the path of a network share, on a file path that a product's events have with the names of
+    devices (#214): `SecOpsBackend._device_path_condition`, through `_regex_body` and `_anchored`, after the fixed
+    pattern text (`FixedPattern`) of a `DevicePath` (`sigma/pipelines/secops/device_paths.py`);
   - a `|re` pattern: `SecOpsBackend.convert_value_re`, which keeps each existing backslash pair as written and puts a
     backslash before a `"` or `/` that isn't already escaped; it rejects `\Q...\E`;
   - a value on an enum field: `SecOpsBackend._enum_condition`, which writes only names from the field's list in

@@ -1,6 +1,6 @@
-r"""File paths for a product that logs them by the names of devices, so far CrowdStrike Falcon (#214).
+r"""File paths for a product whose events have them with the names of devices, so far CrowdStrike Falcon (#214).
 
-Falcon logs `\Device\HarddiskVolume3\Windows\a.exe` where Sigma rules have `C:\Windows\a.exe`, and
+Its events have `\Device\HarddiskVolume3\Windows\a.exe` where Sigma rules have `C:\Windows\a.exe`, and
 `\Device\Mup\server\share\a.exe` where they have `\\server\share\a.exe`. What a rule means is written out here a second
 time, in `_means`, and not read from the code.
 """
@@ -685,11 +685,11 @@ LOGGED = re.compile(r"\\device\\harddiskvolume[0-9]+(\\.*)", re.I | re.S)
 
 
 def _means(value: str | None, path: str, cased: bool) -> bool:
-    """Whether a rule's value matches a path that Falcon logged.
+    """Whether a rule's value matches a path in an event.
 
     The path of a network share matches when it matches the path as Windows shows it. So does a value with a drive, with
-    some drive letter. Falcon doesn't say which, so any will do. SigmaHQ's rules also leave the letter out, as in
-    ":\\Users\\". Any other value is compared with what Falcon logged.
+    some drive letter. The event doesn't say which, so any will do. SigmaHQ's rules also leave the letter out, as in
+    ":\\Users\\". Any other value is compared with what the event has.
     """
     if value is None:
         return path == ""

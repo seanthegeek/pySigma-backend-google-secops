@@ -1,10 +1,10 @@
-r"""What a condition on a file path means for an endpoint product that logs paths by the names Windows gives to devices
-(#214).
+r"""What a condition on a file path means for an endpoint product whose stored events have paths with the names Windows
+gives to devices (#214).
 
-Sigma's endpoint rules have paths with a drive letter, such as `C:\Windows\System32\cmd.exe`. Such a product logs
-`\Device\HarddiskVolume3\Windows\System32\cmd.exe`, without the letter, and `\Device\Mup\server\share\a.exe` for
-`\\server\share\a.exe`. This module is the only place that says what a value with a drive or the path of a network share
-looks for there. `edr.py` says for which products, and in which fields.
+Sigma's endpoint rules have paths with a drive letter, such as `C:\Windows\System32\cmd.exe`. The events of such a
+product have `\Device\HarddiskVolume3\Windows\System32\cmd.exe`, without the letter, and for `\\server\share\a.exe`
+`\Device\Mup\server\share\a.exe`. This module is the only place that says what a value with a drive or the path of a
+network share looks for there. `edr.py` says for which products, and in which fields.
 
 - **A drive** is one letter, a "?" or nothing, and then `:\`, at the start of the value or after a "*" there. It stands
   for any volume, and it is looked for at the start of the path, because a drive is nowhere else.
@@ -15,7 +15,7 @@ looks for there. `edr.py` says for which products, and in which fields.
   Another page has "the MUP device object (\Device\Mup)"
   (https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/mup-changes-in-microsoft-windows-vista, read
   2027-01-01).
-- **`\\?\` and `\\.\`** aren't hosts but Windows' prefixes for other forms of a path. How the product writes those isn't
+- **`\\?\` and `\\.\`** aren't hosts but Windows' prefixes for other forms of a path. How the events have those isn't
   confirmed, so they are refused. A "?" that isn't escaped is a wildcard in Sigma, so `\\` and one such "?" are refused
   too, unless text that isn't a backslash follows, which makes it a longer name.
 - **A |re pattern** with a colon and then an escaped backslash looks for a drive, and one with two escaped backslashes
@@ -72,7 +72,7 @@ _DRIVE_ALONE = re.compile(r"[A-Za-z]?:(?!\\)")
 
 
 class _Device(Enum):
-    """The start of a path as the product logs it: the name of the device, and a pattern for the number after it."""
+    """The start of a path as the events have it: the name of the device, and a pattern for the number after it."""
 
     VOLUME = (r"\Device\HarddiskVolume", "[0-9]+")
     NETWORK = (r"\Device\Mup", "")
@@ -223,7 +223,7 @@ class DevicePathReader:
         return _Device.VOLUME, _string_of(value, [first[drive.end() :], *value.s[at + 1 :]])
 
     def _check_pattern(self, pattern: str) -> None:
-        """Refuse a regular expression with a drive or a network path, which finds nothing in what the product logs."""
+        """Refuse a regular expression with a drive or a network path, which finds nothing in what the events have."""
         device = _device_in(pattern)
         if device is _Device.VOLUME:
             _refuse(

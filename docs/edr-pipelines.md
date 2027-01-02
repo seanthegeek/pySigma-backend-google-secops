@@ -385,9 +385,13 @@ describes. "Page" is the parser's page, and "events" means checked on real event
     selection, or some lists on it with `|all` or `|neq`. It raises an error.
 - **`IntegrityLevel` stays text.** The field holds a name such as `LOW`, so the names and SIDs in a rule aren't turned
   into [numbers](field-values.md#integritylevel). A SID such as `S-1-16-12288` finds nothing.
-- **`LogonId` is converted,** because Falcon writes it as a decimal number, and the system account's as `SYSTEM`. Text
-  that isn't a number, such as `null`, is searched as it is. A number that isn't a logon ID is an error, and so is a
-  value with a wildcard, a `|expand` placeholder, a `|re` pattern or `|cased`. It can't be compared with another field.
+- **`LogonId` is converted,** because the events have it as a decimal number, and the system account's as `SYSTEM`. Both
+  were checked on real events. A
+  [public copy of CrowdStrike's event dictionary](https://github.com/straw-hat-kjones/cql-best-practices/blob/main/CrowdStrike%20CQL%20Knowledgebase/Event%20Dictionary/Windows_Events.md)
+  also names the numbers 0, 996 and 997. Whether the events have those names wasn't checked, so these numbers are
+  searched by name and by number (see the table below). Any other number is searched only in decimal. Text that isn't a
+  number, such as `null`, is searched as it is. A number that isn't a logon ID is an error, and so is a value with a
+  wildcard, a `|expand` placeholder, a `|re` pattern or `|cased`. It can't be compared with another field.
 - **Import hashes** in `Hashes` (`IMPHASH=`) are searched there too. The field is filled only when SecOps adds data from
   VirusTotal, which Google's page about enrichment says depends on the license. It was checked on process events only.
   Values are read as under [Hashes](field-values.md#hashes). In a `driver_load` rule an import hash finds nothing in the
@@ -398,16 +402,18 @@ describes. "Page" is the parser's page, and "events" means checked on real event
 | `LogonId` in the rule | What is searched |
 | --- | --- |
 | `0x3e7`, `999` | `SYSTEM` or `999` |
-| `0x3e4`, `996` | `996` |
-| `0x0`, `0` | `0` |
+| `0x3e5`, `997` | `LOCAL_SERVICE` or `997` |
+| `0x3e4`, `996` | `NETWORK_SERVICE` or `996` |
+| `0x0`, `0` | `INVALID_LUID` or `0` |
+| `0x3e7a1`, `255905` | `255905` |
 | `null` in quotes | `null` as text |
 
 ### Users with Falcon
 
-Falcon logs the name of a new process's user without a domain. For the system account of Windows, the name is that of
-the computer with a `$`. The security identifier (SID), Windows' ID of an account, is in a field of its own. This was
-checked on real events. Sigma rules look for `NT AUTHORITY\SYSTEM` or a part of it, so in `process_creation` rules these
-values of `User` are searched as the SID, in any letter case:
+In SecOps, Falcon's events have the name of a new process's user without a domain. For the system account of Windows,
+the name is that of the computer with a `$`. The security identifier (SID), Windows' ID of an account, is in a field of
+its own. This was checked on real events. Sigma rules look for `NT AUTHORITY\SYSTEM` or a part of it, so in
+`process_creation` rules these values of `User` are searched as the SID, in any letter case:
 
 | Modifier | `User` in the rule | What is searched in `principal.user.windows_sid` |
 | --- | --- | --- |
@@ -438,11 +444,12 @@ Only `S-1-5-18` was checked on real events.
 
 ### File paths with Falcon
 
-Falcon writes a path with the name that Windows gives to the volume, `\Device\HarddiskVolume3\Windows\...`, and not with
-a drive letter. A file on a network share, `\\server\share\...`, is `\Device\Mup\server\share\...`, with the name of
-the [part of Windows](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/support-for-unc-naming-and-mup)
-that handles network paths. Both were checked on real events. So a value that starts with a drive or with two
-backslashes is looked for in that form, at the start of the path:
+In SecOps, Falcon's events have a path with the name that Windows gives to the volume,
+`\Device\HarddiskVolume3\Windows\...`, and not with a drive letter. A file on a network share, `\\server\share\...`, is
+`\Device\Mup\server\share\...`, with the name of the
+[part of Windows](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/support-for-unc-naming-and-mup) that
+handles network paths. Both were checked on real events. So a value that starts with a drive or with two backslashes is
+looked for in that form, at the start of the path:
 
 | Modifier | Value in the rule | What is searched |
 | --- | --- | --- |
@@ -463,7 +470,7 @@ The fields with a path are `Image`, `ParentImage`, `ParentProcessImage`, `Grandp
 - **The drive letter is lost.** The paths don't have it, so any letter finds any volume: `D:\Temp\` also finds
   `C:\Temp\`, and in an exclusion leaves it out.
 - **A path with a drive letter is looked for only on local volumes.** In Windows, a letter can also stand for a network
-  share. How Falcon writes a path that a program opened with such a letter wasn't checked.
+  share. How the events have a path that a program opened with such a letter wasn't checked.
 - **A list becomes one regular expression** for the values with a drive and the network paths. The other values are a
   second condition, written as they are in any other rule. With `|all`, each value is a condition of its own.
 - **`|cased` is for the rule's own text.** The name of the device is found in any letter case.
@@ -475,18 +482,18 @@ The fields with a path are `Image`, `ParentImage`, `ParentProcessImage`, `Grandp
 Each of these is an error, because the query could find nothing, or in an exclusion leave nothing out:
 
 - **A path that starts with `\\?\` or `\\.\`,** which are Windows' prefixes for other forms of a path and not hosts. How
-  Falcon writes those wasn't checked. A `?` is a wildcard in Sigma, so two backslashes and one `?` are an error too,
+  the events have those wasn't checked. A `?` is a wildcard in Sigma, so two backslashes and one `?` are an error too,
   unless more of the name follows, as in `\\\\?erver\share`.
 - **Two backslashes without the name of a host after them,** as in `|endswith: '\\\\'`, or with a third backslash.
 - **A `|re` pattern with a drive or a network path,** such as `C:\\Users`, a colon and right after it an escaped
-  backslash, or `^\\\\server`, two escaped backslashes in a row. Write the path as Falcon logs it. One that is spelled
-  in another way, such as `C:[\\]Users`, `C:.Users` or `^\\{2}server`, isn't recognized, and the query finds nothing.
-  Any other `|re` pattern is searched as it is.
+  backslash, or `^\\\\server`, two escaped backslashes in a row. Write the path as the events have it. One that is
+  spelled in another way, such as `C:[\\]Users`, `C:.Users` or `^\\{2}server`, isn't recognized, and the query finds
+  nothing. Any other `|re` pattern is searched as it is.
 - **A drive without a backslash** at the start of a path, such as `C:/Users` or `|startswith: 'C:'`.
 - **A `|expand` placeholder next to other text,** where the value has a drive, is a network path or starts with the
   placeholder. Fill it in with a pipeline that runs before `secops_crowdstrike`. Values that a later pipeline fills in
-  aren't translated, and neither are the paths in a [data table or reference list](data-tables.md): write them as Falcon
-  does.
+  aren't translated, and neither are the paths in a [data table or reference list](data-tables.md): write them as the
+  events have them.
 
 After a conversion, pySigma's `to_dict()` can't save a rule with a value that was translated. It raises an error.
 
@@ -498,13 +505,13 @@ users and the form of a `QWORD` weren't.
 
 - **`TargetObject` is searched as the key and the name of the value joined to one text,** as described in
   [Registry keys and values](#registry-keys-and-values). What it says about roots, `CurrentControlSet`, lists, `|cased`,
-  `|re`, `null`, and what can't be converted is true here too. Falcon writes a key as
+  `|re`, `null`, and what can't be converted is true here too. The events have a key as
   `\REGISTRY\MACHINE\SYSTEM\ControlSet001\...`, and the rule's `HKLM\` finds that spelling. In the same way, `HKU\`
   finds `\REGISTRY\USER\`.
-- **`(Default)` at the end of a path also finds a value without a name,** because Falcon writes the default value of a
+- **`(Default)` at the end of a path also finds a value without a name,** because the events have the default value of a
   key that way.
-- **`HKCU` is looked for as written.** If Falcon writes the keys of a user in the same form, with `\REGISTRY\USER\` and
-  the user's SID, it finds nothing.
+- **`HKCU` is looked for as written.** If the events have the keys of a user in the same form, with `\REGISTRY\USER\`
+  and the user's SID, it finds nothing.
 
 `Details` is searched in `additional.fields["RegStringValue"]`, or for a number in Sysmon's form in
 `additional.fields["RegNumericValue"]`:
