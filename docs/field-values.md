@@ -91,8 +91,9 @@ the UDM field written directly (`principal.process.integrity_level_rid`, for exa
 on any other numeric field ([Numeric and boolean fields](numeric-and-boolean-fields.md)). So `IntegrityLevel: High`
 gives `target.process.integrity_level_rid = 12288`.
 
-With the [`secops_defender` pipeline](edr-pipelines.md#stored-elsewhere), the field is a label that holds the name, and
-the value stays as the rule writes it.
+With the [`secops_defender`](edr-pipelines.md#stored-elsewhere) and
+[`secops_crowdstrike`](edr-pipelines.md#falcon-fields-stored-elsewhere) pipelines, the field holds the name, and the
+value stays as the rule writes it.
 
 Google's [WINDOWS_SYSMON parser](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)
 page sets the field from the Sysmon `IntegrityLevel` value: "if the IntegrityLevel log field value matches the regular
@@ -344,6 +345,9 @@ field mapped to the grouped field `hash` (`Hashes`, `md5`, `sha1`, `sha256`, and
   the last `|`, which is removed without an error unless it names MD5, SHA1, SHA256 or SHA512. A prefix that names
   one of those four, with `=` or `|`, is an error, because the field holds only import hashes, and so is any other
   `ALGO=` prefix, as on `Hashes`.
+- With the [`secops_crowdstrike`](edr-pipelines.md#falcon-fields-stored-elsewhere) pipeline, an import hash goes to
+  `target.process.file.pe_file.imphash` instead, and in a `driver_load` rule to that field and
+  `target.file.pe_file.imphash`, joined with `OR` (negated, with `AND`). Everything else is the same.
 - A regular expression (`|re`), a number, `null` and `|exists` are left as they are, and so are the values of
   `|windash` and `|base64offset`, which keep their prefix: `Hashes|windash: 'MD5=-abc'` is compared with
   `"MD5=-abc"`, and `|base64offset` encodes the prefix with the rest. None of these is checked for SHA-512.

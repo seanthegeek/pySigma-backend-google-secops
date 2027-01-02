@@ -94,6 +94,18 @@ can't work around them.
   [registry rules](edr-pipelines.md#registry-keys-and-values), whose path is split between two fields, and some values
   of `Details`, such as `Binary Data` or a part of a number, [can't be converted](edr-pipelines.md#registry-data). None
   of the pipeline's mappings has been checked on real events.
+- **With the [`secops_crowdstrike` pipeline](edr-pipelines.md#fields-refused-for-falcon), some fields can't be used in a
+  condition**, such as `ParentUser`, `EventID` and `GrantedAccess`, and rules in the categories `pipe_created`,
+  `create_stream_hash`, `raw_access_thread`, `process_tampering` and `registry_rename` are
+  [refused as a whole](edr-pipelines.md#categories-refused-for-falcon)
+  ([#214](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/214)). `TargetFilename`, `QueryName` and
+  some others are [searched in two fields](edr-pipelines.md#falcon-fields-stored-elsewhere), so they can't be compared
+  with another field, and a correlation rule can't group by them or count their values. Registry paths and data have the
+  same limits as with `secops_defender`. In file paths, [any drive letter](edr-pipelines.md#file-paths-with-falcon)
+  finds every volume, and `|re` patterns with a drive or a network path are refused. In a `process_creation` rule,
+  `User` can be the name of a user without a domain or a system account of Windows, and
+  [any other value](edr-pipelines.md#users-with-falcon) is refused. Falcon logs some kinds of events only in certain
+  cases (see [Limits with Falcon](edr-pipelines.md#limits-with-falcon)).
 - **`Image` in a pipe rule needs the `secops_sysmon` pipeline to match Sysmon's events.** With `secops_udm` alone, a
   `category: pipe_created` rule has the `file` mappings, so its `Image` is `principal.process.file.full_path`. Google's
   [WINDOWS_SYSMON parser page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/windows-sysmon)

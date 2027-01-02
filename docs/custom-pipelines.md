@@ -16,9 +16,9 @@ conversion with another `-p`. You don't have to change this package.
 
 You don't need one when:
 
-- **This package has a pipeline for the product that recorded the events.** Add that one:
-  [`secops_sysmon`](sysmon.md) for Sysmon for Windows, or [`secops_defender`](edr-pipelines.md) for Microsoft Defender
-  for Endpoint. Write your own steps only for what it doesn't cover.
+- **This package has a pipeline for the product that recorded the events.** Add that one: [`secops_sysmon`](sysmon.md)
+  for Sysmon for Windows, or an [EDR pipeline](edr-pipelines.md), `secops_defender` for Microsoft Defender for Endpoint
+  or `secops_crowdstrike` for CrowdStrike Falcon. Write your own steps only for what it doesn't cover.
 - **Only one rule needs the change.** Write the UDM field in the rule itself, for example
   `target.process.file.full_path|endswith: '\cmd.exe'`. `secops_udm` leaves the names of UDM fields as they are.
 - **You only want to leave out the event type filter and the conditions on the log type, the kind of Zeek log and an EDR
@@ -35,9 +35,9 @@ your parser in Google's
 ## When your pipeline runs
 
 **Give your pipeline a `priority` below 10**, such as the 5 in the examples here. sigma-cli runs the pipelines in the
-order of their `priority`, lowest first, whatever their order in the command. `secops_sysmon` and `secops_defender` have
-priority 10 and `secops_udm` has 20, so yours runs before them. It sees the rule as it was written, with Sigma's field
-names, such as `CommandLine`, and the rule's own values.
+order of their `priority`, lowest first, whatever their order in the command. `secops_sysmon`, `secops_defender` and
+`secops_crowdstrike` have priority 10 and `secops_udm` has 20, so yours runs before them. It sees the rule as it was
+written, with Sigma's field names, such as `CommandLine`, and the rule's own values.
 
 A later step can miss its field, because one of this package's pipelines has already renamed it, or change a value after
 they have read it. Either can give a wrong query without an error.

@@ -17,7 +17,12 @@ import yaml
 from sigma.backends.secops import SecOpsBackend
 from sigma.collection import SigmaCollection
 from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaValueError
-from sigma.pipelines.secops import secops_defender_pipeline, secops_sysmon_pipeline, secops_udm_pipeline
+from sigma.pipelines.secops import (
+    secops_crowdstrike_pipeline,
+    secops_defender_pipeline,
+    secops_sysmon_pipeline,
+    secops_udm_pipeline,
+)
 from sigma.pipelines.secops.errors import InvalidUDMFieldError
 from sigma.plugins import InstalledSigmaPlugins
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
@@ -392,6 +397,7 @@ def test_sigma_cli_finds_every_pipeline():
         "secops_udm": secops_udm_pipeline,
         "secops_sysmon": secops_sysmon_pipeline,
         "secops_defender": secops_defender_pipeline,
+        "secops_crowdstrike": secops_crowdstrike_pipeline,
     }
 
 

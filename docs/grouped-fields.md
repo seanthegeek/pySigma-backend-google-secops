@@ -114,7 +114,8 @@ Where the members of `hash` are written, a value whose algorithm the backend can
 algorithm: four `md5`, four `sha1` and five `sha256` fields. The algorithm comes from the value's `MD5=`, `SHA1=` or
 `SHA256=` prefix (or the same name before `|`), or, for a value of only hexadecimal digits without wildcards, from its
 length (32, 40 or 64). Any other value goes to all 13 members. An `IMPHASH=` value, and the Sigma fields `imphash` and
-`Imphash`, go to `target.process.file.file_metadata.pe.import_hash` in both formats. A search for SHA-512 on `hash`,
+`Imphash`, go to `target.process.file.file_metadata.pe.import_hash` in both formats, or to other fields with
+[`secops_crowdstrike`](edr-pipelines.md#falcon-fields-stored-elsewhere). A search for SHA-512 on `hash`,
 such as a value of 128 hexadecimal digits, is an error. The [Hashes section of Field values](field-values.md#hashes) has
 the details. This assumes a digest of one algorithm is never stored in another algorithm's field.
 

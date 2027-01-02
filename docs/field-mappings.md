@@ -30,9 +30,9 @@ event.
 
 For rules with `product: windows` and `service: sysmon`, and for more rules with the `secops_sysmon` pipeline, some
 fields are mapped before the groups are used, to where Google's parser for Sysmon stores them. [Sysmon](sysmon.md) lists
-them. The [`secops_defender` pipeline](edr-pipelines.md) does the same for the events of Microsoft Defender for
-Endpoint, and also chooses their event types, which doesn't change the groups. Everything below is about the fields that
-are left.
+them. The [EDR pipelines](edr-pipelines.md) do the same for the events of Microsoft Defender for Endpoint and
+CrowdStrike Falcon, and also choose their event types, which doesn't change the groups. Everything below is about the
+fields that are left.
 
 When several EventIDs have different groups, the groups are merged. Where two groups map the same Sigma field
 differently, the first of `file`, `network`, `process`, `registry`, `common` and `authentication` wins. That is the
@@ -106,13 +106,12 @@ store these files and programs there (Defender also writes a loaded file to `tar
 [Symantec EDR](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/symantec-edr) store a module's
 path in `target.process.file.full_path` too.
 
-The [CrowdStrike page](https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/cs-edr) is different, so
-don't count on these mappings for CrowdStrike's module loads. It lists what changed in parser versions released after 10
-December 2026. It puts the loaded file of `ModuleLoadV3DetectInfo`, `NetworkModuleLoadAttempt` and
-`SuspiciousCredentialModuleLoad` events in `target.file.names` (`target.file.full_path` in earlier versions), and lists
-the `target.process.file.full_path` of `ClassifiedModuleLoad` events as removed. Sysmon stores a driver load's file
-elsewhere too (see [Sysmon](sysmon.md#what-changes)). These mappings haven't been checked on real events, and a parser
-that isn't listed here may store a field elsewhere.
+In CrowdStrike Falcon's events, a loaded module is in `target.process.file.full_path` too, which was checked on real
+events. A few kinds of Falcon's events store it elsewhere
+(see [Limits with Falcon](edr-pipelines.md#limits-with-falcon)). Falcon and Sysmon store a driver load's file elsewhere
+(see [EDR pipelines](edr-pipelines.md#falcon-fields-stored-elsewhere) and [Sysmon](sysmon.md#what-changes)). The
+mappings for the other products haven't been checked on real events, and a parser that isn't listed here may store a
+field elsewhere.
 
 ## Process creation
 
@@ -142,8 +141,8 @@ Where `Image`, `TargetFilename` and `OriginalFileName` go depends on the mapping
 - In an image load rule, they are as under [Image loads](#image-loads).
 
 `CurrentDirectory` and `PipeName` aren't mapped by any group (see [Limitations](limitations.md)). For Sysmon's events,
-several fields are where [Sysmon](sysmon.md#what-changes) says, and for Microsoft Defender for Endpoint's, where
-[EDR pipelines](edr-pipelines.md#microsoft-defender-for-endpoint) says.
+several fields are where [Sysmon](sysmon.md#what-changes) says, and for Microsoft Defender for Endpoint's and
+CrowdStrike Falcon's, where [EDR pipelines](edr-pipelines.md) says.
 
 ## Command lines
 

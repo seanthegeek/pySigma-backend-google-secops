@@ -20,7 +20,8 @@ It is published on PyPI as `pysigma-backend-google-secops`. The Python modules (
 
 - **Backend**: `sigma.backends.secops` with `SecOpsBackend` class
 - **Pipelines**: Provides `secops_udm_pipeline` for query tables and field renames, `secops_sysmon_pipeline` for
-  events recorded by Sysmon for Windows, and `secops_defender_pipeline` for those of Microsoft Defender for Endpoint
+  events recorded by Sysmon for Windows, `secops_defender_pipeline` for those of Microsoft Defender for Endpoint, and
+  `secops_crowdstrike_pipeline` for those of CrowdStrike Falcon
 - **Output**: Query strings in Google SecOps UDM (Unified Data Model) format and YARA-L 2.0 Detection Rules format
 
 ### Maintainer
@@ -90,7 +91,7 @@ Details are in these pages:
 - [Products](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/products.md): rules that name a product, such as GitHub: which logs they search and their field mappings.
 - [DNS, proxy and web server rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/web-and-dns-rules.md): their field mappings, how a condition on a URL is written, and which events the rules miss.
 - [Sysmon](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/sysmon.md): the `secops_sysmon` pipeline, for events recorded by Sysmon for Windows.
-- [EDR pipelines](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/edr-pipelines.md): the `secops_defender` pipeline, for events recorded by Microsoft Defender for Endpoint.
+- [EDR pipelines](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/edr-pipelines.md): the `secops_defender` and `secops_crowdstrike` pipelines, for events recorded by Microsoft Defender for Endpoint and CrowdStrike Falcon.
 - [Field values](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/field-values.md): how the backend converts the values of particular Sigma fields, one section per field.
 - [Correlation rules](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/correlation-rules.md): converting Sigma correlation rules to YARA-L, and what is refused.
 - [Grouped fields](https://github.com/seanthegeek/pySigma-backend-google-secops/blob/main/docs/grouped-fields.md): grouped fields such as `hash` and `user`, and when the backend writes them as their member fields.

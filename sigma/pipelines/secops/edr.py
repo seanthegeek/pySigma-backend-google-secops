@@ -1,30 +1,36 @@
 """Pipelines for endpoint detection and response (EDR) products whose parsers store some fields in other UDM fields than
-`secops_udm` maps them to (#215).
+`secops_udm` maps them to (#215, #214).
 
 Sigma's endpoint rules, such as `category: process_creation`, don't say which product recorded the events, so the user
 says so by adding that product's pipeline in front of `secops_udm`. Each product has one table (`EdrProduct`), which
 holds only what differs: the fields that Google's page for its parser stores elsewhere, those that a condition can't
 use, with the reason, the fields of registry events, the UDM event types of the product's events, and the categories for
-which it has no event. One step (`EdrFieldMappingTransformation`) does the work for every table.
+which it has no event, or none that is confirmed. One step (`EdrFieldMappingTransformation`) does the work for every
+table.
 
-A parser may store one field in either of two UDM fields, depending on the event. A condition on such a field searches
-both (`StoredField.or_udm`). The path in a registry event is in two fields at once, the key and the name of the value,
-and a condition on it searches both as one text (`RegistryFields`). `registry.py` says what such a condition looks for,
-and what one on the data of a registry value does.
+A parser may store one field in either of two UDM fields, depending on the event, or an event may have it in both. A
+condition on such a field searches both (`StoredField.or_udm`). The path in a registry event is split between two
+fields, the key and the name of the value, and a condition on it searches both as one text (`RegistryFields`).
+`registry.py` says what such a condition looks for, and what one on the data of a registry value does. The stored events
+can also have a value in another form than Sigma rules do (`StoredField.read`), or import hashes in a field of the
+product's own (`EdrProduct.import_hash`). For a product whose stored events have file paths with the names of devices,
+`EdrProduct.device_paths` has the fields, and `device_paths.py` says what a value with a drive letter or the path of a
+network share looks for there. For one whose stored events have the user of a new process without the domain,
+`EdrProduct.accounts` has the UDM fields, and `accounts.py` says what a condition on `User` looks for.
 
-The event types replace the ones `secops_udm` gives a rule, and where they have other events too, the rule also gets a
-condition on the product's own name for the event. `secops_udm` writes both. A rule with its own `event_types` gets
-neither. A pipeline adds no condition on the log type. Running its step again changes nothing, because no table has a
-row for a UDM field.
+The event types replace the ones `secops_udm` gives a rule. Where a type has other events too, the rule also gets a
+condition on the product's own name for the event, and where the type isn't known or has changed, that condition alone.
+`secops_udm` writes both. A rule with its own `event_types` gets neither. A pipeline adds no condition on the log type.
+Running its step again changes nothing, because no table has a row for a UDM field.
 """
 
 import dataclasses
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from sigma.conditions import ConditionAND, ConditionOR
 from sigma.correlations import SigmaCorrelationRule
-from sigma.exceptions import SigmaFeatureNotSupportedByBackendError
+from sigma.exceptions import SigmaFeatureNotSupportedByBackendError, SigmaRuleLocation
 from sigma.modifiers import (
     SigmaAllModifier,
     SigmaContainsModifier,
@@ -37,8 +43,6 @@ from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import FieldMappingTransformation
 from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaRule
 from sigma.types import (
-    SigmaExists,
-    SigmaExpansion,
     SigmaFieldReference,
     SigmaNull,
     SigmaNumber,
@@ -46,6 +50,8 @@ from sigma.types import (
     SigmaType,
 )
 
+from .accounts import AccountFields, read_user
+from .device_paths import DevicePathReader
 from .event_types import (
     EventNameField,
     EventNames,
@@ -54,9 +60,16 @@ from .event_types import (
     names_recorder,
     record_events_of_recorder,
 )
+from .field_types import INTEGER_MAXIMUMS
 from .firewall import _asks_if_set
+from .hashes import (
+    IMPORT_HASH_FIELD,
+    TARGET_FILE_IMPORT_HASH_FIELD,
+    VIRUSTOTAL_IMPORT_HASH_FIELD,
+    record_import_hash_fields,
+)
 from .registry import PathReader, RegistryPath, read_data
-from .transformations import _without_empty_text, own_event_types
+from .transformations import _HEX_NUMBER, _PLAIN_NUMBER, _in_either_field, _shown, _without_empty_text, own_event_types
 
 _WILDCARD_MODIFIERS: tuple[type[SigmaModifier], ...] = (
     SigmaContainsModifier,
@@ -64,19 +77,25 @@ _WILDCARD_MODIFIERS: tuple[type[SigmaModifier], ...] = (
     SigmaEndswithModifier,
 )
 
+# Turns one value of a rule into the values to look for in its place, any of which is enough. It gets the value, the
+# start of an error message and the location of the condition.
+ValueReader = Callable[[SigmaType, str, SigmaRuleLocation | None], list[SigmaType]]
+
 
 @dataclass(frozen=True)
 class StoredField:
     """A Sigma field that the product's parser stores in `udm`, in rules of these Sigma categories.
 
-    With `or_udm` the parser stores it in one of the two, depending on the event, so a condition searches both
-    (`_in_either_field`).
+    With `or_udm` it is in one of the two, depending on the event, or in both, so a condition searches both
+    (`_in_either_field` in transformations.py). `read` is for a field whose values are stored in another form than Sigma
+    rules have. A field has at most one of the two.
     """
 
     sigma: str
     udm: str
     categories: frozenset[str]
     or_udm: str | None = None
+    read: ValueReader | None = None
 
 
 @dataclass(frozen=True)
@@ -94,18 +113,20 @@ class RegistryFields:
     """Where the product's parser stores what Sigma's registry rules look for, in rules of these Sigma categories.
 
     `key` and `name` hold the path (`TargetObject`, and `NewName` after a rename), and `old_key` and `old_name` the path
-    before a rename (`TargetObject` in a rule that is only about renames). `data` holds the data of the value
-    (`Details`), and `numbers` the data when it is a number, as decimal digits. It can be the same field. With
-    `default_is_unnamed`, the default value of a key has an empty name, where Sysmon writes "(Default)".
+    before a rename (`TargetObject` in a rule that is only about renames). Both are `None` for a product without a
+    confirmed event for renames. Then a rule that is only about renames is refused, and `NewName` needs a row in
+    `refused`. `data` holds the data of the value (`Details`), and `numbers` the data when it is a number, as decimal
+    digits. It can be the same field. With `default_is_unnamed`, the default value of a key has an empty name, where
+    Sysmon writes "(Default)".
     """
 
     key: str
     name: str
-    old_key: str
-    old_name: str
     data: str
     numbers: str
     categories: frozenset[str]
+    old_key: str | None = None
+    old_name: str | None = None
     default_is_unnamed: bool = False
 
 
@@ -114,7 +135,8 @@ class LoggedEvents:
     """The events the product logs for these Sigma categories.
 
     `event_types` are the UDM event types that Google's page gives them. When the page gives a type to many other events
-    too, `names` has the product's own names of the events, and a rule also searches for those.
+    too, `names` has the product's own names of the events, and a rule also searches for those. Without `event_types`, a
+    rule searches only for the names, for events whose type isn't known or differs between versions of the parser.
     """
 
     categories: frozenset[str]
@@ -124,8 +146,8 @@ class LoggedEvents:
 
 @dataclass(frozen=True)
 class NotLogged:
-    """Sigma categories for which the product has no event of its own, so their rules are refused, and why. The reason
-    is the end of an error message."""
+    """Sigma categories for which the product has no event of its own, or none that is confirmed, so their rules are
+    refused, and why. The reason is the end of an error message."""
 
     categories: frozenset[str]
     reason: str
@@ -137,7 +159,11 @@ class EdrProduct:
 
     `categories` are the Sigma categories its pipeline applies to. Each has one row in `events` or in `not_logged`. A
     field has at most one row for each category. `event_name_field` is the UDM field that has the product's own name of
-    an event.
+    an event. `import_hash` is the UDM field that has import hashes (`imphash`, `Imphash` and the `IMPHASH=` values of
+    `Hashes`), or `None` to leave them to `secops_udm`. In a category with a row for `imphash` in `stored`, that row
+    says where all three are. `device_paths` are the Sigma fields with a file path, in every category, for a product
+    whose stored events have one with the name of a device and not with a drive letter. `accounts` has the fields for
+    the user of a new process, for a product whose stored events have the name without a domain next to the SID.
     """
 
     name: str
@@ -148,10 +174,65 @@ class EdrProduct:
     not_logged: tuple[NotLogged, ...] = ()
     event_name_field: EventNameField = "metadata.product_event_type"
     registry: RegistryFields | None = None
+    import_hash: str | None = None
+    device_paths: frozenset[str] = frozenset()
+    accounts: AccountFields | None = None
+
+
+# The Sigma fields that hold only an import hash.
+_IMPORT_HASH_NAMES = ("imphash", "Imphash")
+
+# Why a rule that is only about renames is refused when a product's `registry` has no fields for the old path.
+_NO_RENAMES = "this pipeline has no confirmed event for a renamed registry key"
 
 
 def _in(*categories: str) -> frozenset[str]:
     return frozenset(categories)
+
+
+# The largest logon ID: Windows gives it 64 bits.
+_MAX_LOGON_ID = INTEGER_MAXIMUMS["uint64"]
+# The logon IDs that the events can have as a name. The comment at `LogonId` in `CROWDSTRIKE` has the source. Only
+# SYSTEM is checked on real events, so each of these is looked for by its name and by its number.
+_LOGON_ID_NAMES = {0: "INVALID_LUID", 996: "NETWORK_SERVICE", 997: "LOCAL_SERVICE", 999: "SYSTEM"}
+
+
+def _logon_id(value: SigmaType) -> int | None:
+    """The number that a value of `LogonId` stands for: a whole number, or its text in decimal or hexadecimal."""
+    if type(value) is SigmaNumber:
+        return value.number if isinstance(value.number, int) and 0 <= value.number <= _MAX_LOGON_ID else None
+    if type(value) is not SigmaString or not all(isinstance(part, str) for part in value.s):
+        return None
+    text = "".join(part for part in value.s if isinstance(part, str))
+    # The digits are counted before the number is made, because Python can't write a huge number as text again.
+    if _HEX_NUMBER.fullmatch(text) and len(text[2:].lstrip("0")) <= len(f"{_MAX_LOGON_ID:x}"):
+        return int(text, 16)
+    if _PLAIN_NUMBER.fullmatch(text) and len(text) <= len(str(_MAX_LOGON_ID)) and int(text) <= _MAX_LOGON_ID:
+        return int(text)
+    return None
+
+
+def _read_logon_id(value: SigmaType, subject: str, source: SigmaRuleLocation | None) -> list[SigmaType]:
+    """What to look for in place of a value of `LogonId`, for a parser that stores the number as decimal text, or as one
+    of the names in `_LOGON_ID_NAMES`. Text that isn't a number, such as `null`, is looked for as it is written."""
+    value = _without_empty_text(value)
+    if _asks_if_set(value):
+        return [value]
+    number = _logon_id(value)
+    if number is None:
+        is_text = type(value) is SigmaString and all(isinstance(part, str) for part in value.s)
+        # Text that starts with a digit is meant as a number, and finds nothing when it isn't one.
+        if is_text and not str(value).lstrip(" +-")[:1].isdigit():
+            return [value]
+        # The text of a number isn't shown, because Python refuses to write a huge one.
+        shown = f"{_shown(str(value))} isn't a logon ID. " if isinstance(value, SigmaString) else ""
+        raise SigmaFeatureNotSupportedByBackendError(
+            f"{subject}: {shown}Write a whole logon ID of at most 64 bits as a number or in hexadecimal, such as "
+            "0x3e7, without wildcards or a modifier that changes the value",
+            source=source,
+        )
+    names = [_LOGON_ID_NAMES[number]] if number in _LOGON_ID_NAMES else []
+    return [SigmaString(text) for text in (*names, str(number))]
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -507,74 +588,326 @@ DEFENDER = EdrProduct(
     registry=RegistryFields(
         key="target.registry.registry_key",
         name="target.registry.registry_value_name",
-        old_key="src.registry.registry_key",
-        old_name="src.registry.registry_value_name",
         data="target.registry.registry_value_data",
         numbers="target.registry.registry_value_data",
         categories=_REGISTRY,
+        old_key="src.registry.registry_key",
+        old_name="src.registry.registry_value_name",
     ),
 )
 
+# ---------------------------------------------------------------------------------------------------------------------
+# CrowdStrike Falcon (#214)
+# ---------------------------------------------------------------------------------------------------------------------
 
-def _asks_if_unset(value: SigmaType) -> bool:
-    """Whether a value matches only a field that isn't set: null, an empty string or |exists: false."""
-    if isinstance(value, SigmaExpansion):
-        return all(_asks_if_unset(each) for each in value.values)
-    value = _without_empty_text(value)
-    return (
-        isinstance(value, SigmaNull)
-        or (isinstance(value, SigmaString) and not value.s)
-        or (isinstance(value, SigmaExists) and not value.exists)
-    )
+# The quotes named "the page" are from the page of the CS_EDR parser
+# (https://docs.cloud.google.com/chronicle/docs/ingestion/default-parsers/cs-edr, parser version 27.0, last updated
+# 2026-12-21, read 2026-12-31). It lists only what changed: "In this delta, "Old UDM Mapping" refers to releases before
+# 10th December, 2026. Versions released after 10th December, 2026 include the following "New UDM Mapping"." So a row is
+# "event_simpleName | Raw log field name | Old UDM field name | New UDM field name", or for a type "event_simpleName |
+# Old UDM Event Type | New UDM Event Type". Stored events keep the mapping they came in with. So where the page moves a
+# field, a condition searches both, and where it changes the type of an event, a rule searches for Falcon's own name of
+# the event where it can.
+#
+# "The change log" is the parser's
+# (https://docs.cloud.google.com/chronicle/docs/ingestion/parser-list/cs-edr-changelog, last updated 2026-12-21, read
+# 2026-12-31).
+#
+# "Checked on real events" is about the mapping before the change. Where a comment doesn't say so, the row rests only on
+# the source it names.
+#
+# Most of Falcon's events have only an ID of the processes. SecOps fills in the rest from the event about the start of
+# the process: "The pipeline uses process aliasing to identify the actual process from the PSPI and retrieves
+# information about the parent process. It then merges this data into the corresponding noun.process field within the
+# enriched message." (https://docs.cloud.google.com/chronicle/docs/event-processing/data-enrichment, last updated
+# 2026-12-21, read 2027-01-01.) PSPI is the ID of a process that the product gives it. Below, this is "enrichment".
+#
+# What the events and their fields are is from a public copy of CrowdStrike's event dictionary, "the dictionary"
+# (https://github.com/straw-hat-kjones/cql-best-practices, Event Dictionary/Windows_Events.md, read 2027-01-01).
+# CrowdStrike's own needs a login.
+_FALCON_FILES = _in(
+    "file_event", "file_delete", "file_change", "file_rename", "file_access", "file_executable_detected"
+)
+# In these the program that acts is in `principal.process`. In `driver_load` the driver is there.
+_FALCON_ACTING = _ALL - _in("process_creation", "driver_load")
+_TWO_PROCESSES = _in("create_remote_thread", "process_access")
 
+_FALCON_NO_FIELD = "this pipeline has no confirmed field for it in these events"
+_FALCON_OTHER_FORM = "this pipeline has no confirmed field that has it in the form Sigma rules use"
 
-def _in_either_field(item: SigmaDetectionItem, fields: Iterable[str]) -> SigmaDetection:
-    """The conditions on several UDM fields that mean the same as an item on a field that is stored in one of them.
-
-    A value matches when it matches in any of the fields, but the field isn't set only when none of them is. pySigma's
-    own mapping to several fields joins such a condition with OR, which is wrong for that (since 2.6.0 it joins only
-    those of a `|neq` item with AND).
-
-    Each UDM field gets one item with all the values that can be in one list without changing the meaning: in a plain
-    list the ordinary values, and with |all those that ask whether the field isn't set. Each other value becomes a group
-    with one item for each UDM field. A negated item (|neq) is the opposite of the whole: each new item is negated, and
-    AND and OR change places between them, as in `_split_user` (sysmon.py).
-
-    A |re pattern that also matches the empty string finds every event, because one of the fields is always empty. No
-    SigmaHQ rule has one on such a field.
-    """
-    values: list[SigmaType] = item.value or [SigmaNull()]
-    # What to_dict() saves. A step of the user's that added or removed values without changing original_value leaves no
-    # way to tell which value each came from, and then the rule can't be saved.
-    originals = item.original_value if item.value else values
-    if originals is not None and len(originals) != len(values):
-        originals = None
-    any_value = item.value_linking is not ConditionAND
-
-    def on(field: str, positions: list[int]) -> SigmaDetectionItem:
-        modifiers = [each for each in item.modifiers if len(positions) > 1 or each is not SigmaAllModifier]
-        # auto_modifiers=False: the values already carry the item's modifiers, which mustn't be applied twice.
-        new = dataclasses.replace(
-            item, field=field, modifiers=modifiers, value=[values[at] for at in positions], auto_modifiers=False
-        )
-        new.original_value = None if originals is None else [originals[at] for at in positions]
-        return new
-
-    def joined(parts: list[SigmaDetectionItem | SigmaDetection], any_of: bool) -> SigmaDetection:
-        return SigmaDetection(parts, item.source, ConditionOR if any_of is not item.negated else ConditionAND)
-
-    in_one_list: list[int] = []
-    apart: list[int] = []
-    for at, value in enumerate(values):
-        (in_one_list if _asks_if_unset(value) is not any_value else apart).append(at)
-    parts: list[SigmaDetectionItem | SigmaDetection] = [on(field, in_one_list) for field in fields if in_one_list]
-    groups = [joined([on(field, [at]) for field in fields], not any_value) for at in apart]
-    if not groups:
-        return joined(parts, any_value)
-    if not parts and len(groups) == 1:
-        return groups[0]
-    # pySigma can't save a detection that holds both items and groups, so each item is a group too.
-    return joined([*(SigmaDetection([part]) for part in parts), *groups], any_value)
+CROWDSTRIKE = EdrProduct(
+    name="CrowdStrike Falcon",
+    categories=_ALL,
+    stored=(
+        # The page: "PeFileWritten | TargetFileName | target.file.full_path | target.file.names", and the same for
+        # NewExecutableWritten, NewScriptWritten, FileDeleteInfo, ExecutableDeleted, FileOpenInfo,
+        # FileTimestampsModified, NewExecutableRenamed and FileRenameInfo. The old field is checked on real events.
+        StoredField("TargetFilename", "target.file.full_path", _FALCON_FILES, or_udm="target.file.names"),
+        # Rules in this category have the path in FileName.
+        StoredField("FileName", "target.file.full_path", _in("file_access"), or_udm="target.file.names"),
+        # The page: "NewExecutableRenamed | SourceFileName | src.file.full_path | src.file.names". "FileRenameInfo |
+        # SourceFileName | target.file.names | src.file.names" has another old field, which can't be told apart there
+        # from the new name of other events, so an older FileRenameInfo event isn't found by its old name.
+        StoredField("SourceFilename", "src.file.full_path", _in("file_rename"), or_udm="src.file.names"),
+        # The page: "PeFileWritten | OriginalFilename | principal.file.names | target.file.exif_info.original_file" and
+        # "DriverLoad | OriginalFilename | principal.file.names | target.file.exif_info.original_file".
+        StoredField(
+            "OriginalFileName",
+            "target.file.exif_info.original_file",
+            _in("file_event", "file_executable_detected", "driver_load"),
+            or_udm="principal.file.names",
+        ),
+        # No row for ImageFileName in DriverLoad. Checked on real events: the driver is in
+        # `principal.process.file.full_path`. The page moves its hash, "DriverLoad | MD5HashData | target.file.md5 |
+        # target.process.file.md5", so after the change the path is expected in `target.process` too.
+        StoredField(
+            "ImageLoaded",
+            "principal.process.file.full_path",
+            _in("driver_load"),
+            or_udm="target.process.file.full_path",
+        ),
+        # Checked on real events: both have values. The `IMPHASH=` values of `Hashes` go where `imphash` does.
+        *(
+            StoredField(field, VIRUSTOTAL_IMPORT_HASH_FIELD, _in("driver_load"), or_udm=TARGET_FILE_IMPORT_HASH_FIELD)
+            for field in _IMPORT_HASH_NAMES
+        ),
+        # No row for the module in an image load. Checked on real events: it is in `target.process.file.full_path`,
+        # where `secops_udm` maps ImageLoaded. ("ClassifiedModuleLoad | TargetImageFileName |
+        # target.process.file.full_path |" is about the program that loads it.) So its version information is in the
+        # same place. For Description, Product and Company, which the dictionary doesn't have for ClassifiedModuleLoad,
+        # that is what SecOps adds from VirusTotal.
+        StoredField("OriginalFileName", "target.process.file.exif_info.original_file", _in("image_load")),
+        StoredField("Description", "target.process.file.exif_info.file_description", _in("image_load")),
+        StoredField("Product", "target.process.file.exif_info.product", _in("image_load")),
+        StoredField("Company", "target.process.file.exif_info.company", _in("image_load")),
+        # No row. Both are checked on real events: the level is a name such as LOW, and the logon ID is decimal text,
+        # but SYSTEM for the logon ID 999 (0x3e7). The dictionary has more names among the values of AuthenticationId,
+        # for ProcessRollup2 and others: "INVALID_LUID (0)", "NETWORK_SERVICE (996)", "LOCAL_SERVICE (997)", "SYSTEM
+        # (999)" and "RESERVED_LUID_MAX (1000)". (In this copy they are in the row of UserSid.) How the first three are
+        # stored wasn't checked, so they are searched by name and by number. The last one's name says that it is the end
+        # of a range.
+        StoredField("IntegrityLevel", 'additional.fields["integrity_level"]', _in("process_creation")),
+        StoredField("LogonId", 'additional.fields["AuthenticationId"]', _in("process_creation"), read=_read_logon_id),
+        # Enrichment. `secops_udm` maps the program that acts in the other categories, but this one has no mappings of
+        # its own there. The page also has "PeFileWritten | ContextImageFileName |
+        # additional.fields.ContextImageFileName | principal.process.file.full_path", and the same for
+        # NewExecutableWritten.
+        StoredField("Image", "principal.process.file.full_path", _in("file_executable_detected")),
+        StoredField("CommandLine", "principal.process.command_line", _in("file_executable_detected")),
+        # Enrichment, for the program that acts and its parent. In a process creation the program that acts is the
+        # parent, and `secops_udm` maps it there (checked on real events).
+        StoredField("ParentImage", "principal.process.parent_process.file.full_path", _FALCON_ACTING),
+        StoredField("ParentCommandLine", "principal.process.parent_process.command_line", _FALCON_ACTING),
+        # For a connection, the page's "RawProcessId" goes to `principal.process.pid`, or to `target.process.pid` when
+        # the connection is incoming. `secops_udm` has the same mapping for registry rules.
+        StoredField("ProcessId", "principal.process.pid", _FALCON_ACTING - _TWO_PROCESSES),
+        StoredField("SourceProcessId", "principal.process.pid", _TWO_PROCESSES),
+        StoredField("TargetProcessId", "target.process.pid", _TWO_PROCESSES),
+        StoredField("SourceCommandLine", "principal.process.command_line", _in("create_remote_thread")),
+        StoredField(
+            "SourceParentImage", "principal.process.parent_process.file.full_path", _in("create_remote_thread")
+        ),
+        StoredField("TargetParentProcessId", "target.process.parent_process.pid", _in("create_remote_thread")),
+        # The page: "DnsRequest | DomainName | target.hostname | network.dns.questions.name".
+        StoredField("QueryName", "network.dns.questions.name", _in("dns_query"), or_udm="target.hostname"),
+        # The page: "WmiFilterConsumerBindingEtw | WmiConsumerCommandLine | additional.fields.WmiConsumerCommandLine |
+        # about.process.command_line".
+        StoredField(
+            "Destination",
+            'additional.fields["WmiConsumerCommandLine"]',
+            _in("wmi_event"),
+            or_udm="about.process.command_line",
+        ),
+    ),
+    refused=(
+        # In a process creation `accounts` has the fields for User. For some events of the other categories there are
+        # sources. The page: "PeFileWritten | FileOperatorSid | target.user.windows_sid | principal.user.windows_sid",
+        # and the same for about 50 other events about a written file. The dictionary has UserName for some file and
+        # registry events, such as PeFileWritten and RegGenericValueUpdate. It is refused all the same: a rule searches
+        # more events than those with the SID, and the page says where the name goes only for a few others, such as
+        # BITSJobCreated, and not for these.
+        RefusedFields(("User",), _FALCON_NO_FIELD, _ALL - {"process_creation"}),
+        RefusedFields(("ParentUser", "SourceUser", "TargetUser"), _FALCON_NO_FIELD, _ALL),
+        # The dictionary has SessionId for ProcessRollup2, without a row on the page, and none of the others. It has no
+        # FileVersion for ProcessRollup2 or ClassifiedModuleLoad.
+        RefusedFields(
+            ("CurrentDirectory", "LogonGuid", "TerminalSessionId"), _FALCON_NO_FIELD, _in("process_creation")
+        ),
+        RefusedFields(("FileVersion",), _FALCON_NO_FIELD, _in("process_creation", "image_load")),
+        RefusedFields(("IntegrityLevel", "LogonId"), _FALCON_NO_FIELD, _ALL - {"process_creation"}),
+        RefusedFields(
+            (
+                "ProcessGuid",
+                "ParentProcessGuid",
+                "SourceProcessGuid",
+                "SourceProcessGUID",
+                "TargetProcessGuid",
+                "TargetProcessGUID",
+            ),
+            "these GUIDs are made by Sysmon. Falcon has its own IDs of processes",
+            _ALL,
+        ),
+        RefusedFields(("Provider_Name",), _FALCON_NO_FIELD, _ALL),
+        RefusedFields(
+            ("EventID",),
+            "Falcon tells its events apart by name, such as ProcessRollup2. Google's parser stores the name in "
+            "metadata.product_event_type",
+            _ALL,
+        ),
+        RefusedFields(
+            ("Image", "CommandLine", "ProcessId", "ParentImage", "ParentCommandLine"),
+            "Google's parser for Falcon stores the driver where other events have the program that acts",
+            _in("driver_load"),
+        ),
+        # The page: "DriverLoad | CompanyName | target.user.company_name |", so the page gives it no new field.
+        RefusedFields(("Description", "Product", "Company"), _FALCON_NO_FIELD, _in("driver_load")),
+        # The page has "UnsignedModuleLoad | SignatureState | additional.fields.SignatureState |
+        # target.file.signature_info.sigcheck.verification_message", and the same for SignInfo,
+        # SignInfoWithCertAndContext and SignInfoWithContext, but for no other event about a module or a driver. The
+        # dictionary has numbers such as ImageSignatureLevel for ClassifiedModuleLoad.
+        RefusedFields(("Signed", "Signature", "SignatureStatus"), _FALCON_OTHER_FORM, _in("image_load", "driver_load")),
+        # DestinationHostname has no row in either table, because `secops_udm` maps it to `target.hostname`. The page:
+        # "NetworkConnectIP4, NetworkConnectIP6 | RemoteHost | If ConnectionDirection is equal to 0, then the
+        # target.hostname UDM field is set to RemoteHost." Checked on real events: a connection can have the name there.
+        RefusedFields(
+            ("SourceIsIpv6", "DestinationIsIpv6"),
+            "Falcon logs a connection over IPv6 as a NetworkConnectIP6 event, and Google's parser stores that name in "
+            "metadata.product_event_type",
+            _in("network_connection"),
+        ),
+        RefusedFields(("SourcePortName", "DestinationPortName"), _FALCON_NO_FIELD, _in("network_connection")),
+        # The dictionary has QueryStatus for DnsRequest, and neither the page nor the change log says where it goes.
+        RefusedFields(("QueryStatus",), _FALCON_NO_FIELD, _in("dns_query")),
+        # The page: "FileTimestampsModified | CreateTime | target.resource.attribute.creation_time |
+        # additional.fields.CreateTime". That is Unix time, where Sysmon has the date as text.
+        RefusedFields(("CreationUtcTime", "PreviousCreationUtcTime"), _FALCON_OTHER_FORM, _FALCON_FILES),
+        RefusedFields(("IsExecutable", "Archived"), _FALCON_NO_FIELD, _in("file_delete")),
+        RefusedFields(("NewName",), _NO_RENAMES, _REGISTRY),
+        # The dictionary has DesiredAccess for PrivilegedProcessHandle. The events that were checked have neither an
+        # access mask nor a call stack.
+        RefusedFields(
+            ("GrantedAccess", "CallTrace"),
+            "the events about process handles that were checked don't have it",
+            _in("process_access"),
+        ),
+        RefusedFields(("SourceThreadId",), _FALCON_NO_FIELD, _in("process_access")),
+        # The dictionary has ThreadStartAddress, TargetThreadModule and TargetThreadId for InjectedThread. The page has
+        # no row for them.
+        RefusedFields(
+            ("StartModule", "StartAddress", "StartFunction", "NewThreadId"),
+            _FALCON_OTHER_FORM,
+            _in("create_remote_thread"),
+        ),
+        # The page: "WmiFilterConsumerBindingEtw | WmiConsumerName | principal.resource.name |
+        # target.resource.attribute.labels", without the key of the label, and "WmiFilterConsumerBindingEtw |
+        # WmiConsumerType | principal.resource.attribute.labels.WmiConsumerType |
+        # target.resource.attribute.labels.WmiConsumerType", without its values.
+        RefusedFields(
+            ("Operation", "EventNamespace", "Name", "Query", "Type", "Consumer", "Filter"),
+            _FALCON_OTHER_FORM,
+            _in("wmi_event"),
+        ),
+    ),
+    events=(
+        # These types are checked on real events.
+        LoggedEvents(_in("process_creation"), _in("PROCESS_LAUNCH")),
+        LoggedEvents(_in("file_event"), _in("FILE_CREATION")),
+        # FileDeleteInfo has no row. "ExecutableDeleted | GENERIC_EVENT | FILE_DELETION", so a rule doesn't find the
+        # older ones.
+        LoggedEvents(_in("file_delete"), _in("FILE_DELETION")),
+        LoggedEvents(_in("network_connection"), _in("NETWORK_CONNECTION")),
+        LoggedEvents(_in("dns_query"), _in("NETWORK_DNS")),
+        LoggedEvents(_in("image_load"), _in("PROCESS_MODULE_LOAD")),
+        # The change log: "metadata.event_type: Updated metadata.event_type to REGISTRY_* based on the value of the raw
+        # log field RegOperationType for all registry-related events." Only REGISTRY_MODIFICATION is checked on real
+        # events. The change log names REGISTRY_DELETION for the values 2 and 102. It doesn't say which value
+        # gives REGISTRY_CREATION. The page: "RegGenericKeyUpdate | GENERIC_EVENT | REGISTRY_MODIFICATION".
+        LoggedEvents(_in("registry_add"), _in("REGISTRY_CREATION")),
+        LoggedEvents(_in("registry_delete"), _in("REGISTRY_DELETION")),
+        LoggedEvents(_in("registry_set"), _in("REGISTRY_MODIFICATION")),
+        LoggedEvents(_in("registry_event"), _in("REGISTRY_CREATION", "REGISTRY_DELETION", "REGISTRY_MODIFICATION")),
+        # The others are found by name, because their type changes or isn't on the page.
+        # "DriverLoad | STATUS_UNCATEGORIZED | PROCESS_MODULE_LOAD"
+        LoggedEvents(_in("driver_load"), _in(), ("DriverLoad",)),
+        # "ClassifiedSensitiveFileAccess | GENERIC_EVENT | FILE_READ", and no row for FileOpenInfo.
+        LoggedEvents(_in("file_access"), _in(), ("FileOpenInfo", "ClassifiedSensitiveFileAccess")),
+        LoggedEvents(_in("file_rename"), _in(), ("NewExecutableRenamed", "FileRenameInfo")),
+        LoggedEvents(_in("file_change"), _in(), ("FileTimestampsModified",)),
+        LoggedEvents(_in("file_executable_detected"), _in(), ("NewExecutableWritten", "PeFileWritten")),
+        LoggedEvents(_in("create_remote_thread"), _in(), ("InjectedThread",)),
+        # "PrivilegedProcessHandle | STATUS_UNCATEGORIZED | PROCESS_OPEN" and "PrivilegedProcessHandleFromUnsignedModule
+        # | PROCESS_UNCATEGORIZED | PROCESS_OPEN". The other three have no type there.
+        LoggedEvents(
+            _in("process_access"),
+            _in(),
+            (
+                "PrivilegedProcessHandle",
+                "SuspiciousPrivilegedProcessHandle",
+                "PrivilegedProcessHandleFromUnsignedModule",
+                "LsassHandleFromUnsignedModule",
+                "FalconProcessHandleOpDetectInfo",
+            ),
+        ),
+        LoggedEvents(_in("wmi_event"), _in(), ("WmiFilterConsumerBindingEtw",)),
+    ),
+    not_logged=(
+        # The dictionary has no NamedPipe event for Windows, which the page has, and NamedPipeDetectInfo for detections.
+        # It also has events about the pipes of SMB: SmbClientNamedPipeConnectEtw, "when a machine connects to a remote
+        # SMB named pipe", and SmbServerLocalNamedPipeOpenedEtw, which it doesn't describe.
+        NotLogged(
+            _in("pipe_created"),
+            "this pipeline has no confirmed event for a new named pipe",
+        ),
+        # The dictionary has MotwWritten, with the fields of a mark of the web.
+        NotLogged(
+            _in("create_stream_hash"),
+            "this pipeline has no confirmed event with the content or the hash of a stream",
+        ),
+        # SuspiciousRawDiskRead and ProcessInjection have other values than Sysmon.
+        NotLogged(
+            _in("raw_access_thread", "process_tampering"),
+            "this pipeline has no confirmed fields for the values that Sysmon logs",
+        ),
+        # The dictionary has REG_RENAME_KEY (7) among the values of RegOperationType. Neither the page nor the
+        # change log says which type such an event gets.
+        NotLogged(_in("registry_rename"), _NO_RENAMES),
+    ),
+    # No rows. Checked on real events: a machine key is written as \REGISTRY\MACHINE\SYSTEM\ControlSet001\..., the
+    # default value of a key has an empty name, RegStringValue has the text, and also the number of a DWORD, and
+    # RegNumericValue has the number in decimal text. The keys of users and a QWORD weren't checked. Only
+    # AsepValueUpdate has Data1, which isn't searched: "AsepValueUpdate | Data1 | target.registry.registry_value_data |
+    # additional.fields.Data1".
+    registry=RegistryFields(
+        key="target.registry.registry_key",
+        name="target.registry.registry_value_name",
+        data='additional.fields["RegStringValue"]',
+        numbers='additional.fields["RegNumericValue"]',
+        categories=_REGISTRY,
+        default_is_unnamed=True,
+    ),
+    # Checked on real process events, where SecOps adds it from VirusTotal. A loaded driver has a row in `stored`.
+    import_hash=VIRUSTOTAL_IMPORT_HASH_FIELD,
+    # Checked on real events: a path has the form \Device\HarddiskVolume3\..., without a drive letter, or for a network
+    # share \Device\Mup\<host>\<share>\....
+    device_paths=_in(
+        "Image",
+        "ParentImage",
+        "ParentProcessImage",
+        "GrandparentImage",
+        "SourceImage",
+        "SourceParentImage",
+        "TargetImage",
+        "ImageLoaded",
+        "TargetFilename",
+        "FileName",
+        "SourceFilename",
+    ),
+    # No row. Checked on real events: `principal.user.userid` has the name of the new process's user, without a domain.
+    # For the system account it is the name of the computer with a "$", and `principal.user.windows_sid` is S-1-5-18.
+    accounts=AccountFields(
+        name="principal.user.userid", sid="principal.user.windows_sid", categories=_in("process_creation")
+    ),
+)
 
 
 def _without_repeated_numbers(read: list[tuple[SigmaType, bool]], numbers_apart: bool) -> list[tuple[SigmaType, bool]]:
@@ -624,6 +957,41 @@ def _data_and_numbers(
     return SigmaDetection(parts, item.source, ConditionOR if any_value is not item.negated else ConditionAND)
 
 
+def _read_item(
+    item: SigmaDetectionItem, field: str, read: Callable[[SigmaType], list[SigmaType]]
+) -> SigmaDetection | None:
+    """Put a condition on a UDM field, with each of its values replaced by those that `read` gives, any of which is
+    enough. The item is changed in place, unless |all needs a group for a value that became several."""
+    any_value = item.value_linking is not ConditionAND
+    groups: list[list[SigmaType]] = []
+    seen: set[str] = set()
+    for value in item.value:
+        group = read(value)
+        # A list may have the same number in two forms.
+        if not any(_asks_if_set(each) for each in group):
+            text = "|".join(str(each) for each in group)
+            if text in seen:
+                continue
+            seen.add(text)
+        groups.append(group)
+    if any_value or all(len(group) == 1 for group in groups):
+        item.field = field
+        item.value = [value for group in groups for value in group]
+        item.original_value = item.value.copy()
+        return None
+    modifiers = [each for each in item.modifiers if each is not SigmaAllModifier]
+
+    def one(group: list[SigmaType]) -> SigmaDetection:
+        # auto_modifiers=False: the values already carry the item's modifiers, which mustn't be applied twice.
+        new = dataclasses.replace(
+            item, field=field, modifiers=modifiers, value=group, value_linking=ConditionOR, auto_modifiers=False
+        )
+        new.original_value = group.copy()
+        return SigmaDetection([new])
+
+    return SigmaDetection([one(group) for group in groups], item.source, ConditionOR if item.negated else ConditionAND)
+
+
 class EdrFieldMappingTransformation(FieldMappingTransformation):
     """Maps the fields that a product's parser stores elsewhere, refuses conditions on those in `refused`, and records
     which of the product's events a rule is about.
@@ -633,10 +1001,19 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
     own `event_types` says itself which events it is about, so nothing is recorded for it, and its category isn't
     refused. The fields that `|fieldref` refers to are treated as the fields of conditions are.
 
-    A field that is stored in either of two UDM fields is searched in both, and can't be compared with another field. In
-    a rule's `fields` it becomes both names, so a correlation rule that groups by it or counts its values is an error:
-    the correlation code finds two names where it needs one. The same is true of a registry path (`TargetObject` and
-    `NewName`), whose condition becomes one on both fields together (`registry.py`).
+    A field that is stored in either of two UDM fields, or in both, is searched in both, and can't be compared with
+    another field. In a rule's `fields` it becomes both names, so a correlation rule that groups by it or counts its
+    values is an error: the correlation code finds two names where it needs one. The same is true of a registry path
+    (`TargetObject` and `NewName`), whose condition becomes one on both fields together (`registry.py`). A field whose
+    values are read (`StoredField.read`) can't be compared with another one either, because they are stored in a form of
+    their own.
+
+    The values of a field in `device_paths` are translated first (`device_paths.py`), whether it has a row in `stored`
+    or not, and the condition then goes to the same UDM fields as any other on it. A value that is already translated
+    isn't changed.
+
+    The user of a new process (`User`, for a product with `accounts`) is looked for by name or by SID (`accounts.py`),
+    so it can't be compared with another field. In a rule's `fields` and in a correlation rule it is the name.
 
     A refused field that the rule only lists in its `fields` isn't an error. It stays as it is, and `secops_udm` maps it
     if it can, as it does with the refused fields of `sysmon.py` that have no UDM field there. The same happens to one
@@ -651,13 +1028,17 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
         self._refused: dict[str, str] = {}
         self._registry: RegistryFields | None = None
         self._paths: dict[str, tuple[str, str]] = {}
+        self._readers: dict[str, ValueReader] = {}
+        self._accounts: AccountFields | None = None
 
     def apply(self, rule: SigmaRule | SigmaCorrelationRule) -> None:
         # Only a SigmaRule gets here: IsEndpointRuleCondition is false for a correlation rule.
         self._category = (rule.logsource.category or "") if isinstance(rule, SigmaRule) else ""
         if isinstance(rule, SigmaRule) and own_event_types(rule) is None:
             self._choose_events(rule)
-        self.mapping = {
+        import_hash = self._product.import_hash
+        self.mapping = {} if import_hash is None else dict.fromkeys(_IMPORT_HASH_NAMES, import_hash)
+        self.mapping |= {
             row.sigma: row.udm if row.or_udm is None else [row.udm, row.or_udm]
             for row in self._product.stored
             if self._category in row.categories
@@ -668,6 +1049,18 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
             if self._category in row.categories
             for field in row.sigma
         }
+        self._readers = {
+            row.sigma: row.read
+            for row in self._product.stored
+            if self._category in row.categories and row.read is not None
+        }
+        accounts = self._product.accounts
+        self._accounts = accounts if accounts is not None and self._category in accounts.categories else None
+        if self._accounts is not None:
+            self.mapping["User"] = self._accounts.name
+        # The step for hash values in `secops_udm` sends the `IMPHASH=` values of `Hashes` to the same fields.
+        searched = self.mapping.get("imphash", IMPORT_HASH_FIELD)
+        record_import_hash_fields(rule, (searched,) if isinstance(searched, str) else tuple(searched))
         self._choose_registry_fields(rule)
         super().apply(rule)
 
@@ -678,9 +1071,14 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
         if self._registry is None:
             return
         new = (self._registry.key, self._registry.name)
-        old = (self._registry.old_key, self._registry.old_name)
         renames = isinstance(rule, SigmaRule) and is_registry_rename_rule(rule)
-        self._paths = {"TargetObject": old if renames else new, "NewName": new}
+        if self._registry.old_key is not None and self._registry.old_name is not None:
+            old = (self._registry.old_key, self._registry.old_name)
+            self._paths = {"TargetObject": old if renames else new, "NewName": new}
+        elif renames:
+            self._refused["TargetObject"] = _NO_RENAMES
+        else:
+            self._paths = {"TargetObject": new}
         self.mapping |= {field: list(path) for field, path in self._paths.items()}
         data, numbers = self._registry.data, self._registry.numbers
         self.mapping["Details"] = data if data == numbers else [data, numbers]
@@ -693,6 +1091,18 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
                     f"the events: {refused.reason}",
                     source=rule.source,
                 )
+        registry = self._product.registry
+        if (
+            registry is not None
+            and registry.old_key is None
+            and self._category in registry.categories
+            and is_registry_rename_rule(rule)
+        ):
+            raise SigmaFeatureNotSupportedByBackendError(
+                f"A rule about renamed registry keys can't be converted when {self._product.name} recorded the events: "
+                f"{_NO_RENAMES}",
+                source=rule.source,
+            )
         for row in self._product.events:
             if self._category in row.categories:
                 names = EventNames(self._product.event_name_field, row.names) if row.names else None
@@ -703,6 +1113,12 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
         self._check((detection_item.field, *referenced), detection_item)
         if referenced:
             self._check_comparison((detection_item.field, *referenced), detection_item)
+        if (translated := self._translate_paths(detection_item)) is not None:
+            return translated
+        return self._map(detection_item)
+
+    def _map(self, detection_item: SigmaDetectionItem) -> SigmaDetection | SigmaDetectionItem | None:
+        """Change a condition into one on the UDM field or fields that the product's parser stores the field in."""
         field = detection_item.field
         udm = self.mapping.get(field)
         if self._registry is not None and field is not None and (field in self._paths or field == "Details"):
@@ -710,10 +1126,48 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
             if field in self._paths:
                 return self._read_path(detection_item, field, *self._paths[field])
             return self._read_details(detection_item, self._registry)
+        if field == "User" and self._accounts is not None:
+            self._record_mapping(field, [self._accounts.name, self._accounts.sid])
+            new = read_user(detection_item, self._accounts, self._subject(field))
+            if new is None:
+                self.processing_item_applied(detection_item)
+            return new
         if isinstance(udm, list):
             self._record_mapping(field, udm)
             return _in_either_field(detection_item, udm)
+        if field is not None and isinstance(udm, str) and (read := self._readers.get(field)) is not None:
+            self._record_mapping(field, udm)
+            subject, source = self._subject(field), detection_item.source
+            new = _read_item(detection_item, udm, lambda value: read(value, subject, source))
+            if new is None:
+                self.processing_item_applied(detection_item)
+            return new
         return super().apply_detection_item(detection_item)
+
+    def _translate_paths(self, item: SigmaDetectionItem) -> SigmaDetection | None:
+        """Translate the drive letters and the network paths in the values of a file path, in place.
+
+        A list in which only some values have one becomes two conditions, so that the others stay one list. These are
+        returned, already mapped.
+        """
+        if item.field not in self._product.device_paths:
+            return None
+        reader = DevicePathReader(self._subject(item.field), item.source)
+        groups = reader.read(item.value, any_value=item.value_linking is not ConditionAND)
+        if groups is None:
+            return None
+        if len(groups) == 1:
+            [item.value] = groups
+            # What to_dict() saves, so that it raises an error for a DevicePath.
+            item.original_value = item.value.copy()
+            self.processing_item_applied(item)
+            return None
+        parts: list[SigmaDetectionItem | SigmaDetection] = []
+        for values in groups:
+            # auto_modifiers=False: the values already carry the item's modifiers, which mustn't be applied twice.
+            part = dataclasses.replace(item, value=values, auto_modifiers=False)
+            parts.append(self._map(part) or part)
+        return SigmaDetection(parts, item.source, ConditionAND if item.negated else ConditionOR)
 
     def _record_mapping(self, field: str | None, udm: str | list[str] | None) -> None:
         """As pySigma's own mapping does. Its strict_field_mapping_failure step refuses a field without this."""
@@ -776,11 +1230,28 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
                     "field to compare",
                     source=detection_item.source,
                 )
-            if isinstance(udm := self.mapping.get(field), list):
+            if field in self._readers:
                 raise SigmaFeatureNotSupportedByBackendError(
                     f"{field} can't be compared with another field in the category {self._category} when "
-                    f"{self._product.name} recorded the events: Google's parser stores it in {' or in '.join(udm)}, "
-                    "depending on the event, so there is no one field to compare",
+                    f"{self._product.name} recorded the events, because its values are converted for these events",
+                    source=detection_item.source,
+                )
+            if field == "User" and self._accounts is not None:
+                raise SigmaFeatureNotSupportedByBackendError(
+                    f"User can't be compared with another field in the category {self._category} when "
+                    f"{self._product.name} recorded the events, because they have the name of a user without a domain, "
+                    "and for a system account of Windows its ID",
+                    source=detection_item.source,
+                )
+            if isinstance(udm := self.mapping.get(field), list):
+                stored = (
+                    f"they can have it in {' and in '.join(udm)}"
+                    if field in _IMPORT_HASH_NAMES
+                    else f"Google's parser stores it in {' or in '.join(udm)}, depending on the event"
+                )
+                raise SigmaFeatureNotSupportedByBackendError(
+                    f"{field} can't be compared with another field in the category {self._category} when "
+                    f"{self._product.name} recorded the events: {stored}, so there is no one field to compare",
                     source=detection_item.source,
                 )
 
@@ -814,3 +1285,8 @@ def _edr_pipeline(product: EdrProduct, identifier: str) -> ProcessingPipeline:
 def secops_defender_pipeline() -> ProcessingPipeline:
     """The pipeline to add to `secops_udm_pipeline()` when Microsoft Defender for Endpoint recorded the events."""
     return _edr_pipeline(DEFENDER, "secops_defender_field_mappings")
+
+
+def secops_crowdstrike_pipeline() -> ProcessingPipeline:
+    """The pipeline to add to `secops_udm_pipeline()` when CrowdStrike Falcon recorded the events."""
+    return _edr_pipeline(CROWDSTRIKE, "secops_crowdstrike_field_mappings")

@@ -43,6 +43,7 @@ from sigma.exceptions import (
     SigmaRuleLocation,
     SigmaTransformationError,
 )
+from sigma.pipelines.secops.device_paths import DevicePath
 from sigma.pipelines.secops.exclusions import TableExclusion, handed_over
 from sigma.pipelines.secops.field_types import (
     EVENT_VARIABLE_PREFIX,
@@ -162,6 +163,10 @@ _LOOKUP_NAME = re.compile(r"(?P<table>[A-Za-z0-9_]+)(?:\.(?P<column>[A-Za-z0-9_]
 # - a value on the path of a registry key and value that a product stores in two fields (#215):
 #   SecOpsBackend._registry_condition, through _regex_body, between the fixed pattern text (FixedPattern) of a
 #   RegistryPath (sigma/pipelines/secops/registry.py), or through convert_value_re for a |re pattern;
+# - a value with a drive letter or the path of a network share, on a file path that a product's events have with the
+#   names of devices (#214):
+#   SecOpsBackend._device_path_condition, through _regex_body and _anchored, after the fixed pattern text (FixedPattern)
+#   of a DevicePath (sigma/pipelines/secops/device_paths.py);
 # - a |re pattern: SecOpsBackend.convert_value_re, which keeps each backslash pair as written,
 #   puts a backslash before a / or " that isn't already escaped, and adds a (?i) style prefix
 #   for the |i, |m and |s flags;
@@ -874,6 +879,9 @@ class SecOpsBackend(TextQueryBackend):
       pipeline decides what each looks for (web.py), and _url_condition writes it.
     - With an EDR pipeline, a registry path is written as one pattern for the key and the name of the value, joined with
       strings.concat (#215). registry.py decides what it looks for, and _registry_condition writes it.
+    - With the EDR pipeline of a product whose events have paths with the names of devices, one with a drive is written
+      as a pattern for the path on any volume, and one on a network share as a pattern for the form they have (#214).
+      device_paths.py decides what it looks for, and _device_path_condition writes it.
     - A correlation rule (#97) is converted to a YARA-L rule with a match: section (see convert_correlation_rule):
       every type but value_percentile (a temporal type only for the conditions _temporal_condition in
       correlation.py accepts). The backend doesn't write one as a UDM search, so the default format refuses it.
@@ -1950,12 +1958,12 @@ class SecOpsBackend(TextQueryBackend):
         a timestamp, bytes or a field of another such type goes to _refused_condition, which raises. A number or a
         comparison on a string field (or a grouped field whose members are all strings) goes to
         _number_on_string_field. For other fields: strings, numbers, regular expressions, comparisons, null and
-        exists become a _Comparison (so do a UrlPattern and a RegistryPath, patterns that the pipeline made), CIDR
-        values a _FunctionCall, and field references a _FieldComparison (_field_comparison). The other types keep
-        pySigma's writers, which return plain text or raise: a boolean raises SigmaFeatureNotSupportedByBackendError
-        (pySigma raises it since 2.4.1), because the backend defines no template for it, and a query expression returns
-        its text. An expansion never gets here: _field_written writes it as an OR of its values, each of which comes
-        back here.
+        exists become a _Comparison (so do a UrlPattern, a RegistryPath and a DevicePath, patterns that the pipeline
+        made), CIDR values a _FunctionCall, and field references a _FieldComparison (_field_comparison). The other types
+        keep pySigma's writers, which return plain text or raise: a boolean raises
+        SigmaFeatureNotSupportedByBackendError (pySigma raises it since 2.4.1), because the backend defines no template
+        for it, and a query expression returns its text. An expansion never gets here: _field_written writes it as an OR
+        of its values, each of which comes back here.
         """
         value = cond.value
         # A timestamp part is a SigmaNumber, including inside a comparison such as |hour|gt. Writing just its
@@ -1979,6 +1987,8 @@ class SecOpsBackend(TextQueryBackend):
             return self._url_condition(field, value, getattr(cond, "source", None))
         if isinstance(value, RegistryPath):
             return self._registry_condition(cond, value, state)
+        if isinstance(value, DevicePath):
+            return self._device_path_condition(field, value, getattr(cond, "source", None))
         if isinstance(value, (SigmaNumber, SigmaCompareExpression)) and (
             value_kind(strip_event_variable(cond.field), self.udm_schema) == "string"
         ):
@@ -2034,6 +2044,23 @@ class SecOpsBackend(TextQueryBackend):
         joined = f"({'|'.join(texts)})" if len(texts) > 1 else "".join(texts)
         literal = _regex_literal(value.before + joined + value.after, source)
         return _Comparison(field, "!=" if value.absent else "=", literal, value.nocase)
+
+    @staticmethod
+    def _device_path_condition(field: _Field, value: DevicePath, source: SigmaRuleLocation | None) -> _Comparison:
+        """Write a condition on a file path with a drive letter or of a network share, for a product whose events have
+        the names of devices instead (#214).
+
+        device_paths.py decides what to look for. Only what the rule has after the drive, or after the first backslash
+        of a network path, is a rule's text, and it is written by _regex_body, like any other value with wildcards.
+        """
+        alternatives: list[str] = []
+        for start, values in value.devices:
+            rests: list[str] = []
+            for rest in values:
+                pattern, _, trailing = _regex_body(rest)
+                rests.append(_anchored(pattern, True, trailing))
+            alternatives.append(start.text + (f"({'|'.join(rests)})" if len(rests) > 1 else "".join(rests)))
+        return _Comparison(field, "=", _regex_literal("|".join(alternatives), source), value.nocase)
 
     def _registry_condition(
         self, cond: ConditionFieldEqualsValueExpression, value: RegistryPath, state: ConversionState
@@ -2216,9 +2243,9 @@ class SecOpsBackend(TextQueryBackend):
         such as |all gives (convert_and_as_in is false), whose parts are all conditions on one and the same field with a
         string or a number as the value. Since 2.6.0 it also refuses a timestamp part, which is a number. Wildcards are
         allowed (in_expressions_allow_wildcards). So a list with null, a |re pattern, a |cidr value, an expansion or any
-        other type of value, such as a UrlPattern (web.py) or a RegistryPath (registry.py), is written as its separate
-        conditions, each through _field_written. So is a list with "*" alone, which is exists: true by then
-        (StarToExistsTransformation, #187).
+        other type of value, such as a UrlPattern (web.py), a RegistryPath (registry.py) or a DevicePath
+        (device_paths.py), is written as its separate conditions, each through _field_written. So is a list with "*"
+        alone, which is exists: true by then (StarToExistsTransformation, #187).
         On top of that, the same happens in these cases:
 
         - a value is a timestamp part, which _field_condition rejects;

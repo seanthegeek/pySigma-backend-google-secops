@@ -39,8 +39,8 @@ This gives `additional.fields["pod_name"] = /^kube-/ nocase`, with `$event1.` in
 
 Which key a value has depends on the parser, so the `secops_udm` pipeline maps a Sigma field to a map field only in
 rules that name Sysmon for Windows or some of the [products](products.md), such as Zeek. The
-[`secops_sysmon` pipeline](sysmon.md) has the same mappings for other rules, and [`secops_defender`](edr-pipelines.md)
-maps `IntegrityLevel` to a label for Microsoft Defender for Endpoint. Add the mappings for other logs in a
+[`secops_sysmon` pipeline](sysmon.md) has the same mappings for other rules, and the [EDR pipelines](edr-pipelines.md)
+map some fields, such as `IntegrityLevel`, to map fields. Add the mappings for other logs in a
 [pipeline of your own](custom-pipelines.md):
 
 ```yaml

@@ -14,7 +14,7 @@ The mappings follow that page, as last updated on 2026-12-21. They haven't been 
 Add `secops_sysmon` when Sysmon for Windows recorded your process, file, registry, network and similar events. A rule
 such as `category: process_creation` with `product: windows` doesn't say which program recorded the event, and other
 programs' events have these fields elsewhere. So don't add it when another program recorded them. For Microsoft Defender
-for Endpoint, add [`secops_defender`](edr-pipelines.md) instead, never both.
+for Endpoint or CrowdStrike Falcon, add their [EDR pipeline](edr-pipelines.md) instead, never both.
 
 ```bash
 sigma convert -t secops -p secops_sysmon -p secops_udm rule.yml
