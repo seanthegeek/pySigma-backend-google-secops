@@ -34,7 +34,11 @@ from sigma.pipelines.secops.edr import (
     _edr_pipeline,
 )
 from sigma.pipelines.secops.validators import is_valid_udm_field
-from sigma.processing.pipeline import ProcessingPipeline
+from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
+from sigma.processing.transformations import (
+    QueryExpressionPlaceholderTransformation,
+    ValueListPlaceholderTransformation,
+)
 from sigma.rule import SigmaRule
 from tests.correlation_helpers import CheckedBackend, collection, correlation, expected_rule, for_event
 from tests.query_oracle import Event, compile_query, sigma_matches
@@ -55,8 +59,10 @@ TARGET = "target.process.file.full_path"
 FILE = "target.file.full_path"
 FILE_NAMES = "target.file.names"
 VERSION = "target.process.file.exif_info"
+HASH_MEMBERS = UDM_SCHEMA["GroupedFields"]["hash"]
 LOGON = 'additional.fields["AuthenticationId"]'
 IMPORT_HASH = "target.process.file.pe_file.imphash"
+DRIVERS_IMPORT_HASH = "target.file.pe_file.imphash"
 SYSMON_IMPORT_HASH = "target.process.file.file_metadata.pe.import_hash"
 KEY = "target.registry.registry_key"
 NAME = "target.registry.registry_value_name"
@@ -143,11 +149,11 @@ STORED_ROWS: list[tuple[list[str], str, str]] = [
     (["create_remote_thread"], "SourceCommandLine", ACTING_COMMAND),
     (["create_remote_thread"], "SourceParentImage", ITS_PARENT),
     (["create_remote_thread"], "TargetParentProcessId", "target.process.parent_process.pid"),
-    (CATEGORIES, "imphash", IMPORT_HASH),
-    (CATEGORIES, "Imphash", IMPORT_HASH),
+    (_all_but("driver_load"), "imphash", IMPORT_HASH),
+    (_all_but("driver_load"), "Imphash", IMPORT_HASH),
 ]
 STORED = [(category, field, udm) for categories, field, udm in STORED_ROWS for category in categories]
-# Fields that the parser stores in either of two. The second may be one that can hold several values.
+# Fields that the events have in either of two, or in both. The second may be one that can hold several values.
 EITHER_ROWS: list[tuple[list[str], str, str, str]] = [
     (FILES, "TargetFilename", FILE, FILE_NAMES),
     (["file_access"], "FileName", FILE, FILE_NAMES),
@@ -159,6 +165,8 @@ EITHER_ROWS: list[tuple[list[str], str, str, str]] = [
         "principal.file.names",
     ),
     (["driver_load"], "ImageLoaded", ACTING, TARGET),
+    (["driver_load"], "imphash", IMPORT_HASH, DRIVERS_IMPORT_HASH),
+    (["driver_load"], "Imphash", IMPORT_HASH, DRIVERS_IMPORT_HASH),
     (["dns_query"], "QueryName", "network.dns.questions.name", "target.hostname"),
     (
         ["wmi_event"],
@@ -282,11 +290,13 @@ def test_random_conditions_on_a_file_path(output_format: str):
 @pytest.mark.parametrize("row", EITHER_ROWS, ids=lambda row: row[1])
 def test_a_field_in_either_of_two_cannot_be_compared(row: tuple[list[str], str, str, str]):
     [category, *_], field, one, other = row
+    stored = f"Google's parser stores it in {one} or in {other}, depending on the event"
+    if field in ("imphash", "Imphash"):
+        stored = f"they can have it in {one} and in {other}"
     for selection in ({f"{field}|fieldref": "principal.hostname"}, {"principal.hostname|fieldref": field}):
         assert _error(_rule(category, selection)) == (
             f"{field} can't be compared with another field in the category {category} when CrowdStrike Falcon recorded "
-            f"the events: Google's parser stores it in {one} or in {other}, depending on the event, so there is no one "
-            "field to compare"
+            f"the events: {stored}, so there is no one field to compare"
         )
 
 
@@ -294,7 +304,13 @@ def test_the_stored_table():
     rows = [(category, row) for row in CROWDSTRIKE.stored for category in row.categories]
     in_code = [(category, row.sigma, row.udm) for category, row in rows if row.or_udm is None]
     assert CROWDSTRIKE.import_hash is not None
-    hashes = [(category, field, CROWDSTRIKE.import_hash) for category in CATEGORIES for field in ("imphash", "Imphash")]
+    in_either = {(category, row.sigma) for category, row in rows if row.or_udm}
+    hashes = [
+        (category, field, CROWDSTRIKE.import_hash)
+        for category in CATEGORIES
+        for field in ("imphash", "Imphash")
+        if (category, field) not in in_either
+    ]
     assert sorted([*in_code, *hashes]) == sorted(STORED)
     assert sorted((category, row.sigma, row.udm, row.or_udm) for category, row in rows if row.or_udm) == sorted(EITHER)
     for _, _, *udm in [*STORED, *EITHER]:
@@ -586,7 +602,8 @@ def test_the_import_hash_field_of_an_earlier_pipeline_does_not_stay():
 
 def test_a_rule_file_cannot_choose_the_import_hash_field():
     """pySigma puts every unknown key of a rule file into custom_attributes."""
-    rule = _rule("process_creation", {"Hashes": "IMPHASH=aa"}) | {"_secops_import_hash_field": "principal.hostname"}
+    rule = _rule("process_creation", {"Hashes": "IMPHASH=aa"})
+    rule |= {"_secops_import_hash_fields": ["principal.hostname"]}
     assert _convert(rule) == f'{IMPORT_HASH} = "aa" nocase'
     assert _convert(rule, pipeline=_udm()) == f'{SYSMON_IMPORT_HASH} = "aa" nocase'
 
@@ -600,6 +617,260 @@ def test_one_backend_with_rules_of_both_kinds():
     assert SecOpsBackend(_both()).convert(rules) == [
         f'{field} = "aa" nocase' for field in (IMPORT_HASH, SYSMON_IMPORT_HASH, IMPORT_HASH)
     ]
+
+
+# In a driver_load rule an import hash is searched in both fields.
+IN_PROCESS, IN_FILE = "{e}" + IMPORT_HASH, "{e}" + DRIVERS_IMPORT_HASH
+MD5_MEMBERS = ["about.file.md5", "principal.process.file.md5", "target.file.md5", "target.process.file.md5"]
+
+
+def _md5(text: str, output_format: str) -> str:
+    """A positive condition on an MD5 digest. A YARA-L rule has no grouped field, and about can hold several values."""
+    if output_format == "default":
+        return f"hash = {text} nocase"
+    first, *others = MD5_MEMBERS
+    parts = [f"{{any}}{{e}}{first} = {text} nocase", *(f"{{e}}{member} = {text} nocase" for member in others)]
+    return f"({' OR '.join(parts)})"
+
+
+def _not_md5(text: str) -> str:
+    first, *others = MD5_MEMBERS
+    return " AND ".join(
+        [f"all {{e}}{first} != {text} nocase", *(f"{{e}}{member} != {text} nocase" for member in others)]
+    )
+
+
+EITHER_AA = f'({IN_PROCESS} = "aa" nocase OR {IN_FILE} = "aa" nocase)'
+NEITHER_AA = f'{IN_PROCESS} != "aa" nocase AND {IN_FILE} != "aa" nocase'
+NEITHER_SET = f'{IN_PROCESS} = "" AND {IN_FILE} = ""'
+# {md5 ...} stands for _md5 and {not md5 ...} for _not_md5. {(} and {)} are parentheses that only a YARA-L rule has.
+DRIVER_HASHES: dict[str, tuple[dict[str, Any], str, str]] = {
+    "imphash": ({"imphash": "aa"}, "sel", EITHER_AA),
+    "Imphash with a prefix": ({"Imphash": "IMPHASH=aa"}, "sel", EITHER_AA),
+    "imphash with the other prefix": ({"imphash": "IMPHASH|aa"}, "sel", EITHER_AA),
+    "imphash re": ({"imphash|re": "a+"}, "sel", f"({IN_PROCESS} = /a+/ OR {IN_FILE} = /a+/)"),
+    "imphash null": ({"imphash": None}, "sel", NEITHER_SET),
+    "imphash exists": ({"imphash|exists": True}, "sel", f'({IN_PROCESS} != "" OR {IN_FILE} != "")'),
+    "imphash does not exist": ({"Imphash|exists": False}, "sel", NEITHER_SET),
+    "imphash or null": (
+        {"imphash": ["IMPHASH=aa", None]},
+        "sel",
+        f'({IN_PROCESS} = "aa" nocase OR {IN_FILE} = "aa" nocase OR ({NEITHER_SET}))',
+    ),
+    "imphash contains all": (
+        {"imphash|contains|all": ["aa", "bb"]},
+        "sel",
+        f"({IN_PROCESS} = /aa/ nocase OR {IN_FILE} = /aa/ nocase)"
+        f" AND ({IN_PROCESS} = /bb/ nocase OR {IN_FILE} = /bb/ nocase)",
+    ),
+    "hashes": ({"Hashes": "IMPHASH=aa"}, "sel", EITHER_AA),
+    "not hashes": ({"Hashes": "IMPHASH=aa"}, "not sel", NEITHER_AA),
+    "hashes neq": ({"Hashes|neq": "IMPHASH=aa"}, "sel", NEITHER_AA),
+    "not hashes neq": ({"Hashes|neq": "IMPHASH=aa"}, "not sel", "{(}" + EITHER_AA[1:-1] + "{)}"),
+    "hashes contains": (
+        {"Hashes|contains": ["IMPHASH=aa", "IMPHASH=bb"]},
+        "sel",
+        f"({IN_PROCESS} = /aa|bb/ nocase OR {IN_FILE} = /aa|bb/ nocase)",
+    ),
+    "hashes wildcard": (
+        {"Hashes": "*IMPHASH=a?*b"},
+        "sel",
+        f"({IN_PROCESS} = /a..*b$/ nocase OR {IN_FILE} = /a..*b$/ nocase)",
+    ),
+    "hashes cased": ({"Hashes|cased": "IMPHASH=aA"}, "sel", f'({IN_PROCESS} = "aA" OR {IN_FILE} = "aA")'),
+    "hashes contains all": (
+        {"Hashes|contains|all": ["IMPHASH=aa", "IMPHASH=bb"]},
+        "sel",
+        f"({IN_PROCESS} = /aa/ nocase OR {IN_FILE} = /aa/ nocase)"
+        f" AND ({IN_PROCESS} = /bb/ nocase OR {IN_FILE} = /bb/ nocase)",
+    ),
+    "mixed": (
+        {"Hashes": ["IMPHASH=aa", "MD5=bb"]},
+        "sel",
+        f'({{md5 "bb"}} OR {IN_PROCESS} = "aa" nocase OR {IN_FILE} = "aa" nocase)',
+    ),
+    "not mixed": ({"Hashes": ["MD5=bb", "IMPHASH=aa"]}, "not sel", f'{{not md5 "bb"}} AND {NEITHER_AA}'),
+    "mixed neq": ({"Hashes|neq": ["MD5=bb", "IMPHASH=aa"]}, "sel", f'{{not md5 "bb"}} AND {NEITHER_AA}'),
+    "mixed all": (
+        {"Hashes|contains|all": ["MD5=bb", "IMPHASH=aa"]},
+        "sel",
+        f"{{md5 /bb/}} AND ({IN_PROCESS} = /aa/ nocase OR {IN_FILE} = /aa/ nocase)",
+    ),
+    "mixed all with two": (
+        {"Hashes|contains|all": ["MD5=bb", "IMPHASH=aa", "IMPHASH=cc"]},
+        "sel",
+        f"{{md5 /bb/}} AND ({IN_PROCESS} = /aa/ nocase OR {IN_FILE} = /aa/ nocase)"
+        f" AND ({IN_PROCESS} = /cc/ nocase OR {IN_FILE} = /cc/ nocase)",
+    ),
+    "mixed next to another condition": (
+        {"Hashes": ["MD5=bb", "IMPHASH=aa"], "principal.hostname": "h"},
+        "sel",
+        f'({{md5 "bb"}} OR {IN_PROCESS} = "aa" nocase OR {IN_FILE} = "aa" nocase)'
+        ' AND {e}principal.hostname = "h" nocase',
+    ),
+    "not next to another condition": (
+        {"Hashes": "IMPHASH=aa", "principal.hostname": "h"},
+        "not sel",
+        f'{{(}}({NEITHER_AA}) OR ({{e}}principal.hostname != "h" nocase){{)}}',
+    ),
+    "only other hashes": ({"Hashes": "MD5=bb"}, "sel", '{md5 "bb"}'),
+    # A rule that names a UDM field asks about that one only.
+    "a direct condition": ({IMPORT_HASH: "IMPHASH=aa"}, "sel", f'{IN_PROCESS} = "aa" nocase'),
+    "a direct condition on the other": ({DRIVERS_IMPORT_HASH: "IMPHASH=aa"}, "sel", f'{IN_FILE} = "aa" nocase'),
+}
+
+
+@FORMATS
+@pytest.mark.parametrize("case", DRIVER_HASHES)
+def test_import_hashes_of_a_driver(case: str, output_format: str):
+    selection, condition, query = DRIVER_HASHES[case]
+    query = re.sub(r"\{md5 (.+?)\}", lambda found: _md5(found[1], output_format), query)
+    query = re.sub(r"\{not md5 (.+?)\}", lambda found: _not_md5(found[1]), query)
+    for mark, parenthesis in (("{(}", "("), ("{)}", ")")):
+        query = query.replace(mark, parenthesis if output_format == "yara_l" else "")
+    rule = _rule("driver_load", selection, condition)
+    expected = _expected(query, output_format)
+    assert _convert(rule, output_format) == expected
+    # Running both pipelines twice changes nothing.
+    assert _convert(rule, output_format, _both() + _both()) == expected
+    # A rule's own event types don't change the fields.
+    assert _convert(rule | {"event_types": "PROCESS_MODULE_LOAD"}, output_format) == expected
+
+
+@FORMATS
+@pytest.mark.parametrize("field", ["Hashes", "imphash"])
+def test_a_placeholder_for_the_import_hash_of_a_driver(field: str, output_format: str):
+    rule = _rule("driver_load", {f"{field}|expand": "IMPHASH=%known%"}, "not sel")
+    lookup = QueryExpressionPlaceholderTransformation(expression="{field} in %{id}", mapping={"known": "known.text"})
+    fill_in = ValueListPlaceholderTransformation()
+    filled = ProcessingPipeline(items=[ProcessingItem(fill_in)], vars={"known": ["aa"]})
+    for pipeline in (filled + _both(), _both() + filled):
+        assert _convert(rule, output_format, pipeline) == _expected(NEITHER_AA, output_format)
+    looked_up = _convert(rule, output_format, _both() + ProcessingPipeline(items=[ProcessingItem(lookup)]))
+    assert looked_up == _expected(
+        f"(NOT {IN_PROCESS} in %known.text) AND (NOT {IN_FILE} in %known.text)", output_format
+    )
+
+
+@FORMATS
+def test_random_import_hashes_of_a_driver(output_format: str):
+    """The query finds an event exactly when the rule matches it, whichever of the two fields has the import hash."""
+    rng = random.Random(214)
+    members = {name: [] if name.startswith("about.") else "" for name in HASH_MEMBERS}
+    # A digest of one algorithm is never a part of one of another.
+    digests = {"MD5": ["a1", "a2"], "SHA1": ["b1", "b2"], "IMPHASH": ["c1", "c2", "C1"]}
+    seen: Counter[tuple[bool, str]] = Counter()
+    for _ in range(400):
+        kind = rng.choice(["", "", "|contains", "|cased", "|startswith"])
+        algorithms = rng.choice([["IMPHASH"], ["IMPHASH", "MD5"], ["IMPHASH", "MD5", "SHA1"]])
+        values: list[str | None] = []
+        for _ in range(rng.randint(1, 4)):
+            algorithm = rng.choice(algorithms)
+            digest = rng.choice(digests[algorithm])
+            values.append(
+                f"{algorithm}={digest[: rng.choice([1, 2])] if kind in ('|contains', '|startswith') else digest}"
+            )
+        linking = rng.choice(["", "|all"]) if len(values) > 1 else ""
+        selection: dict[str, Any] = {f"Hashes{kind}{linking}{rng.choice(['', '|neq'])}": values}
+        if rng.random() < 0.4:
+            more = [rng.choice(["c1", "c2", "c*", None]) for _ in range(rng.randint(1, 2))]
+            all_of = "|all" if len(more) > 1 and rng.random() < 0.5 else ""
+            selection[f"{rng.choice(['imphash', 'Imphash'])}{all_of}{rng.choice(['', '|neq'])}"] = more
+        if rng.random() < 0.4:
+            selection["principal.hostname"] = "h"
+        rule = _rule("driver_load", selection, rng.choice(["sel", "not sel"]))
+        query = _convert(rule, output_format)
+        if output_format == "yara_l":
+            query = query.split("\n  events:\n    ")[1].split("\n\n  condition:")[0]
+        finds = compile_query(query)
+        [parsed] = SigmaCollection.from_dicts([rule]).rules
+        assert isinstance(parsed, SigmaRule)
+        tree = parsed.detection.parsed_condition[0].parsed
+        for md5, sha1, import_hash, host in product(["a1", "a2"], ["b1", ""], ["c1", "c2", "C1", ""], ["h", "x"]):
+            logged = {"MD5": md5, "SHA1": sha1, "IMPHASH": import_hash}
+            sigma_event: Event = {
+                "Hashes": [f"{name}={digest}" for name, digest in logged.items() if digest],
+                "imphash": import_hash,
+                "Imphash": import_hash,
+                "principal.hostname": host,
+            }
+            expected = sigma_matches(tree, sigma_event)
+            for where in ("first", "second", "both"):
+                event: Event = members | {
+                    "target.process.file.md5": md5,
+                    "target.file.sha1": sha1,
+                    # What a search for the grouped field looks at.
+                    "hash": [digest for digest in (md5, sha1) if digest],
+                    IMPORT_HASH: import_hash if where != "second" else "",
+                    DRIVERS_IMPORT_HASH: import_hash if where != "first" else "",
+                    "principal.hostname": host,
+                }
+                assert finds(event) is expected, (rule["detection"], event, query)
+                seen[expected, where] += 1
+    assert len(seen) == 6 and min(seen.values()) > 1000, seen
+
+
+def test_the_error_about_the_import_hashes_of_a_driver_names_both_fields():
+    assert _error(_rule("driver_load", {"Hashes": "FOO=aa"})) == (
+        "The hash value 'FOO=aa' names the algorithm 'FOO', which the SecOps backend can't search for: UDM keeps MD5, "
+        f"SHA1 and SHA256 digests in the hash fields and the import hash (IMPHASH) in {IMPORT_HASH} and in "
+        f"{DRIVERS_IMPORT_HASH}"
+    )
+
+
+@FORMATS
+@pytest.mark.parametrize("other", [secops_sysmon_pipeline, secops_defender_pipeline, None])
+def test_other_pipelines_search_one_field_for_the_import_hash_of_a_driver(other: Any, output_format: str):
+    pipeline = other() + _udm() if other else _udm()
+    assert _convert(_rule("driver_load", {"Hashes": "IMPHASH=aa"}), output_format, pipeline) == _expected(
+        f'{{e}}{SYSMON_IMPORT_HASH} = "aa" nocase', output_format
+    )
+    # The driver's field is an ordinary one there, so nothing is read or refused.
+    direct = _rule("driver_load", {DRIVERS_IMPORT_HASH: "FOO=aa"})
+    assert _convert(direct, output_format, pipeline) == _expected(f'{IN_FILE} = "FOO=aa" nocase', output_format)
+
+
+def test_the_import_hash_of_a_driver_in_a_rules_fields():
+    rule: dict[str, Any] = _rule("driver_load", HOST) | {"fields": ["Imphash", "Hashes"]}
+    rules = SigmaCollection.from_dicts([rule])
+    SecOpsBackend(_both()).convert(rules)
+    [converted] = rules.rules
+    assert isinstance(converted, SigmaRule)
+    assert converted.fields == [IMPORT_HASH, DRIVERS_IMPORT_HASH, "hash"]
+
+
+@FORMATS
+@pytest.mark.parametrize(
+    ("selection", "saved"),
+    [
+        ({"Hashes": "IMPHASH=aa"}, [{IMPORT_HASH: "aa"}, {DRIVERS_IMPORT_HASH: "aa"}]),
+        (
+            {"Hashes|contains": ["MD5=bb", "IMPHASH=aa"]},
+            [{"hash|contains": "*MD5=bb*"}, {f"{IMPORT_HASH}|contains": "*aa*"}]
+            + [{f"{DRIVERS_IMPORT_HASH}|contains": "*aa*"}],
+        ),
+        (
+            {"Hashes|neq": ["MD5=bb", "IMPHASH=aa"]},
+            {"hash|neq": "MD5=bb", f"{IMPORT_HASH}|neq": "aa", f"{DRIVERS_IMPORT_HASH}|neq": "aa"},
+        ),
+        ({"Hashes|contains|all": ["MD5=bb", "IMPHASH=aa"]}, None),
+        ({"Hashes": "IMPHASH=aa", "principal.hostname": "h"}, None),
+    ],
+    ids=["import hash", "mixed", "mixed neq", "mixed all", "next to another"],
+)
+def test_a_saved_rule_about_the_import_hash_of_a_driver(selection: dict[str, Any], saved: Any, output_format: str):
+    rule = _rule("driver_load", selection)
+    rules = SigmaCollection.from_dicts([rule])
+    SecOpsBackend(_both()).convert(rules)
+    [converted] = rules.rules
+    assert isinstance(converted, SigmaRule)
+    if saved is None:
+        with pytest.raises(SigmaValueError):
+            converted.to_dict()
+        return
+    saved_rule = converted.to_dict()
+    assert saved_rule["detection"]["sel"] == ([saved] if isinstance(saved, dict) else saved)
+    assert _convert(saved_rule, output_format) == _convert(rule, output_format)
 
 
 # --- Registry rules -------------------------------------------------------------------------------------------------
@@ -1034,6 +1305,7 @@ detection:
   sel: {Hashes: 'IMPHASH=aa'}
   condition: sel
 """
+DRIVER = f'($event1.{IMPORT_HASH} = "aa" nocase OR $event1.{DRIVERS_IMPORT_HASH} = "aa" nocase)'
 WRITTEN = rf"($event1.{FILE} = /\.dll$/ nocase OR any $event1.{FILE_NAMES} = /\.dll$/ nocase)"
 
 
@@ -1051,7 +1323,7 @@ def test_a_temporal_correlation_rule(prepend_metadata: bool):
     )
     assert CheckedBackend(_both(prepend_metadata)).convert(rules, "yara_l") == [
         expected_rule(
-            [*written, WRITTEN, group, *for_event(2, *driver, f'$event1.{IMPORT_HASH} = "aa" nocase', group)],
+            [*written, WRITTEN, group, *for_event(2, *driver, DRIVER, group)],
             "$event1 and $event2",
             match="$group_principal_hostname over 5m",
         )
@@ -1074,6 +1346,26 @@ def test_a_correlation_rule_cannot_use_a_file_path(rule: str, described: str):
         CheckedBackend(_both()).convert(collection(WRITTEN_RULE, rule), "yara_l")
     assert str(error.value) == (
         f"{described} (in the rule 'written') maps to several fields ({FILE}, {FILE_NAMES}), and only one can be used"
+    )
+
+
+@pytest.mark.parametrize(
+    ("rule", "described"),
+    [
+        (correlation(rules="[driver]", group_by="[imphash]"), "The group-by field 'imphash'"),
+        (
+            correlation("value_count", "[driver]", "[principal.hostname]", condition="{field: Imphash, gte: 2}"),
+            "The condition's field 'Imphash'",
+        ),
+    ],
+    ids=["group-by", "field"],
+)
+def test_a_correlation_rule_cannot_use_the_import_hash_of_a_driver(rule: str, described: str):
+    with pytest.raises(SigmaFeatureNotSupportedByBackendError) as error:
+        CheckedBackend(_both()).convert(collection(DRIVER_RULE, rule), "yara_l")
+    assert str(error.value) == (
+        f"{described} (in the rule 'driver') maps to several fields ({IMPORT_HASH}, {DRIVERS_IMPORT_HASH}), and only "
+        "one can be used"
     )
 
 

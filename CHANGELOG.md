@@ -944,8 +944,9 @@ by AttackIQ as `pysigma-backend-secops`.
   the parser stores elsewhere, converts registry paths and data, and refuses the fields and categories for which it has
   no confirmed field or event, such as `ParentUser`, `QueryStatus` and rules in the category `pipe_created`. `LogonId`
   is converted to the forms that the events can have, such as `SYSTEM` or `999` for `0x3e7`. Import hashes are searched
-  in `target.process.file.pe_file.imphash`. The pipeline searches the event types of Falcon's events or, where the type
-  changes or isn't known, Falcon's own names for them, such as `metadata.product_event_type = "DriverLoad"`. The paths
+  in `target.process.file.pe_file.imphash`, and in `driver_load` rules also in
+  `target.file.pe_file.imphash`. The pipeline searches the event types of Falcon's events or, where the type changes or
+  isn't known, Falcon's own names for them, such as `metadata.product_event_type = "DriverLoad"`. The paths
   in the events have the name of a device in place of a drive letter, so in fields that hold a file path, such as
   `Image`, `C:\Windows\` is searched as `\Device\HarddiskVolume`, a number and `\Windows\`, whatever the letter, and
   `\\server\share\` as `\Device\Mup\server\share\`. `|re` patterns with a drive or a network path are refused there. In

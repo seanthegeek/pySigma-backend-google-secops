@@ -27,6 +27,7 @@ from sigma.types import (
     SigmaExists,
     SigmaExpansion,
     SigmaFieldReference,
+    SigmaNull,
     SigmaNumber,
     SigmaRegularExpression,
     SigmaString,
@@ -51,7 +52,7 @@ from .hashes import (
     IMPORT_HASH_FIELD,
     KNOWN_ALGORITHMS,
     hash_algorithm,
-    import_hash_field_of,
+    import_hash_fields_of,
     with_hash_algorithm,
 )
 from .mappings import (
@@ -183,7 +184,7 @@ def _is_sha512_length(parts: list) -> bool:
 
 
 def _stripped_hash_value(
-    value: SigmaString, source: SigmaRuleLocation | None, held_in: str | None, import_hash_field: str
+    value: SigmaString, source: SigmaRuleLocation | None, held_in: str | None, import_hash_fields: tuple[str, ...]
 ) -> SigmaString:
     """value without its algorithm prefix, with the algorithm recorded on it; value itself when it has no prefix.
 
@@ -208,7 +209,7 @@ def _stripped_hash_value(
 
     held_in is the value's field when that holds only import hashes, and None for the hash field. In such a field a
     prefix that names MD5, SHA1, SHA256 or SHA512 raises too, because that digest is never kept there.
-    import_hash_field is where the rule's import hashes go, for the error message.
+    import_hash_fields is where the rule's import hashes go, for the error message.
     """
     parts = list(value.s)
     lead = 0
@@ -241,7 +242,7 @@ def _stripped_hash_value(
                 raise SigmaFeatureNotSupportedByBackendError(
                     f"The hash value {_shown(str(value))} names the algorithm {_shown(match[1])}, which the SecOps "
                     "backend can't search for: UDM keeps MD5, SHA1 and SHA256 digests in the hash fields and the "
-                    f"import hash (IMPHASH) in {import_hash_field}",
+                    f"import hash (IMPHASH) in {' and in '.join(import_hash_fields)}",
                     source=source,
                 )
             algorithm = name
@@ -320,6 +321,67 @@ def _without_empty_text(value: SigmaType) -> SigmaType:
         expansion.values = values
         return expansion
     return value
+
+
+def _asks_if_unset(value: SigmaType) -> bool:
+    """Whether a value matches only a field that isn't set: null, an empty string or |exists: false."""
+    if isinstance(value, SigmaExpansion):
+        return all(_asks_if_unset(each) for each in value.values)
+    value = _without_empty_text(value)
+    return (
+        isinstance(value, SigmaNull)
+        or (isinstance(value, SigmaString) and not value.s)
+        or (isinstance(value, SigmaExists) and not value.exists)
+    )
+
+
+def _in_either_field(item: SigmaDetectionItem, fields: Iterable[str]) -> SigmaDetection:
+    """The conditions on several UDM fields that mean the same as an item on a field that is stored in any of them.
+
+    A value matches when it matches in any of the fields, but the field isn't set only when none of them is. pySigma's
+    own mapping to several fields joins such a condition with OR, which is wrong for that (since 2.6.0 it joins only
+    those of a `|neq` item with AND).
+
+    Each UDM field gets one item with all the values that can be in one list without changing the meaning: in a plain
+    list the ordinary values, and with |all those that ask whether the field isn't set. Each other value becomes a group
+    with one item for each UDM field. A negated item (|neq) is the opposite of the whole: each new item is negated, and
+    AND and OR change places between them, as in `_split_user` (sysmon.py).
+
+    A |re pattern that also matches the empty string finds every event in which one of the fields is empty. No SigmaHQ
+    rule has one on such a field.
+    """
+    values: list[SigmaType] = item.value or [SigmaNull()]
+    # What to_dict() saves. A step of the user's that added or removed values without changing original_value leaves no
+    # way to tell which value each came from, and then the rule can't be saved.
+    originals = item.original_value if item.value else values
+    if originals is not None and len(originals) != len(values):
+        originals = None
+    any_value = item.value_linking is not ConditionAND
+
+    def on(field: str, positions: list[int]) -> SigmaDetectionItem:
+        modifiers = [each for each in item.modifiers if len(positions) > 1 or each is not SigmaAllModifier]
+        # auto_modifiers=False: the values already carry the item's modifiers, which mustn't be applied twice.
+        new = dataclasses.replace(
+            item, field=field, modifiers=modifiers, value=[values[at] for at in positions], auto_modifiers=False
+        )
+        new.original_value = None if originals is None else [originals[at] for at in positions]
+        return new
+
+    def joined(parts: list[SigmaDetectionItem | SigmaDetection], any_of: bool) -> SigmaDetection:
+        return SigmaDetection(parts, item.source, ConditionOR if any_of is not item.negated else ConditionAND)
+
+    in_one_list: list[int] = []
+    apart: list[int] = []
+    for at, value in enumerate(values):
+        (in_one_list if _asks_if_unset(value) is not any_value else apart).append(at)
+    parts: list[SigmaDetectionItem | SigmaDetection] = [on(field, in_one_list) for field in fields if in_one_list]
+    groups = [joined([on(field, [at]) for field in fields], not any_value) for at in apart]
+    if not groups:
+        return joined(parts, any_value)
+    if not parts and len(groups) == 1:
+        return groups[0]
+    # pySigma can't save a detection that holds both items and groups, so each item is a group too.
+    return joined([*(SigmaDetection([part]) for part in parts), *groups], any_value)
 
 
 @dataclass
@@ -448,19 +510,21 @@ class RemoveHashAlgoFromValueTransformation(DetectionItemTransformation):
     raises SigmaFeatureNotSupportedByBackendError, and the item keeps its field.
 
     The pipeline of an endpoint product can record another field for the import hashes of a rule (edr.py and
-    import_hash_field_of in hashes.py, #214). Everything above is then true of that field too, and it gets the import
-    hashes in place of IMPORT_HASH_FIELD. Without such a record a condition on that field is left as it is.
+    import_hash_fields_of in hashes.py, #214). Everything above is then true of that field too, and it gets the import
+    hashes in place of IMPORT_HASH_FIELD. Without such a record a condition on that field is left as it is. When two
+    fields are recorded, the condition on the import hashes searches both, as _in_either_field writes it, also where
+    it is one part of a split item.
 
     to_dict() saves a value with a recorded MD5, SHA1 or SHA256 as ALGO=value (_saved_hash_value), so converting the
     saved rule records the algorithm again (#191).
     """
 
     def apply(self, rule: SigmaRule | SigmaCorrelationRule) -> None:
-        self._import_hash_field = import_hash_field_of(rule)
+        self._import_hash_fields = import_hash_fields_of(rule)
         super().apply(rule)
 
     def apply_detection_item(self, detection_item: SigmaDetectionItem) -> SigmaDetection | None:
-        import_hash_fields = (IMPORT_HASH_FIELD, self._import_hash_field)
+        import_hash_fields = (IMPORT_HASH_FIELD, *self._import_hash_fields)
         if detection_item.field not in ("hash", *import_hash_fields):
             return None
         held_in = detection_item.field if detection_item.field in import_hash_fields else None
@@ -468,31 +532,36 @@ class RemoveHashAlgoFromValueTransformation(DetectionItemTransformation):
         modified = False
         for value in detection_item.value:
             if isinstance(value, SigmaString):
-                stripped = _stripped_hash_value(value, detection_item.source, held_in, self._import_hash_field)
+                stripped = _stripped_hash_value(value, detection_item.source, held_in, self._import_hash_fields)
                 modified = modified or stripped is not value
                 values.append(stripped)
             else:
                 values.append(value)
         if not modified:
             return None
+        import_hash_field, *more_import_hash_fields = self._import_hash_fields
         imphashes = [value for value in values if hash_algorithm(value) == IMPHASH]
         others = [value for value in values if hash_algorithm(value) != IMPHASH]
-        if imphashes and others and held_in is None:
+        if imphashes and held_in is None and (others or more_import_hash_fields):
             linking = detection_item.value_linking
             if detection_item.negated:
                 linking = ConditionOR if linking is ConditionAND else ConditionAND
-            split = SigmaDetection(
-                [
-                    self._item_with(detection_item, detection_item.field, others),
-                    self._item_with(detection_item, self._import_hash_field, imphashes),
-                ],
-                item_linking=linking,
-            )
-            return split
+            searched = self._item_with(detection_item, import_hash_field, imphashes)
+            parts: list[SigmaDetectionItem | SigmaDetection] = [searched]
+            if more_import_hash_fields:
+                in_either = _in_either_field(searched, self._import_hash_fields)
+                if not others:
+                    return in_either
+                # Parts that are joined in the same way need no group of their own.
+                parts = in_either.detection_items if in_either.item_linking is linking else [in_either]
+            rest = self._item_with(detection_item, detection_item.field, others)
+            # pySigma can't save a detection that holds both items and groups, so next to a group the rest is one too.
+            has_group = any(isinstance(part, SigmaDetection) for part in parts)
+            return SigmaDetection([SigmaDetection([rest]) if has_group else rest, *parts], item_linking=linking)
         # Changed in place rather than returned, so pySigma keeps to_plain() working for the item; original_value,
         # which to_plain() reads, holds the same values, but with the algorithm prefix a saved rule needs.
         if imphashes and held_in is None:
-            detection_item.field = self._import_hash_field
+            detection_item.field = import_hash_field
         detection_item.value = values
         detection_item.original_value = [_saved_hash_value(value) for value in values]
         self.processing_item_applied(detection_item)

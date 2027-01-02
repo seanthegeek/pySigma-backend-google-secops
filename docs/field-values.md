@@ -346,7 +346,8 @@ field mapped to the grouped field `hash` (`Hashes`, `md5`, `sha1`, `sha256`, and
   one of those four, with `=` or `|`, is an error, because the field holds only import hashes, and so is any other
   `ALGO=` prefix, as on `Hashes`.
 - With the [`secops_crowdstrike`](edr-pipelines.md#falcon-fields-stored-elsewhere) pipeline, an import hash goes to
-  `target.process.file.pe_file.imphash` instead, and everything else is the same.
+  `target.process.file.pe_file.imphash` instead, and in a `driver_load` rule to that field and
+  `target.file.pe_file.imphash`, joined with `OR` (negated, with `AND`). Everything else is the same.
 - A regular expression (`|re`), a number, `null` and `|exists` are left as they are, and so are the values of
   `|windash` and `|base64offset`, which keep their prefix: `Hashes|windash: 'MD5=-abc'` is compared with
   `"MD5=-abc"`, and `|base64offset` encodes the prefix with the rest. None of these is checked for SHA-512.

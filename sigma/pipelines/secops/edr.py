@@ -8,15 +8,15 @@ use, with the reason, the fields of registry events, the UDM event types of the 
 which it has no event, or none that is confirmed. One step (`EdrFieldMappingTransformation`) does the work for every
 table.
 
-A parser may store one field in either of two UDM fields, depending on the event. A condition on such a field searches
-both (`StoredField.or_udm`). The path in a registry event is in two fields at once, the key and the name of the value,
-and a condition on it searches both as one text (`RegistryFields`). `registry.py` says what such a condition looks for,
-and what one on the data of a registry value does. The stored events can also have a value in another form than Sigma
-rules do (`StoredField.read`), or import hashes in a field of the product's own (`EdrProduct.import_hash`). For a
-product whose stored events have file paths with the names of devices, `EdrProduct.device_paths` has the fields, and
-`device_paths.py` says what a value with a drive letter or the path of a network share looks for there. For one whose
-stored events have the user of a new process without the domain, `EdrProduct.accounts` has the UDM fields, and
-`accounts.py` says what a condition on `User` looks for.
+A parser may store one field in either of two UDM fields, depending on the event, or an event may have it in both. A
+condition on such a field searches both (`StoredField.or_udm`). The path in a registry event is split between two
+fields, the key and the name of the value, and a condition on it searches both as one text (`RegistryFields`).
+`registry.py` says what such a condition looks for, and what one on the data of a registry value does. The stored events
+can also have a value in another form than Sigma rules do (`StoredField.read`), or import hashes in a field of the
+product's own (`EdrProduct.import_hash`). For a product whose stored events have file paths with the names of devices,
+`EdrProduct.device_paths` has the fields, and `device_paths.py` says what a value with a drive letter or the path of a
+network share looks for there. For one whose stored events have the user of a new process without the domain,
+`EdrProduct.accounts` has the UDM fields, and `accounts.py` says what a condition on `User` looks for.
 
 The event types replace the ones `secops_udm` gives a rule. Where a type has other events too, the rule also gets a
 condition on the product's own name for the event, and where the type isn't known or has changed, that condition alone.
@@ -43,8 +43,6 @@ from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import FieldMappingTransformation
 from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaRule
 from sigma.types import (
-    SigmaExists,
-    SigmaExpansion,
     SigmaFieldReference,
     SigmaNull,
     SigmaNumber,
@@ -64,9 +62,14 @@ from .event_types import (
 )
 from .field_types import INTEGER_MAXIMUMS
 from .firewall import _asks_if_set
-from .hashes import IMPORT_HASH_FIELD, VIRUSTOTAL_IMPORT_HASH_FIELD, record_import_hash_field
+from .hashes import (
+    IMPORT_HASH_FIELD,
+    TARGET_FILE_IMPORT_HASH_FIELD,
+    VIRUSTOTAL_IMPORT_HASH_FIELD,
+    record_import_hash_fields,
+)
 from .registry import PathReader, RegistryPath, read_data
-from .transformations import _HEX_NUMBER, _PLAIN_NUMBER, _shown, _without_empty_text, own_event_types
+from .transformations import _HEX_NUMBER, _PLAIN_NUMBER, _in_either_field, _shown, _without_empty_text, own_event_types
 
 _WILDCARD_MODIFIERS: tuple[type[SigmaModifier], ...] = (
     SigmaContainsModifier,
@@ -83,9 +86,9 @@ ValueReader = Callable[[SigmaType, str, SigmaRuleLocation | None], list[SigmaTyp
 class StoredField:
     """A Sigma field that the product's parser stores in `udm`, in rules of these Sigma categories.
 
-    With `or_udm` the parser stores it in one of the two, depending on the event, so a condition searches both
-    (`_in_either_field`). `read` is for a field whose values are stored in another form than Sigma rules have. A field
-    has at most one of the two.
+    With `or_udm` it is in one of the two, depending on the event, or in both, so a condition searches both
+    (`_in_either_field` in transformations.py). `read` is for a field whose values are stored in another form than Sigma
+    rules have. A field has at most one of the two.
     """
 
     sigma: str
@@ -157,10 +160,10 @@ class EdrProduct:
     `categories` are the Sigma categories its pipeline applies to. Each has one row in `events` or in `not_logged`. A
     field has at most one row for each category. `event_name_field` is the UDM field that has the product's own name of
     an event. `import_hash` is the UDM field that has import hashes (`imphash`, `Imphash` and the `IMPHASH=` values of
-    `Hashes`), or `None` to leave them to `secops_udm`. `device_paths` are the Sigma fields with a file path, in every
-    category, for a product whose stored events have one with the name of a device and not with a drive letter.
-    `accounts` has the fields for the user of a new process, for a product whose stored events have the name without a
-    domain next to the SID.
+    `Hashes`), or `None` to leave them to `secops_udm`. In a category with a row for `imphash` in `stored`, that row
+    says where all three are. `device_paths` are the Sigma fields with a file path, in every category, for a product
+    whose stored events have one with the name of a device and not with a drive letter. `accounts` has the fields for
+    the user of a new process, for a product whose stored events have the name without a domain next to the SID.
     """
 
     name: str
@@ -175,6 +178,9 @@ class EdrProduct:
     device_paths: frozenset[str] = frozenset()
     accounts: AccountFields | None = None
 
+
+# The Sigma fields that hold only an import hash.
+_IMPORT_HASH_NAMES = ("imphash", "Imphash")
 
 # Why a rule that is only about renames is refused when a product's `registry` has no fields for the old path.
 _NO_RENAMES = "this pipeline has no confirmed event for a renamed registry key"
@@ -660,6 +666,11 @@ CROWDSTRIKE = EdrProduct(
             _in("driver_load"),
             or_udm="target.process.file.full_path",
         ),
+        # Checked on real events: both have values. The `IMPHASH=` values of `Hashes` go where `imphash` does.
+        *(
+            StoredField(field, VIRUSTOTAL_IMPORT_HASH_FIELD, _in("driver_load"), or_udm=TARGET_FILE_IMPORT_HASH_FIELD)
+            for field in _IMPORT_HASH_NAMES
+        ),
         # No row for the module in an image load. Checked on real events: it is in `target.process.file.full_path`,
         # where `secops_udm` maps ImageLoaded. ("ClassifiedModuleLoad | TargetImageFileName |
         # target.process.file.full_path |" is about the program that loads it.) So its version information is in the
@@ -874,7 +885,7 @@ CROWDSTRIKE = EdrProduct(
         categories=_REGISTRY,
         default_is_unnamed=True,
     ),
-    # Checked on real process events, where SecOps adds it from VirusTotal.
+    # Checked on real process events, where SecOps adds it from VirusTotal. A loaded driver has a row in `stored`.
     import_hash=VIRUSTOTAL_IMPORT_HASH_FIELD,
     # Checked on real events: a path has the form \Device\HarddiskVolume3\..., without a drive letter, or for a network
     # share \Device\Mup\<host>\<share>\....
@@ -897,67 +908,6 @@ CROWDSTRIKE = EdrProduct(
         name="principal.user.userid", sid="principal.user.windows_sid", categories=_in("process_creation")
     ),
 )
-
-
-def _asks_if_unset(value: SigmaType) -> bool:
-    """Whether a value matches only a field that isn't set: null, an empty string or |exists: false."""
-    if isinstance(value, SigmaExpansion):
-        return all(_asks_if_unset(each) for each in value.values)
-    value = _without_empty_text(value)
-    return (
-        isinstance(value, SigmaNull)
-        or (isinstance(value, SigmaString) and not value.s)
-        or (isinstance(value, SigmaExists) and not value.exists)
-    )
-
-
-def _in_either_field(item: SigmaDetectionItem, fields: Iterable[str]) -> SigmaDetection:
-    """The conditions on several UDM fields that mean the same as an item on a field that is stored in one of them.
-
-    A value matches when it matches in any of the fields, but the field isn't set only when none of them is. pySigma's
-    own mapping to several fields joins such a condition with OR, which is wrong for that (since 2.6.0 it joins only
-    those of a `|neq` item with AND).
-
-    Each UDM field gets one item with all the values that can be in one list without changing the meaning: in a plain
-    list the ordinary values, and with |all those that ask whether the field isn't set. Each other value becomes a group
-    with one item for each UDM field. A negated item (|neq) is the opposite of the whole: each new item is negated, and
-    AND and OR change places between them, as in `_split_user` (sysmon.py).
-
-    A |re pattern that also matches the empty string finds every event, because one of the fields is always empty. No
-    SigmaHQ rule has one on such a field.
-    """
-    values: list[SigmaType] = item.value or [SigmaNull()]
-    # What to_dict() saves. A step of the user's that added or removed values without changing original_value leaves no
-    # way to tell which value each came from, and then the rule can't be saved.
-    originals = item.original_value if item.value else values
-    if originals is not None and len(originals) != len(values):
-        originals = None
-    any_value = item.value_linking is not ConditionAND
-
-    def on(field: str, positions: list[int]) -> SigmaDetectionItem:
-        modifiers = [each for each in item.modifiers if len(positions) > 1 or each is not SigmaAllModifier]
-        # auto_modifiers=False: the values already carry the item's modifiers, which mustn't be applied twice.
-        new = dataclasses.replace(
-            item, field=field, modifiers=modifiers, value=[values[at] for at in positions], auto_modifiers=False
-        )
-        new.original_value = None if originals is None else [originals[at] for at in positions]
-        return new
-
-    def joined(parts: list[SigmaDetectionItem | SigmaDetection], any_of: bool) -> SigmaDetection:
-        return SigmaDetection(parts, item.source, ConditionOR if any_of is not item.negated else ConditionAND)
-
-    in_one_list: list[int] = []
-    apart: list[int] = []
-    for at, value in enumerate(values):
-        (in_one_list if _asks_if_unset(value) is not any_value else apart).append(at)
-    parts: list[SigmaDetectionItem | SigmaDetection] = [on(field, in_one_list) for field in fields if in_one_list]
-    groups = [joined([on(field, [at]) for field in fields], not any_value) for at in apart]
-    if not groups:
-        return joined(parts, any_value)
-    if not parts and len(groups) == 1:
-        return groups[0]
-    # pySigma can't save a detection that holds both items and groups, so each item is a group too.
-    return joined([*(SigmaDetection([part]) for part in parts), *groups], any_value)
 
 
 def _without_repeated_numbers(read: list[tuple[SigmaType, bool]], numbers_apart: bool) -> list[tuple[SigmaType, bool]]:
@@ -1051,11 +1001,12 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
     own `event_types` says itself which events it is about, so nothing is recorded for it, and its category isn't
     refused. The fields that `|fieldref` refers to are treated as the fields of conditions are.
 
-    A field that is stored in either of two UDM fields is searched in both, and can't be compared with another field. In
-    a rule's `fields` it becomes both names, so a correlation rule that groups by it or counts its values is an error:
-    the correlation code finds two names where it needs one. The same is true of a registry path (`TargetObject` and
-    `NewName`), whose condition becomes one on both fields together (`registry.py`). A field whose values are read
-    (`StoredField.read`) can't be compared with another one either, because they are stored in a form of their own.
+    A field that is stored in either of two UDM fields, or in both, is searched in both, and can't be compared with
+    another field. In a rule's `fields` it becomes both names, so a correlation rule that groups by it or counts its
+    values is an error: the correlation code finds two names where it needs one. The same is true of a registry path
+    (`TargetObject` and `NewName`), whose condition becomes one on both fields together (`registry.py`). A field whose
+    values are read (`StoredField.read`) can't be compared with another one either, because they are stored in a form of
+    their own.
 
     The values of a field in `device_paths` are translated first (`device_paths.py`), whether it has a row in `stored`
     or not, and the condition then goes to the same UDM fields as any other on it. A value that is already translated
@@ -1085,7 +1036,9 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
         self._category = (rule.logsource.category or "") if isinstance(rule, SigmaRule) else ""
         if isinstance(rule, SigmaRule) and own_event_types(rule) is None:
             self._choose_events(rule)
-        self.mapping = {
+        import_hash = self._product.import_hash
+        self.mapping = {} if import_hash is None else dict.fromkeys(_IMPORT_HASH_NAMES, import_hash)
+        self.mapping |= {
             row.sigma: row.udm if row.or_udm is None else [row.udm, row.or_udm]
             for row in self._product.stored
             if self._category in row.categories
@@ -1105,9 +1058,9 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
         self._accounts = accounts if accounts is not None and self._category in accounts.categories else None
         if self._accounts is not None:
             self.mapping["User"] = self._accounts.name
-        if self._product.import_hash is not None:
-            self.mapping |= dict.fromkeys(("imphash", "Imphash"), self._product.import_hash)
-        record_import_hash_field(rule, self._product.import_hash or IMPORT_HASH_FIELD)
+        # The step for hash values in `secops_udm` sends the `IMPHASH=` values of `Hashes` to the same fields.
+        searched = self.mapping.get("imphash", IMPORT_HASH_FIELD)
+        record_import_hash_fields(rule, (searched,) if isinstance(searched, str) else tuple(searched))
         self._choose_registry_fields(rule)
         super().apply(rule)
 
@@ -1291,10 +1244,14 @@ class EdrFieldMappingTransformation(FieldMappingTransformation):
                     source=detection_item.source,
                 )
             if isinstance(udm := self.mapping.get(field), list):
+                stored = (
+                    f"they can have it in {' and in '.join(udm)}"
+                    if field in _IMPORT_HASH_NAMES
+                    else f"Google's parser stores it in {' or in '.join(udm)}, depending on the event"
+                )
                 raise SigmaFeatureNotSupportedByBackendError(
                     f"{field} can't be compared with another field in the category {self._category} when "
-                    f"{self._product.name} recorded the events: Google's parser stores it in {' or in '.join(udm)}, "
-                    "depending on the event, so there is no one field to compare",
+                    f"{self._product.name} recorded the events: {stored}, so there is no one field to compare",
                     source=detection_item.source,
                 )
 

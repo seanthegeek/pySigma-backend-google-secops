@@ -561,6 +561,8 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
   Google's parser stores it in one of two fields, depending on the event, so a condition on it searches both (#215).
   Another is the fields that Google's parser for CrowdStrike Falcon moved in December 2026, such as `TargetFilename`:
   stored events keep the old field, so with `secops_crowdstrike` a condition searches the old and the new one (#214).
+  Another is the import hash in driver load rules with `secops_crowdstrike`: the events have values in two fields, so a
+  condition searches both (#214).
   Another is `User` in process creation rules with `secops_crowdstrike`: the events have the name without a domain in
   one field and the security identifier in another, so the value decides which one a condition searches (`accounts.py`,
   #214).
@@ -702,10 +704,13 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
      `|neq`). This step decides where an `IMPHASH=` value goes, in both formats; the field mappings (step 8) send the
      Sigma fields `imphash` and `Imphash` to the same field. The step also runs on `IMPORT_HASH_FIELD` itself, where it
      removes an `IMPHASH=` or `IMPHASH|` prefix, rejects a prefix naming MD5, SHA1, SHA256 or SHA512 (and any unknown
-     `ALGO=`), and never moves or splits the item. The pipeline of an EDR product can name another field for the rule's
-     import hashes (`import_hash_field_of` in `hashes.py`, #214), which then takes the place of `IMPORT_HASH_FIELD` for
-     the values from `hash` and is read in the same way. So far that is `VIRUSTOTAL_IMPORT_HASH_FIELD`
-     (`target.process.file.pe_file.imphash`) for CrowdStrike Falcon. In any other rule it is a field like any other.
+     `ALGO=`), and never moves or splits the item. The pipeline of an EDR product can name other fields for the rule's
+     import hashes (`import_hash_fields_of` in `hashes.py`, #214), which then take the place of `IMPORT_HASH_FIELD` for
+     the values from `hash` and are read in the same way. So far that is `VIRUSTOTAL_IMPORT_HASH_FIELD`
+     (`target.process.file.pe_file.imphash`) for CrowdStrike Falcon, and in `driver_load` rules also
+     `TARGET_FILE_IMPORT_HASH_FIELD` (`target.file.pe_file.imphash`). With two fields, `_in_either_field` writes the
+     condition on the import hashes for both, and a mixed item is split into that and the rest. In any other rule these
+     are fields like any other.
 
   When `prepend_metadata` is true (the default), a postprocessing step adds the metadata conditions in front of each
   query, joined to it with AND: first `metadata.log_type = ...` when the rule's log source is in `PRODUCT_SOURCES`
@@ -807,8 +812,9 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     there. It imports nothing from the backend;
   - `hashes.py`: `IMPORT_HASH_FIELD`, `KNOWN_ALGORITHMS`, and `with_hash_algorithm` and `hash_algorithm`, which
     record and read the algorithm of a hash value as a plain attribute of the value (#110). Also
-    `VIRUSTOTAL_IMPORT_HASH_FIELD`, and `record_import_hash_field` and `import_hash_field_of`, which record and read a
-    rule's own field for import hashes as a plain attribute of the rule (#214). It imports nothing from the backend;
+    `VIRUSTOTAL_IMPORT_HASH_FIELD` and `TARGET_FILE_IMPORT_HASH_FIELD`, and `record_import_hash_fields` and
+    `import_hash_fields_of`, which record and read a rule's own fields for import hashes as a plain attribute of the
+    rule (#214). It imports nothing from the backend;
   - `sysmon.py`: `secops_sysmon_pipeline()` and the one step it shares with `secops_udm` (#109), made by
     `sysmon_items(named)`. `SYSMON_FIELDS` is the only list of the fields that Google's WINDOWS_SYSMON page stores
     elsewhere, each with the quote it rests on and the Sysmon events it is about. A field can have several rows, for
@@ -853,14 +859,14 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
     - `IsEndpointRuleCondition` accepts a rule with one of the table's categories that doesn't say what recorded the
       events: `names_recorder` (`event_types.py`) is true for a rule with any `service`, or with a product in
       `PRODUCT_SOURCES`.
-    - A `stored` row with `or_udm` is about a field that the parser stores in either of two UDM fields (`Image` in
-      `process_creation` rules for Defender, and the fields that the parser for Falcon moved). `_in_either_field` writes
-      a condition on it for both: joined with OR, but with AND for one that asks whether the field isn't set, which
-      pySigma's own mapping to a list of fields gets wrong. Such a field can't be compared with another one, a rule's
-      `fields` get both names, and the correlation code refuses the two names itself (`_checked_udm_field`). pySigma
-      can't save a rule in which it is next to another condition in one selection, or some of its lists with `|all` or
-      `|neq`. `tests/test_edr_pipelines.py` and `tests/test_crowdstrike_pipeline.py` compare random conditions on one
-      with the queries.
+    - A `stored` row with `or_udm` is about a field that the events have in either of two UDM fields, or in both
+      (`Image` in `process_creation` rules for Defender, and the fields that the parser for Falcon moved and the import
+      hash of a driver). `_in_either_field` (`transformations.py`) writes a condition on it for both: joined with OR,
+      but with AND for one that asks whether the field isn't set, which pySigma's own mapping to a list of fields gets
+      wrong. Such a field can't be compared with another one, a rule's `fields` get both names, and the correlation code
+      refuses the two names itself (`_checked_udm_field`). pySigma can't save a rule in which it is next to another
+      condition in one selection, or some of its lists with `|all` or `|neq`. `tests/test_edr_pipelines.py` and
+      `tests/test_crowdstrike_pipeline.py` compare random conditions on one with the queries.
     - A `stored` row with `read` is about a field whose values are stored in a form of their own, so far `LogonId` for
       Falcon (`_read_logon_id`): decimal text, and `SYSTEM` for the system account's 0x3e7. `_LOGON_ID_NAMES` is the
       only list of the numbers that are searched by name and by number. Only `SYSTEM` was checked on real events, and
@@ -880,8 +886,10 @@ npx -y markdownlint-cli@0.45.0 --disable MD013 -- *.md docs
       becomes the names of the key and the value's name, so the correlation code refuses it as it refuses `Image`. A
       product without `old_key` and `old_name` has no confirmed event for renames (Falcon). Then a rule that is only
       about renames is refused as a whole, and the table refuses `NewName`.
-    - `import_hash`: the step records the field on every rule it runs on (`record_import_hash_field` in `hashes.py`, a
-      plain attribute), and step 15 of `secops_udm` moves the `IMPHASH=` values there.
+    - `import_hash`: the field of `imphash` and `Imphash` in every category without a row for them in `stored`
+      (`driver_load` has rows with `or_udm` for Falcon). The step records where it maps `imphash` on every rule it runs
+      on (`record_import_hash_fields` in `hashes.py`, a plain attribute), and step 15 of `secops_udm` moves the
+      `IMPHASH=` values there. So both always search the same fields.
     - A refused field is an error only in a condition, compared fields (`|fieldref`) included. In a rule's `fields` and
       in a correlation rule it gets the name `secops_udm` gives it.
     - Each category has one row in `events` or in `not_logged`. A row in `events` also has the product's own names of

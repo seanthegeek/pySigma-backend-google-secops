@@ -99,7 +99,7 @@ can't work around them.
   `create_stream_hash`, `raw_access_thread`, `process_tampering` and `registry_rename` are
   [refused as a whole](edr-pipelines.md#categories-refused-for-falcon)
   ([#214](https://github.com/seanthegeek/pySigma-backend-google-secops/issues/214)). `TargetFilename`, `QueryName` and
-  some others are [in either of two fields](edr-pipelines.md#falcon-fields-stored-elsewhere), so they can't be compared
+  some others are [searched in two fields](edr-pipelines.md#falcon-fields-stored-elsewhere), so they can't be compared
   with another field, and a correlation rule can't group by them or count their values. Registry paths and data have the
   same limits as with `secops_defender`. In file paths, [any drive letter](edr-pipelines.md#file-paths-with-falcon)
   finds every volume, and `|re` patterns with a drive or a network path are refused. In a `process_creation` rule,

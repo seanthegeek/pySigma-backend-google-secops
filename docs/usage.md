@@ -354,7 +354,7 @@ Under `not`, or with `|neq`, it is written:
   `process_creation` rule, because the path can be in [either of two fields](edr-pipelines.md#stored-elsewhere), and
   `TargetObject` or `NewName` in a registry rule, because the path is
   [split between two](edr-pipelines.md#registry-keys-and-values). For CrowdStrike Falcon's, comparing `TargetObject`,
-  `LogonId`, `User` or a field that is [in either of two](edr-pipelines.md#falcon-fields-stored-elsewhere), such as
+  `LogonId`, `User` or a field that is [searched in two](edr-pipelines.md#falcon-fields-stored-elsewhere), such as
   `TargetFilename`, is an error too.
 - In a proxy or web server rule, comparing a field for a part of the URL, such as `cs-uri-stem`, is an error (see
   [Conditions on the URL](web-and-dns-rules.md#conditions-on-the-url)).

@@ -372,7 +372,8 @@ describes. "Page" is the parser's page, and "events" means checked on real event
 | `TargetParentProcessId` | `create_remote_thread` | `target.process.parent_process.pid` | enrichment |
 | `QueryName` | `dns_query` | `network.dns.questions.name` or `target.hostname` | page |
 | `Destination` | `wmi_event` | `additional.fields["WmiConsumerCommandLine"]` or `about.process.command_line` | page |
-| `imphash`, `Imphash` | all | `target.process.file.pe_file.imphash` | events |
+| `imphash`, `Imphash` | `driver_load` | `target.process.file.pe_file.imphash` or `target.file.pe_file.imphash` | events |
+| `imphash`, `Imphash` | all but `driver_load` | `target.process.file.pe_file.imphash` | events |
 
 - **A field with two UDM fields is searched in both,** except `User`, whose value decides (see
   [Users with Falcon](#users-with-falcon)). A condition matches when either field matches, and `null` only
@@ -382,7 +383,8 @@ describes. "Page" is the parser's page, and "events" means checked on real event
     in `group-by`, aliases or `field`, because each needs one field. So a correlation rule grouped by `TargetFilename`
     or `QueryName` is an error. Write one of the two UDM fields there instead. In a rule's `fields`, it becomes both.
   - After a conversion, pySigma's `to_dict()` can't save a rule that has another condition next to it in the same
-    selection, or some lists on it with `|all` or `|neq`. It raises an error.
+    selection, or some lists on it with `|all` or `|neq`. It raises an error. In a `driver_load` rule, the same is true
+    of `Hashes` with an import hash.
 - **`IntegrityLevel` stays text.** The field holds a name such as `LOW`, so the names and SIDs in a rule aren't turned
   into [numbers](field-values.md#integritylevel). A SID such as `S-1-16-12288` finds nothing.
 - **`LogonId` is converted,** because the events have it as a decimal number, and the system account's as `SYSTEM`. Both
@@ -392,10 +394,10 @@ describes. "Page" is the parser's page, and "events" means checked on real event
   searched by name and by number (see the table below). Any other number is searched only in decimal. Text that isn't a
   number, such as `null`, is searched as it is. A number that isn't a logon ID is an error, and so is a value with a
   wildcard, a `|expand` placeholder, a `|re` pattern or `|cased`. It can't be compared with another field.
-- **Import hashes** in `Hashes` (`IMPHASH=`) are searched there too. The field is filled only when SecOps adds data from
-  VirusTotal, which Google's page about enrichment says depends on the license. It was checked on process events only.
-  Values are read as under [Hashes](field-values.md#hashes). In a `driver_load` rule an import hash finds nothing in the
-  events that were checked, because they have the driver in `principal.process.file`.
+- **Import hashes** in `Hashes` (`IMPHASH=`) are searched in the same fields as `imphash`. Both fields have values in
+  the `DriverLoad` events that were checked, so a `driver_load` rule searches both. Of the other events, only those
+  about processes were checked. There the field is filled only when SecOps adds data from VirusTotal, which Google's
+  page about enrichment says depends on the license. Values are read as under [Hashes](field-values.md#hashes).
 - **`OriginalFileName`, `Description`, `Product` and `Company` of a loaded module** are where SecOps has the module
   itself, which was checked. Whether they are filled wasn't.
 
